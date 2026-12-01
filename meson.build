@@ -12,6 +12,13 @@ m_dep = cc.find_library('m', required: false)
 threads_dep = dependency('threads')
 simd_option = get_option('simd')
 
+libfuzzer = get_option('build_fuzzers') and cc.get_id() == 'clang'
+if libfuzzer
+  # Instrument the code under test. Only the two fuzz targets need libFuzzer's main.
+  add_project_arguments('-fsanitize=fuzzer-no-link', language: 'c')
+  add_project_link_arguments('-fsanitize=fuzzer-no-link', language: 'c')
+endif
+
 if get_option('developer_warnings')
   warning_flags = [
     '-Wcast-align',
@@ -243,8 +250,8 @@ bench_kernels = executable(
 )
 
 # Memcheck over the C unit tests only. They drive every allocator in the library -- the treewidth
-# factor pool, the residual trail, the branch caches -- and are the only tests meson can wrap
-# directly; the python ones exec the CLI, so an exe_wrapper would valgrind their interpreter.
+# factor pool, the residual trail, the branch caches. The python tests exec the CLI, so an
+# exe_wrapper would valgrind their interpreter.
 # Run with: meson test -C build --setup=valgrind --suite=unit
 valgrind = find_program('valgrind', required: false)
 if valgrind.found()
@@ -825,15 +832,28 @@ if python3.found()
 endif
 
 if get_option('build_fuzzers')
-  fuzz_qsop_parse = executable(
-    'fuzz-qsop-parse',
-    'tests/fuzz/fuzz_qsop_parse.c',
-    dependencies: dlx4sop_core_dep,
-    install: false,
-  )
-  test(
-    'fuzz parser smoke',
-    fuzz_qsop_parse,
-    args: files('tests/golden/sign_raw.qsop'),
-  )
+  if not libfuzzer
+    seeds = run_command(
+      'find', meson.current_source_dir() / 'tests', '-type', 'f', '-name', '*.qsop',
+      check: true,
+    ).stdout().strip().split('\n')
+  endif
+  foreach target : ['parse', 'solve']
+    name = 'fuzz-qsop-' + target
+    source = 'tests/fuzz/fuzz_qsop_' + target + '.c'
+    fuzzer = executable(
+      name,
+      source,
+      'tests/fuzz/fuzz_qsop.c',
+      dependencies: dlx4sop_core_dep,
+      c_args: libfuzzer ? ['-DDLX4SOP_LIBFUZZER'] : [],
+      link_args: libfuzzer ? ['-fsanitize=fuzzer'] : [],
+    )
+    if not libfuzzer
+      test(name + ' seeds', fuzzer, args: seeds, suite: 'fuzz')
+      limits = executable('test-' + name, 'tests/fuzz/test_replay_limits.c', source,
+                          dependencies: dlx4sop_core_dep)
+      test(name + ' replay limits', limits, args: [target], suite: 'fuzz')
+    endif
+  endforeach
 endif

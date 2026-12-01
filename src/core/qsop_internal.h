@@ -54,6 +54,10 @@ static inline long double qsop_scale_component(long double x, int shift, long do
   return y;
 }
 
+/* Reject headers above max_vars before allocating the per-variable arrays. */
+bool qsop_parse_file_bounded(FILE *file, const char *path, uint32_t max_vars, qsop_instance_t **out,
+                             qsop_error_t *error);
+
 static inline void qsop_set_error(qsop_error_t *error, const char *fmt, ...) {
   if (error == NULL) {
     return;

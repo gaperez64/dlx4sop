@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "dlx4sop/qsop.h"
+#include "qsop_internal.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -31,6 +31,7 @@ typedef struct parser {
 
   bool have_header;
   uint64_t r;
+  uint32_t max_vars;
   uint32_t nvars;
   uint32_t expected_terms;
   uint32_t seen_terms;
@@ -270,6 +271,10 @@ static bool parse_header(parser_t *parser, const char *line, char **cursor) {
 
   if (r == 0 || (r % 2U) != 0) {
     set_error(parser, column_of(line, r_tok), "modulus r must be a positive even integer");
+    return false;
+  }
+  if (nvars > parser->max_vars) {
+    set_error(parser, column_of(line, nvars_tok), "variable count exceeds limit");
     return false;
   }
 
@@ -583,7 +588,8 @@ static bool parse_line(parser_t *parser, char *line) {
   return false;
 }
 
-bool qsop_parse_file(FILE *file, const char *path, qsop_instance_t **out, qsop_error_t *error) {
+bool qsop_parse_file_bounded(FILE *file, const char *path, uint32_t max_vars, qsop_instance_t **out,
+                             qsop_error_t *error) {
   if (out == NULL) {
     set_global_error(error, path, "internal error: null output pointer");
     return false;
@@ -599,6 +605,7 @@ bool qsop_parse_file(FILE *file, const char *path, qsop_instance_t **out, qsop_e
       .file = file,
       .path = path,
       .error = error,
+      .max_vars = max_vars,
   };
 
   char *line = NULL;
@@ -635,4 +642,8 @@ bool qsop_parse_file(FILE *file, const char *path, qsop_instance_t **out, qsop_e
   free(parser.pins);
   free(parser.edges.items);
   return ok;
+}
+
+bool qsop_parse_file(FILE *file, const char *path, qsop_instance_t **out, qsop_error_t *error) {
+  return qsop_parse_file_bounded(file, path, UINT32_MAX, out, error);
 }
