@@ -1,7 +1,7 @@
 option('build_fuzzers',
        type: 'boolean',
        value: false,
-       description: 'Build parser fuzz targets')
+       description: 'Build QSOP parser and solver fuzz targets')
 
 option('qiskit_tests',
        type: 'boolean',

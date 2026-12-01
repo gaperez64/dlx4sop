@@ -1,0 +1,9 @@
+Checks: >
+  -*,
+  bugprone-branch-clone,
+  bugprone-infinite-loop,
+  bugprone-sizeof-expression,
+  performance-no-int-to-ptr,
+  readability-braces-around-statements,
+  readability-uppercase-literal-suffix
+HeaderFilterRegex: '(^|/)(include/dlx4sop|src|tests)/'
