@@ -24,7 +24,7 @@ import time
 from bench_twist_join import build_decomposition, build_instance
 
 
-KERNELS = ("streaming", "materialized", "dense", "twist")
+KERNELS = ("streaming", "materialized", "dense", "twist", "tripartite")
 TRACE_PREFIX = "rankwidth.single_join."
 FIELDS = (
     "k",
@@ -46,6 +46,9 @@ FIELDS = (
     "crossing_rank",
     "dense_pairs",
     "twist_ops",
+    "r_A", "r_B", "r_C", "p_AB", "p_AC", "p_BC", "g", "profile_unavailable",
+    "coordinates_ns", "compile_ns", "transforms_ns", "products_ns",
+    "predicted_tripartite_ns",
     "predicted_ns",
     "predicted_pairwise_ns",
     "predicted_twist_ns",
@@ -81,7 +84,11 @@ def parse_trace(text: str) -> dict[int, dict[str, int]]:
         phase = fields[0]
         record = nodes.setdefault(node, {})
         if phase.startswith(TRACE_PREFIX):
-            record[phase.removeprefix(TRACE_PREFIX)] = items
+            field = phase.removeprefix(TRACE_PREFIX)
+            if field in ("coordinates", "compile", "transforms", "products"):
+                record[field + "_ns"] = elapsed_ns
+            else:
+                record[field] = items
         elif phase == "rankwidth.single_mode_join_f64":
             record["actual_ns"] = elapsed_ns
     return nodes
@@ -217,15 +224,32 @@ def quantile(values: list[float], fraction: float) -> float:
 
 
 def summarize(rows: list[dict[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {"source": "controlled synthetic family only", "kernels": {}}
+    result: dict[str, object] = {"source": "controlled twist family (GHZ-only products)", "kernels": {}}
     kernels = result["kernels"]
     assert isinstance(kernels, dict)
     for kernel in KERNELS:
         selected = [row for row in rows if row["kernel"] == kernel and row["outcome"] == "ok"]
         ratios: list[float] = []
+        tripartite_units = {key: [] for key in ("compile", "transforms", "products", "other")}
         for row in selected:
             if kernel == "twist":
                 units = int(row.get("twist_ops", 0))
+            elif kernel == "tripartite":
+                dims = [int(row[field]) for field in ("left_dim", "right_dim", "parent_dim")]
+                d1 = 1 + sum(dims)
+                states = sum(1 << dim for dim in dims)
+                units = 1 << sum(int(row[field]) for field in ("p_AB", "p_AC", "p_BC", "g"))
+                compile_ns, transforms_ns, products_ns = (
+                    int(row[field]) for field in ("compile_ns", "transforms_ns", "products_ns")
+                )
+                compile_ns += int(row["coordinates_ns"])
+                other_ns = int(row["actual_ns"]) - compile_ns - transforms_ns - products_ns
+                tripartite_units["compile"].append(compile_ns / d1**4)
+                tripartite_units["transforms"].append(transforms_ns / (d1**2 * states))
+                tripartite_units["products"].append(products_ns / units)
+                tripartite_units["other"].append(other_ns / states)
+                ratios.append(products_ns / units)
+                continue
             elif kernel == "dense":
                 units = int(row.get("dense_pairs", 0))
             else:
@@ -239,6 +263,11 @@ def summarize(rows: list[dict[str, object]]) -> dict[str, object]:
             "ns_per_primary_unit_min": min(ratios) if ratios else None,
             "ns_per_primary_unit_max": max(ratios) if ratios else None,
         }
+
+        if kernel == "tripartite" and selected:
+            kernels[kernel]["ns_per_cost_model_unit_q90"] = {
+                name: quantile(values, 0.9) for name, values in tripartite_units.items()
+            }
 
     mismatches: list[dict[str, object]] = []
     grouped: dict[tuple[int, int, int], list[dict[str, object]]] = {}

@@ -54,6 +54,8 @@ dlx4sop_core_sources = files(
     'src/solve/rankwidth_join_plan.c',
     'src/solve/rankwidth_drivers.c',
     'src/solve/rankwidth_join_twist.c',
+    'src/solve/rankwidth_join_tripartite.c',
+    'src/solve/rankwidth_tripartite_compile.c',
     'src/solve/rankwidth_qpf.c',
     'src/solve/residual.c',
     'src/solve/treewidth.c',
@@ -411,6 +413,37 @@ test_rankwidth_twist_plan = executable(
 
 test('rankwidth twist plan unit', test_rankwidth_twist_plan, suite: 'unit', timeout: 120)
 
+if cc.has_link_argument('-Wl,--wrap=calloc')
+  fallback_objects = []
+  if get_option('b_lto')
+    # Keep the compiler call visible to --wrap when the core uses LTO.
+    fallback_compiler = static_library(
+      'test-fallback-compiler',
+      'src/solve/rankwidth_tripartite_compile.c',
+      include_directories: inc,
+      override_options: ['b_lto=false'],
+      build_by_default: false,
+    )
+    fallback_objects = fallback_compiler.extract_objects('src/solve/rankwidth_tripartite_compile.c')
+  endif
+  test('rankwidth twist allocation fallback', executable(
+    'test-rankwidth-twist-fallback',
+    'tests/unit/test_rankwidth_twist_fallback.c',
+    objects: fallback_objects,
+    dependencies: dlx4sop_core_dep,
+    link_args: ['-Wl,--wrap=calloc', '-Wl,--wrap=malloc',
+                '-Wl,--wrap=rw_join_plan_pair_arrays', '-Wl,--wrap=rw_twist_plan_build',
+                '-Wl,--wrap=rw_tripartite_compile'],
+  ), suite: 'unit')
+endif
+
+test_rankwidth_tripartite = executable(
+  'test-rankwidth-tripartite',
+  'tests/unit/test_rankwidth_tripartite.c',
+  dependencies: dlx4sop_core_dep,
+)
+test('rankwidth tripartite unit', test_rankwidth_tripartite, suite: 'unit', timeout: 120)
+
 test(
   'kernel benchmark smoke',
   bench_kernels,
@@ -439,6 +472,7 @@ if python3.found()
       meson.current_source_dir(),
     ],
     depends: sop_solve,
+    env: ['DLX4SOP_TEST_LDBL_MAX_EXP=' + cc.get_define('LDBL_MAX_EXP', prefix: '#include <float.h>')],
   )
   test(
     'sop-solve jsonl smoke',

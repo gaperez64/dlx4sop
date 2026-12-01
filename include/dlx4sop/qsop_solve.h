@@ -19,8 +19,8 @@ typedef struct qsop_simd_vtable qsop_simd_vtable_t;
 /* Result of a single-Fourier-mode solve (Corollary 1): one complex value, with a
  * certified worst-case bound on the numerical (floating-point) error accumulated by the
  * DP. This is independent of the phase-rounding error a caller may have introduced
- * upstream (e.g. qasm2sop --approx's reported additive_amplitude_error_bound); the two
- * bounds are additive and a caller wanting a total certified error sums them. */
+ * upstream (e.g. qasm2sop --approx's reported additive_amplitude_error_bound). Express both
+ * bounds in the same units before adding them. */
 /* The amplitude is (re + i*im) * 2^scale_exp2, with re/im held near unit magnitude.
  *
  * The raw sum-over-paths amplitude of an n-variable QSOP grows like 2^n and blows past long
@@ -35,6 +35,8 @@ typedef struct qsop_simd_vtable qsop_simd_vtable_t;
 typedef struct qsop_amplitude {
   long double re;
   long double im;
+  /* Absolute radius about (re + i*im) * 2^scale_exp2, in raw Fourier-sum units.
+   * +INFINITY means no finite bound is available. */
   long double numeric_error_bound;
   int32_t scale_exp2;
 } qsop_amplitude_t;
@@ -49,11 +51,11 @@ typedef enum qsop_solve_termination_reason {
   QSOP_SOLVE_TERMINATION_OTHER_ERROR,
 } qsop_solve_termination_reason_t;
 
-/* Pull the binary exponent out of re/im so that max(|re|,|im|) lands in [1,2). A zero amplitude is
- * left alone. Scaling by a power of two is exact, so no mantissa bit is lost. */
+/* Pull the binary exponent out of re/im when both components remain exactly representable. */
 void qsop_amplitude_renormalize(qsop_amplitude_t *amp);
 
-/* Multiply by 2^exp without touching the mantissas. */
+/* Multiply the center and radius by 2^exp. If the combined exponent cannot fit in int32_t,
+ * retain the original center and return an infinite radius. */
 void qsop_amplitude_scale_pow2(qsop_amplitude_t *amp, int32_t exp);
 
 /* The normalized amplitude amp * 2^(-norm_h/2), which a QSOP's own semantics bound by 1 in
@@ -91,10 +93,8 @@ typedef struct qsop_solve_stats {
   uint64_t max_table_entries;
   uint64_t signature_entries;
   uint64_t max_signature_entries;
-  /* Arithmetic work charged to the certified numeric error bound. For the pairwise kernels
-   * this is the number of child-state pairs scanned; the twist kernel replaces the scan with
-   * Walsh-Hadamard transforms, so there it counts butterflies, pointwise products and binned
-   * rows instead. rankwidth_twist_join_events discriminates the two regimes. */
+  /* Kernel-specific arithmetic work. Pairwise joins count child-state pairs, twist counts
+   * butterflies, products and binned rows, and tripartite counts transforms and multiply-adds. */
   uint64_t join_pairs;
   uint64_t join_signature_pairs;
 
@@ -110,10 +110,16 @@ typedef struct qsop_solve_stats {
   uint64_t rankwidth_materialized_join_events;
   uint64_t rankwidth_streaming_join_events;
   uint64_t rankwidth_twist_join_events;
+  uint64_t rankwidth_tripartite_join_events;
+  uint64_t rankwidth_tripartite_coordinate_ns;
+  uint64_t rankwidth_tripartite_compile_ns;
+  uint64_t rankwidth_tripartite_transform_ns;
+  uint64_t rankwidth_tripartite_product_ns;
   uint64_t rankwidth_predicted_solve_ns;
   uint64_t rankwidth_predicted_peak_bytes;
   uint64_t rankwidth_predicted_pairwise_join_events;
   uint64_t rankwidth_predicted_twist_join_events;
+  uint64_t rankwidth_predicted_tripartite_join_events;
   uint64_t rankwidth_planner_candidates;
   uint64_t rankwidth_planner_estimated_ns;
   uint64_t rankwidth_planner_budget_ns;
@@ -258,6 +264,7 @@ typedef enum qsop_rankwidth_single_kernel {
   QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST, /* Walsh-Hadamard twist-diagonalized join */
   /* Choose the cheapest calibrated dense, materialized, or streaming pairwise join. */
   QSOP_RANKWIDTH_SINGLE_KERNEL_PAIRWISE,
+  QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE,
 } qsop_rankwidth_single_kernel_t;
 
 typedef enum qsop_rankwidth_single_precision {

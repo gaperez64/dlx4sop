@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for --rankwidth-generate best (picks the lowest-forecast decomposition)."""
 
+import ctypes
 import pathlib
 import subprocess
 import sys
@@ -34,16 +35,12 @@ def run_solver(exe: pathlib.Path, qsop_text: str, generator: str,
 
 
 def run_single_best(exe: pathlib.Path, qsop_text: str, kernel: str,
-                    search: str) -> subprocess.CompletedProcess:
-    with tempfile.NamedTemporaryFile(suffix=".qsop", mode="w", delete=False) as f:
-        f.write(qsop_text)
-        qsop_path = f.name
+                    search: str, budget: int = 0) -> subprocess.CompletedProcess:
     args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
             "--max-vars", "64", "--rankwidth-generate", "best",
             "--rankwidth-single-kernel", kernel, "--rankwidth-best-search", search,
-            "--format", "stats", qsop_path]
-    return subprocess.run(args, check=False, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, text=True)
+            "--rankwidth-memory-budget-bytes", str(budget), "--format", "stats", "-"]
+    return subprocess.run(args, input=qsop_text, capture_output=True, text=True)
 
 
 def parse_stats(text: str) -> dict[str, str]:
@@ -125,8 +122,9 @@ def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
     progressive = run_single_best(exe, qsop_text, "auto", "progressive")
     exhaustive = run_single_best(exe, qsop_text, "auto", "exhaustive")
     pairwise = run_single_best(exe, qsop_text, "pairwise", "progressive")
+    tripartite = run_single_best(exe, qsop_text, "tripartite", "progressive")
     for label, result in (("progressive", progressive), ("exhaustive", exhaustive),
-                          ("pairwise", pairwise)):
+                          ("pairwise", pairwise), ("tripartite", tripartite)):
         assert result.returncode == 0, f"{label} single-mode BEST failed: {result.stderr}"
         stats = parse_stats(result.stdout)
         assert int(stats["rankwidth_predicted_solve_ns"]) > 0
@@ -136,7 +134,11 @@ def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
     pstats = parse_stats(progressive.stdout)
     estats = parse_stats(exhaustive.stdout)
     pair_stats = parse_stats(pairwise.stdout)
+    tri_stats = parse_stats(tripartite.stdout)
+    assert int(tri_stats["rankwidth_tripartite_join_events"]) == 11
+    assert int(tri_stats["rankwidth_predicted_tripartite_join_events"]) == 11
     for field in ("amplitude_re", "amplitude_im"):
+        assert abs(float(pstats[field]) - float(tri_stats[field])) <= 1e-8
         assert abs(float(pstats[field]) - float(estats[field])) <= 1e-8
         assert abs(float(pstats[field]) - float(pair_stats[field])) <= 1e-8
     assert int(pair_stats["rankwidth_predicted_twist_join_events"]) == 0
@@ -144,6 +146,53 @@ def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
     assert int(estats["rankwidth_planner_candidates"]) >= int(
         pstats["rankwidth_planner_candidates"]
     )
+
+
+def test_single_best_budget(exe: pathlib.Path) -> None:
+    edges = [f"e {i} {(i + d) % 20}" for i in range(20) for d in (1, 2, 5)]
+    graph = "\n".join(["p qsop-sign 8 20 60", "n 0", "cst 0", *edges]) + "\n"
+    for budget, expected_joins in ((50000, 0), (55000, 0), (90000, 1)):
+        result = run_single_best(exe, graph, "auto", "progressive", budget)
+        assert result.returncode == 0, result.stderr
+        stats = parse_stats(result.stdout)
+        assert int(stats["rankwidth_predicted_peak_bytes"]) <= budget
+        assert int(stats["rankwidth_predicted_tripartite_join_events"]) == expected_joins
+        assert int(stats["rankwidth_tripartite_join_events"]) == expected_joins
+        assert abs(float(stats["amplitude_re"]) - 4096) < 1e-8
+
+
+def test_single_live_table_budget(exe: pathlib.Path) -> None:
+    for generator in ("balanced", "best"):
+        args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                "--single-mode-precision", "double", "--rankwidth-generate", generator,
+                "--format", "stats", "--rankwidth-memory-budget-bytes"]
+        edge = "p qsop-sign 4 2 1\nn 0\ncst 0\ne 0 1\n"
+        for budget, peak in ((359, None), (360, 360), (411, 360), (412, 412)):
+            run = subprocess.run([*args, str(budget), "-"], input=edge, capture_output=True,
+                                 text=True)
+            if peak is None:
+                assert run.returncode == 1 and "memory" in run.stderr, run
+            else:
+                assert run.returncode == 0, run.stderr
+                assert int(parse_stats(run.stdout)["rankwidth_predicted_peak_bytes"]) == peak
+
+        # Five live rows, two scalar planes per row. Only the double CSR uses gather buffers.
+        live_ld = 280 + 10 * ctypes.sizeof(ctypes.c_longdouble)
+        for precision, live, scratch in (("double", 360, 140), ("long-double", live_ld, 84)):
+            peak = live + scratch
+            for budget in (peak - 1, peak):
+                run = subprocess.run([*args, str(budget), "--single-mode-precision", precision,
+                                      "--rankwidth-single-kernel", "materialized", "-"],
+                                     input=edge, capture_output=True, text=True)
+                assert run.returncode == (0 if budget == peak else 1), run
+                if budget == peak:
+                    assert int(parse_stats(run.stdout)["rankwidth_predicted_peak_bytes"]) == peak
+
+        for n in (0, 16):
+            run = subprocess.run([*args, "1", "-"], input=f"p qsop-sign 4 {n} 0\nn 0\ncst 1\n",
+                                 capture_output=True, text=True)
+            assert run.returncode == 0, run.stderr
+            assert parse_stats(run.stdout)["rankwidth_predicted_peak_bytes"] == "0"
 
 
 def main(argv: list[str]) -> None:
@@ -156,6 +205,8 @@ def main(argv: list[str]) -> None:
     test_best_cycle_agrees_with_individual(exe)
     test_best_forecast_not_worse_than_individuals(exe)
     test_single_best_policy_and_search(exe)
+    test_single_best_budget(exe)
+    test_single_live_table_budget(exe)
 
     print("all rankwidth best tests passed")
 

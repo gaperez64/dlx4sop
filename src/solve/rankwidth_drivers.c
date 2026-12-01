@@ -237,14 +237,6 @@ bool qsop_solve_rankwidth_single_mode_options(const qsop_instance_t *qsop,
                    qsop->nvars);
     return false;
   }
-  if (qsop->nvars == 0) {
-    long double c_re = 0.0L;
-    long double c_im = 0.0L;
-    qsop_root_of_unity_l(qsop->r, target_mode, qsop->constant % qsop->r, &c_re, &c_im);
-    out->re = c_re;
-    out->im = c_im;
-    return true;
-  }
   if (!rw_record_decomposition_diagnostics(qsop, decomposition, stats, trace, error)) {
     return false;
   }
@@ -322,17 +314,6 @@ bool qsop_solve_rankwidth_single_mode_f64_options(
                    "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
                    qsop->nvars);
     return false;
-  }
-  if (qsop->nvars == 0) {
-    double c_re = 0.0;
-    double c_im = 0.0;
-    qsop_root_of_unity_f64(qsop->r, target_mode, qsop->constant % qsop->r, &c_re, &c_im);
-    out->re = (long double)c_re;
-    out->im = (long double)c_im;
-    if (stats != NULL) {
-      stats->rankwidth_single_complex_kernel = 2U;
-    }
-    return true;
   }
   if (!rw_record_decomposition_diagnostics(qsop, decomposition, stats, trace, error)) {
     return false;

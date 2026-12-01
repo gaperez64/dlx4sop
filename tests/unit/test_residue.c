@@ -2,6 +2,8 @@
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/residue.h"
 
+#include <fenv.h>
+#include <float.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -328,6 +330,57 @@ static int test_amplitude_helpers(void) {
   if (amp.scale_exp2 != -3) {
     fprintf(stderr, "scale_pow2 did not update exponent\n");
     return 1;
+  }
+
+  /* Some x87 emulators flush the long-double subnormal range to zero. */
+  volatile long double min_pos = LDBL_TRUE_MIN;
+  if (min_pos > 0) {
+    amp = (qsop_amplitude_t){.re = min_pos, .numeric_error_bound = min_pos};
+    qsop_amplitude_renormalize(&amp);
+    if (amp.re != 1 || amp.im != 0 || ldexpl(amp.re, amp.scale_exp2) != min_pos ||
+        amp.numeric_error_bound != min_pos) {
+      fprintf(stderr, "subnormal renormalization changed the raw center or radius\n");
+      return 1;
+    }
+    qsop_amplitude_scale_pow2(&amp, -1);
+    if (amp.numeric_error_bound != min_pos) {
+      fprintf(stderr, "positive radius vanished on underflow\n");
+      return 1;
+    }
+    amp.numeric_error_bound = 5 * min_pos;
+    qsop_amplitude_scale_pow2(&amp, -1);
+    if (amp.numeric_error_bound != 3 * min_pos) {
+      fprintf(stderr, "subnormal radius did not round outward\n");
+      return 1;
+    }
+    qsop_amplitude_scale_pow2(&amp, 1);
+    qsop_amplitude_scale_pow2(&amp, -1);
+    if (amp.numeric_error_bound != 3 * min_pos) {
+      fprintf(stderr, "exact subnormal scaling changed the radius\n");
+      return 1;
+    }
+    amp = (qsop_amplitude_t){.re = 2, .im = min_pos};
+    qsop_amplitude_renormalize(&amp);
+    if (amp.scale_exp2 != 0 || amp.im != min_pos) {
+      fprintf(stderr, "renormalization lost the smaller component\n");
+      return 1;
+    }
+  }
+  amp.scale_exp2 = INT32_MAX;
+  qsop_amplitude_scale_pow2(&amp, 1);
+  if (amp.scale_exp2 != INT32_MAX || (isinf(inf_probe) && !isinf(amp.numeric_error_bound))) {
+    fprintf(stderr, "scale_pow2 certified an unrepresentable exponent\n");
+    return 1;
+  }
+  const int rounding = fegetround();
+  if (isinf(inf_probe) && rounding >= 0 && fesetround(FE_TOWARDZERO) == 0) {
+    amp = (qsop_amplitude_t){.numeric_error_bound = LDBL_MAX};
+    qsop_amplitude_scale_pow2(&amp, 1);
+    fesetround(rounding);
+    if (!isinf(amp.numeric_error_bound)) {
+      fprintf(stderr, "overflowed radius stayed finite\n");
+      return 1;
+    }
   }
 
   long double re = 99.0L;

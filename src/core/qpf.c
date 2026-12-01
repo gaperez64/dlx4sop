@@ -158,20 +158,42 @@ static uint32_t parity_and(const uint64_t *left, const uint64_t *right, size_t w
   return parity & 1U;
 }
 
-static void scalar_renormalize(qsop_qpf_scalar_t *scalar) {
-  if (scalar->backend != QSOP_QPF_SCALAR_COMPLEX) {
-    return;
+static long double radius_mul(long double a, long double b) {
+  return a && b ? nextafterl(a * b, INFINITY) : 0;
+}
+
+static long double rounded_product(long double a, long double b, long double *radius) {
+  /* Keep the same rounded product for the residual and the following sum. */
+  volatile long double p = a * b;
+  if (a && b && fabsl(a) != 1 && fabsl(b) != 1) {
+    long double residual = fabsl(fmal(a, b, -p));
+    /* A product of two p-bit significands can have 2p significant bits.
+     * Below this threshold even the fused residual may round on underflow. */
+    if (fabsl(p) <= ldexpl(LDBL_MIN, LDBL_MANT_DIG + 1)) {
+      residual = nextafterl(residual, INFINITY);
+    }
+    *radius = qsop_radius_add(*radius, residual);
   }
+  return p;
+}
+
+static void scalar_renormalize(qsop_qpf_scalar_t *scalar) {
   const long double magnitude = fmaxl(fabsl(scalar->re), fabsl(scalar->im));
   if (magnitude == 0.0L) {
-    scalar->scale_exp2 = 0;
+    if (!scalar->numeric_error_bound) {
+      scalar->scale_exp2 = 0;
+    }
     return;
   }
   int exponent = 0;
   (void)frexpl(magnitude, &exponent);
-  scalar->re = ldexpl(scalar->re, -exponent);
-  scalar->im = ldexpl(scalar->im, -exponent);
-  scalar->numeric_error_bound = ldexpl(scalar->numeric_error_bound, -exponent);
+  const int64_t scale = (int64_t)scalar->scale_exp2 + exponent;
+  if (scale > INT32_MAX || scale < INT32_MIN) {
+    return;
+  }
+  scalar->numeric_error_bound = qsop_scale_radius(scalar->numeric_error_bound, -exponent);
+  scalar->re = qsop_scale_component(scalar->re, -exponent, &scalar->numeric_error_bound);
+  scalar->im = qsop_scale_component(scalar->im, -exponent, &scalar->numeric_error_bound);
   scalar->scale_exp2 += exponent;
 }
 
@@ -187,15 +209,17 @@ void qsop_qpf_scalar_modular(qsop_qpf_scalar_t *out, uint32_t order, uint64_t mo
 }
 
 void qsop_qpf_scalar_complex(qsop_qpf_scalar_t *out, uint32_t order, uint32_t exponent) {
-  const long double angle = 2.0L * acosl(-1.0L) * (long double)(exponent % order) /
-                            (long double)order;
-  *out = (qsop_qpf_scalar_t){
-      .backend = QSOP_QPF_SCALAR_COMPLEX,
-      .order = order,
-      .re = cosl(angle),
-      .im = sinl(angle),
-      .numeric_error_bound = 4.0L * LDBL_EPSILON,
-  };
+  *out = (qsop_qpf_scalar_t){.backend = QSOP_QPF_SCALAR_COMPLEX, .order = order};
+  exponent %= order;
+  const uint64_t quarters = (uint64_t)4 * exponent;
+  if (quarters % order == 0) {
+    const unsigned q = (unsigned)(quarters / order);
+    out->re = (q == 0) - (q == 2);
+    out->im = (q == 1) - (q == 3);
+    return;
+  }
+  qsop_root_of_unity_l(order, 1, exponent, &out->re, &out->im);
+  out->numeric_error_bound = qsop_phase_error(order, 1, exponent, out->re, out->im, LDBL_EPSILON);
 }
 
 bool qsop_qpf_scalar_cyclotomic(qsop_qpf_scalar_t *out, uint32_t order, uint32_t exponent,
@@ -260,15 +284,25 @@ bool qsop_qpf_scalar_add(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src,
     cyclotomic_normalize(dst);
     return true;
   }
+  if (qsop_qpf_scalar_is_zero(dst)) {
+    *dst = *src;
+    return true;
+  }
+  if (qsop_qpf_scalar_is_zero(src)) {
+    return true;
+  }
   const int32_t exponent = dst->scale_exp2 > src->scale_exp2 ? dst->scale_exp2 : src->scale_exp2;
-  dst->re = ldexpl(dst->re, dst->scale_exp2 - exponent) +
-            ldexpl(src->re, src->scale_exp2 - exponent);
-  dst->im = ldexpl(dst->im, dst->scale_exp2 - exponent) +
-            ldexpl(src->im, src->scale_exp2 - exponent);
-  dst->numeric_error_bound =
-      ldexpl(dst->numeric_error_bound, dst->scale_exp2 - exponent) +
-      ldexpl(src->numeric_error_bound, src->scale_exp2 - exponent) +
-      4.0L * LDBL_EPSILON * (fabsl(dst->re) + fabsl(dst->im));
+  const int64_t dx = (int64_t)dst->scale_exp2 - exponent, dy = (int64_t)src->scale_exp2 - exponent;
+  const int x = dx < INT_MIN ? INT_MIN : (int)dx, y = dy < INT_MIN ? INT_MIN : (int)dy;
+  long double radius = qsop_radius_add(qsop_scale_radius(dst->numeric_error_bound, x),
+                                       qsop_scale_radius(src->numeric_error_bound, y));
+  const long double ar = qsop_scale_component(dst->re, x, &radius);
+  const long double ai = qsop_scale_component(dst->im, x, &radius);
+  const long double br = qsop_scale_component(src->re, y, &radius);
+  const long double bi = qsop_scale_component(src->im, y, &radius);
+  dst->re = qsop_rounded_sum(ar, br, &radius);
+  dst->im = qsop_rounded_sum(ai, bi, &radius);
+  dst->numeric_error_bound = radius;
   dst->scale_exp2 = exponent;
   scalar_renormalize(dst);
   return true;
@@ -309,20 +343,23 @@ bool qsop_qpf_scalar_mul(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src,
     cyclotomic_normalize(dst);
     return true;
   }
-  const long double old_re = dst->re;
-  const long double old_im = dst->im;
-  const long double old_error = dst->numeric_error_bound;
-  dst->re = old_re * src->re - old_im * src->im;
-  dst->im = old_re * src->im + old_im * src->re;
-  dst->numeric_error_bound =
-      old_error * (fabsl(src->re) + fabsl(src->im)) +
-      src->numeric_error_bound * (fabsl(old_re) + fabsl(old_im)) +
-      8.0L * LDBL_EPSILON * (fabsl(dst->re) + fabsl(dst->im));
   if ((src->scale_exp2 > 0 && dst->scale_exp2 > INT32_MAX - src->scale_exp2) ||
       (src->scale_exp2 < 0 && dst->scale_exp2 < INT32_MIN - src->scale_exp2)) {
     qsop_set_error(error, "QPF complex scale exponent overflow");
     return false;
   }
+  const long double a = qsop_radius_add(fabsl(dst->re), fabsl(dst->im));
+  const long double b = qsop_radius_add(fabsl(src->re), fabsl(src->im));
+  long double radius = qsop_radius_add(
+      radius_mul(dst->numeric_error_bound, qsop_radius_add(b, src->numeric_error_bound)),
+      radius_mul(a, src->numeric_error_bound));
+  const long double ac = rounded_product(dst->re, src->re, &radius);
+  const long double bd = rounded_product(dst->im, src->im, &radius);
+  const long double ad = rounded_product(dst->re, src->im, &radius);
+  const long double bc = rounded_product(dst->im, src->re, &radius);
+  dst->re = qsop_rounded_sum(ac, -bd, &radius);
+  dst->im = qsop_rounded_sum(ad, bc, &radius);
+  dst->numeric_error_bound = radius;
   dst->scale_exp2 += src->scale_exp2;
   scalar_renormalize(dst);
   return true;
@@ -417,7 +454,7 @@ bool qsop_qpf_scalar_is_zero(const qsop_qpf_scalar_t *scalar) {
     return scalar->value == 0;
   }
   if (scalar->backend == QSOP_QPF_SCALAR_COMPLEX) {
-    return scalar->re == 0.0L && scalar->im == 0.0L;
+    return scalar->re == 0.0L && scalar->im == 0.0L && scalar->numeric_error_bound == 0.0L;
   }
   for (uint32_t i = 0; i < scalar->cyclotomic_degree; i++) {
     if (scalar->coefficients[i] != 0) {
@@ -491,11 +528,31 @@ void qsop_qpf_toggle_quadratic(qsop_qpf_t *qpf, uint32_t left, uint32_t right) {
   bit_toggle(qpf->quad + (size_t)left * qpf->words, right);
 }
 
+void qsop_qpf_scalar_set_zero(qsop_qpf_scalar_t *scalar) {
+  if (scalar->backend == QSOP_QPF_SCALAR_MODULAR) {
+    scalar->value = 0;
+  } else if (scalar->backend == QSOP_QPF_SCALAR_COMPLEX) {
+    scalar->re = 0.0L;
+    scalar->im = 0.0L;
+    scalar->numeric_error_bound = 0.0L;
+    scalar->scale_exp2 = 0;
+  } else {
+    memset(scalar->coefficients, 0, sizeof(scalar->coefficients));
+    scalar->denominator_exp2 = 0;
+  }
+}
+
 bool qsop_qpf_add_constraint(qsop_qpf_t *qpf, const uint64_t *row, uint64_t rhs,
                              qsop_error_t *error) {
   if (qpf == NULL || (qpf->words != 0 && row == NULL)) {
     qsop_set_error(error, "invalid QPF affine constraint");
     return false;
+  }
+  if (qpf->words == 0) {
+    if (rhs & 1U) {
+      qsop_qpf_scalar_set_zero(&qpf->eps);
+    }
+    return true;
   }
   if (qpf->aff_len == qpf->aff_cap) {
     uint32_t cap = qpf->aff_cap == 0 ? 4U : qpf->aff_cap * 2U;
@@ -519,10 +576,7 @@ bool qsop_qpf_add_constraint(qsop_qpf_t *qpf, const uint64_t *row, uint64_t rhs,
     qpf->aff_rhs = values;
     qpf->aff_cap = cap;
   }
-  if (qpf->words != 0) {
-    memcpy(qpf->aff_rows + (size_t)qpf->aff_len * qpf->words, row,
-           qpf->words * sizeof(*row));
-  }
+  memcpy(qpf->aff_rows + (size_t)qpf->aff_len * qpf->words, row, qpf->words * sizeof(*row));
   qpf->aff_rhs[qpf->aff_len++] = rhs & 1U;
   return true;
 }
@@ -537,14 +591,7 @@ bool qsop_qpf_eval(const qsop_qpf_t *qpf, const uint64_t *assignment,
   for (uint32_t row = 0; row < qpf->aff_len; row++) {
     if (parity_and(qpf->aff_rows + (size_t)row * qpf->words, assignment, qpf->words) !=
         (qpf->aff_rhs[row] & 1U)) {
-      if (out->backend == QSOP_QPF_SCALAR_MODULAR) {
-        out->value = 0;
-      } else {
-        out->re = 0.0L;
-        out->im = 0.0L;
-        out->numeric_error_bound = 0.0L;
-        out->scale_exp2 = 0;
-      }
+      qsop_qpf_scalar_set_zero(out);
       return true;
     }
   }
@@ -612,21 +659,6 @@ static void add_product_phase(uint8_t *ell, uint64_t *quad, size_t words, uint32
       }
     }
   }
-}
-
-static bool qpf_set_zero(qsop_qpf_t *qpf) {
-  if (qpf->eps.backend == QSOP_QPF_SCALAR_MODULAR) {
-    qpf->eps.value = 0;
-  } else if (qpf->eps.backend == QSOP_QPF_SCALAR_COMPLEX) {
-    qpf->eps.re = 0.0L;
-    qpf->eps.im = 0.0L;
-    qpf->eps.numeric_error_bound = 0.0L;
-    qpf->eps.scale_exp2 = 0;
-  } else {
-    memset(qpf->eps.coefficients, 0, sizeof(qpf->eps.coefficients));
-    qpf->eps.denominator_exp2 = 0;
-  }
-  return true;
 }
 
 static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
@@ -701,7 +733,8 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
       qpf->aff_rhs = NULL;
       qpf->aff_len = 0;
       qpf->aff_cap = 0;
-      return qpf_set_zero(qpf);
+      qsop_qpf_scalar_set_zero(&qpf->eps);
+      return true;
     }
   }
 
@@ -929,7 +962,7 @@ bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out,
       }
       const uint64_t rhs = coefficient == 2U ? 1U : 0U;
       if (!nonzero && rhs != 0) {
-        qpf_set_zero(&work);
+        qsop_qpf_scalar_set_zero(&work.eps);
       } else if (nonzero && !qsop_qpf_add_constraint(&work, lambda, rhs, error)) {
         free(lambda);
         qsop_qpf_free(&work);

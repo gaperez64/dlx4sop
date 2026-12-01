@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
 import math
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal, localcontext
 
 from cli_version import assert_version_output
 
@@ -437,6 +439,61 @@ def run_auto_amplitude_handles_large_count_strings(exe: pathlib.Path) -> None:
         raise AssertionError(
             f"auto amplitude large-count conversion failed\n{completed.stdout}\n{completed.stderr}"
         )
+
+
+def run_count_table_amplitude_bound(exe: pathlib.Path) -> None:
+    def amplitude(instance, mode=1):
+        completed = subprocess.run(
+            [str(exe), "--backend", "treewidth", "--solve-mode", "count-table", "--format",
+             "amplitude", "--max-vars", "256", "--fourier-target-mode", str(mode), "-"],
+            input=instance, capture_output=True, text=True, check=True,
+        )
+        stats = dict(line.split(": ", 1) for line in completed.stdout.splitlines())
+        return tuple(Decimal(stats[k]) for k in ("amplitude_re", "amplitude_im",
+                                                  "numeric_error_bound"))
+
+    # Both uint64 counts and decimal counts cancel before conversion.
+    for n in (1, 200):
+        assert amplitude(f"p qsop-sign 4 {n} 0\nn 0\ncst 0\nu 0 2\n") == (0, 0, 0)
+        for r in (16, 36):
+            assert amplitude(f"p qsop-sign {r} {n} 0\nn 0\ncst 1\nu 0 {r // 4}\n", 2) == (0, 0, 0)
+    # Counts 1,3,3,1 at residues 1,5,9,13 cancel only after grouping by phase.
+    for n in (3, 200):
+        assert amplitude(f"p qsop-sign 16 {n} 0\nn 0\ncst 1\nu 0 4\nu 1 4\nu 2 4\n", 2) == (0, 0, 0)
+    # This decimal count exceeds the mantissa length but has an exact binary representation.
+    assert amplitude("p qsop-sign 4 200 0\nn 800\ncst 1\n") == (0, Decimal(f"{5**200}e-200"), 0)
+
+    # Each free bit contributes either 1 or an eighth root of unity.
+    n = 80
+    instance = f"p qsop-sign 8 {n} 0\nn 0\ncst 0\n" + "".join(f"u {i} 1\n" for i in range(n))
+    with localcontext() as ctx:
+        ctx.prec = 100
+        w = Decimal(1) / Decimal(2).sqrt()
+        a, b = 1, 0
+        for _ in range(n):
+            a, b = a * (1 + w) - b * w, a * w + b * (1 + w)
+        x, y, radius = amplitude(instance)
+        assert ((x - a)**2 + (y - b)**2).sqrt() <= radius < Decimal("1e-12") * abs(a)
+
+
+def run_count_table_amplitude_above_long_double_range(exe: pathlib.Path) -> None:
+    n = int(os.environ.get("DLX4SOP_TEST_LDBL_MAX_EXP", "16384"))
+    completed = subprocess.run(
+        [str(exe), "--backend", "branch", "--max-vars", str(n), "--solve-mode", "count-table",
+         "--fourier-target-mode", "2", "--format", "amplitude", "-"],
+        input=f"p qsop-sign 16 {n} 0\nn {2 * n}\ncst 1\nu 0 8\n",
+        text=True, capture_output=True, check=True, timeout=30,
+    )
+    fields = dict(line.split(": ", 1) for line in completed.stdout.splitlines())
+    re, im, radius = (Decimal(fields[k]) for k in
+                      ("amplitude_re", "amplitude_im", "numeric_error_bound"))
+    with localcontext() as ctx:
+        ctx.prec = 100
+        exact = 1 / Decimal(2).sqrt()
+        distance = ((re - exact)**2 + (im - exact)**2).sqrt()
+        assert distance < Decimal("1e-12") and distance * (1 << n) <= radius, fields
+        if "DLX4SOP_TEST_LDBL_MAX_EXP" in os.environ:
+            assert radius.is_finite(), fields
 
 
 def run_branch_dp_handoff(exe: pathlib.Path) -> None:
@@ -2855,6 +2912,8 @@ def main() -> int:
     run_max_vars_guard(exe, source_root)
     run_large_rankwidth_crt(exe)
     run_auto_amplitude_handles_large_count_strings(exe)
+    run_count_table_amplitude_bound(exe)
+    run_count_table_amplitude_above_long_double_range(exe)
     run_branch_dp_handoff(exe)
     run_branch_root_treewidth_trace(exe)
     run_branch_rankwidth_handoff(exe)

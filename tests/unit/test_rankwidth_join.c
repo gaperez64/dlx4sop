@@ -108,7 +108,92 @@ static bool agrees(const qsop_amplitude_t *amp, double want_re, double want_im) 
   return fabs(got_re - want_re) <= tol && fabs(got_im - want_im) <= tol;
 }
 
+static bool check_bound(const qsop_instance_t *q, qsop_rankwidth_single_kernel_t kernel,
+                        uint32_t mode, long double exact_re, long double exact_im) {
+  qsop_error_t error = {0};
+  qsop_rankwidth_decomposition_t *tree = NULL;
+  const qsop_rankwidth_single_mode_options_t options = {.kernel = kernel};
+  bool ok =
+      qsop_rankwidth_decomposition_generate(q, QSOP_RANKWIDTH_GENERATOR_BALANCED, &tree, &error);
+  for (int wide = 0; ok && wide < 2; wide++) {
+    qsop_amplitude_t amp;
+    qsop_solve_stats_t stats = {0};
+    ok = wide ? qsop_solve_rankwidth_single_mode_options(q, tree, 32, mode, &options, &amp, &stats,
+                                                         NULL, &error)
+              : qsop_solve_rankwidth_single_mode_f64_options(q, tree, 32, mode, &options, &amp,
+                                                             &stats, NULL, &error);
+    const int shifts[] = {0, 20, 30, -10};
+    for (size_t i = 0; ok && i < sizeof(shifts) / sizeof(*shifts); i++) {
+      const int shift = shifts[i];
+      qsop_amplitude_t scaled = amp;
+      qsop_amplitude_scale_pow2(&scaled, shift);
+      const long double distance =
+          hypotl(ldexpl(scaled.re, scaled.scale_exp2) - ldexpl(exact_re, shift),
+                 ldexpl(scaled.im, scaled.scale_exp2) - ldexpl(exact_im, shift));
+      ok = (stats.rankwidth_tripartite_join_events > 0) == (q->nedges > 0) &&
+           distance <= scaled.numeric_error_bound && amp.numeric_error_bound < 1 &&
+           scaled.numeric_error_bound == ldexpl(amp.numeric_error_bound, shift);
+      if (!ok) {
+        fprintf(stderr, "rankwidth bound at shift %d: error %Lg, bound %Lg, joins %" PRIu64 "\n",
+                shift, distance, scaled.numeric_error_bound,
+                stats.rankwidth_tripartite_join_events);
+      }
+    }
+  }
+  qsop_rankwidth_decomposition_free(tree);
+  return ok;
+}
+
+static bool tripartite_bounds(void) {
+  uint64_t unary[32] = {0};
+  qsop_instance_t q = {.r = 4, .unary = unary, .constant = 1};
+  for (uint32_t n = 0; n <= 32; n += 16) {
+    q.nvars = n;
+    if (!check_bound(&q, QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE, 1, 0, ldexpl(1, (int)n))) {
+      return false;
+    }
+  }
+  /* Complementing every bit of an odd cycle flips the summand's sign. The
+   * 25 isolated variables amplify any uncancelled roundoff by 2^25. */
+  uint32_t cycle[] = {16, 29, 21, 12, 3, 31, 8, 16};
+  q = (qsop_instance_t){
+      .r = 8, .nvars = 32, .unary = unary, .nedges = 7, .edge_u = cycle, .edge_v = cycle + 1};
+  if (!check_bound(&q, QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE, 1, 0, 0)) {
+    return false;
+  }
+  /* On this circulant 2176 assignments have sign +1, 1920 have sign -1.
+   * The isolated variables contribute 2^20 and the constant phase contributes i. */
+  uint32_t u[36], v[36], offsets[] = {1, 2, 5};
+  for (uint32_t i = 0; i < 12; i++) {
+    for (size_t j = 0; j < 3; j++) {
+      u[3 * i + j] = i;
+      v[3 * i + j] = (i + offsets[j]) % 12;
+    }
+  }
+  q.edge_u = u;
+  q.edge_v = v;
+  q.nedges = 36;
+  if (!check_bound(&q, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 1, 0x1p28L, 0)) {
+    return false;
+  }
+  q.constant = 2;
+  if (!check_bound(&q, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 1, 0, 0x1p28L)) {
+    return false;
+  }
+  /* Summing over vertex 1 kills the term with vertex 0 set, for any unary
+   * phase on 0. The large mode makes the computed quarter turn visibly inexact. */
+  q.r = UINT64_C(4000000000);
+  q.nvars = 2;
+  q.nedges = 1;
+  q.constant = 3 * q.r / 4;
+  unary[0] = q.r / 9;
+  return check_bound(&q, QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE, (uint32_t)q.r - 1, 0, 2);
+}
+
 int main(void) {
+  if (!tripartite_bounds()) {
+    return 1;
+  }
   static const uint64_t moduli[] = {2, 4, 8, 16};
   static const uint32_t densities[] = {30, 55, 75, 95};
   static const qsop_rankwidth_generator_t generators[] = {
@@ -164,6 +249,8 @@ int main(void) {
      * odd modes the twisted kernel. */
     const qsop_rankwidth_single_mode_options_t twist_options = {
         .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST};
+    const qsop_rankwidth_single_mode_options_t tripartite_options = {
+        .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE};
     const qsop_rankwidth_single_mode_options_t pairwise_options = {
         .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_PAIRWISE, .simd = native};
     const qsop_rankwidth_single_mode_options_t auto_options = {
@@ -173,6 +260,7 @@ int main(void) {
     qsop_amplitude_t scalar_amp = {0};
     qsop_amplitude_t wide_amp = {0};
     qsop_amplitude_t twist_amp = {0};
+    qsop_amplitude_t tripartite_amp = {0}, tripartite64_amp = {0};
     qsop_amplitude_t pairwise_amp = {0};
     qsop_amplitude_t auto_amp = {0};
     qsop_solve_stats_t native_stats = {0};
@@ -192,6 +280,12 @@ int main(void) {
         qsop_solve_rankwidth_single_mode_options(q, decomposition, MAX_VARS + 1U, target_mode,
                                                  &twist_options, &twist_amp, &twist_stats, NULL,
                                                  &error) &&
+        qsop_solve_rankwidth_single_mode_options(q, decomposition, MAX_VARS + 1U, target_mode,
+                                                 &tripartite_options, &tripartite_amp, NULL, NULL,
+                                                 &error) &&
+        qsop_solve_rankwidth_single_mode_f64_options(q, decomposition, MAX_VARS + 1U, target_mode,
+                                                     &tripartite_options, &tripartite64_amp, NULL,
+                                                     NULL, &error) &&
         qsop_solve_rankwidth_single_mode_f64_options(q, decomposition, MAX_VARS + 1U, target_mode,
                                                      &pairwise_options, &pairwise_amp,
                                                      &pairwise_stats, NULL, &error) &&
@@ -231,10 +325,15 @@ int main(void) {
     const struct {
       const char *label;
       const qsop_amplitude_t *amp;
-    } cases[] = {{"f64/native", &native_amp},     {"f64/scalar", &scalar_amp},
-                 {"long-double", &wide_amp},      {"long-double/twist", &twist_amp},
-                 {"f64/pairwise", &pairwise_amp}, {"f64/auto", &auto_amp}};
-    for (uint32_t i = 0; i < 6U; i++) {
+    } cases[] = {{"f64/native", &native_amp},
+                 {"f64/scalar", &scalar_amp},
+                 {"long-double", &wide_amp},
+                 {"long-double/twist", &twist_amp},
+                 {"f64/pairwise", &pairwise_amp},
+                 {"f64/auto", &auto_amp},
+                 {"long-double/tripartite", &tripartite_amp},
+                 {"f64/tripartite", &tripartite64_amp}};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
       if (!agrees(cases[i].amp, want_re, want_im)) {
         fprintf(stderr,
                 "trial %" PRIu32 " (r=%" PRIu64 " n=%" PRIu32 " density=%" PRIu32 " mode=%" PRIu32

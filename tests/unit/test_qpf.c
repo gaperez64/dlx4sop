@@ -75,7 +75,28 @@ static int one_case(uint32_t m, uint32_t constraints) {
   return 0;
 }
 
+static int cyclotomic_constraint(void) {
+  qsop_qpf_scalar_t one = {0}, value = {0};
+  qsop_qpf_t qpf = {0};
+  qsop_error_t error = {0};
+  const uint64_t row = 1;
+  bool ok = qsop_qpf_scalar_cyclotomic(&one, 4, 0, &error) &&
+            qsop_qpf_init(&qpf, 1, &one, &error) && qsop_qpf_add_constraint(&qpf, &row, 1, &error);
+  for (uint64_t x = 0; ok && x <= 1; x++) {
+    ok = qsop_qpf_eval(&qpf, &x, &value, &error) && value.coefficients[0] == x &&
+         value.coefficients[1] == 0 && value.denominator_exp2 == 0;
+  }
+  qsop_qpf_free(&qpf);
+  if (!ok) {
+    fprintf(stderr, "cyclotomic x=1 constraint: %s\n", error.message);
+  }
+  return !ok;
+}
+
 int main(void) {
+  if (cyclotomic_constraint()) {
+    return 1;
+  }
   for (uint32_t m = 0; m <= 12U; m++) {
     const uint32_t cases = m < 9U ? 40U : 8U;
     for (uint32_t trial = 0; trial < cases; trial++) {

@@ -39,20 +39,6 @@ static void rw_qpf_list_free(rw_qpf_list_t *list) {
   *list = (rw_qpf_list_t){0};
 }
 
-static void scalar_set_zero(qsop_qpf_scalar_t *scalar) {
-  if (scalar->backend == QSOP_QPF_SCALAR_MODULAR) {
-    scalar->value = 0U;
-  } else if (scalar->backend == QSOP_QPF_SCALAR_COMPLEX) {
-    scalar->re = 0.0L;
-    scalar->im = 0.0L;
-    scalar->numeric_error_bound = 0.0L;
-    scalar->scale_exp2 = 0;
-  } else {
-    memset(scalar->coefficients, 0, sizeof(scalar->coefficients));
-    scalar->denominator_exp2 = 0U;
-  }
-}
-
 static uint32_t qpf_first_set(const uint64_t *bits, size_t words, uint32_t nbits) {
   for (size_t word = 0; word < words; word++) {
     uint64_t value = bits[word];
@@ -559,7 +545,7 @@ static bool rw_qpf_collapse(const qsop_instance_t *qsop,
   bool ok = true;
   for (uint64_t alpha = 0; alpha < out->len && ok; alpha++) {
     qsop_qpf_scalar_t sum = source->terms[0].qpf.eps;
-    scalar_set_zero(&sum);
+    qsop_qpf_scalar_set_zero(&sum);
     for (uint64_t term_index = 0; term_index < source->len && ok; term_index++) {
       const rw_qpf_list_term_t *term = &source->terms[term_index];
       rw_qpf_signature(qsop, adj, node_vars_const(decomposition, node), term->fixed_assignment,
@@ -824,7 +810,7 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
         out->re = scalar.re;
         out->im = scalar.im;
         out->scale_exp2 = scalar.scale_exp2;
-        out->numeric_error_bound = scalar.numeric_error_bound;
+        out->numeric_error_bound = qsop_scale_radius(scalar.numeric_error_bound, scalar.scale_exp2);
         *out_handled = true;
       }
     }

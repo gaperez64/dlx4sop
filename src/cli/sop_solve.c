@@ -1,11 +1,14 @@
+#include "../core/qsop_internal.h"
 #include "../solve/trace.h"
 #include "cli_common.h"
 #include "dlx4sop/min_fill.h"
+#include "dlx4sop/qpf.h"
 #include "dlx4sop/qsop.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/simd.h"
 
 #include <errno.h>
+#include <float.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -80,7 +83,7 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--branch-single-materialized-reduction",
       "--branch-single-diagnose-conditioning",
       "--branch-single-kernel auto|scalar",
-      "--rankwidth-single-kernel auto|pairwise|streaming|materialized|dense|twist",
+      "--rankwidth-single-kernel auto|pairwise|streaming|materialized|dense|twist|tripartite",
       "--rankwidth-fourier-kernel auto|streaming|hybrid-even-fwht|dense-reference",
       "--print-kernels",
   };
@@ -563,6 +566,18 @@ static void write_run_summary_jsonl(FILE *file, const char *instance, bool solve
       stats->rankwidth_predicted_twist_join_events, stats->rankwidth_planner_candidates,
       stats->rankwidth_planner_estimated_ns, stats->rankwidth_planner_budget_ns,
       stats->rankwidth_planner_budget_exhaustions);
+  fprintf(file, ",\"rankwidth_predicted_tripartite_join_events\":%" PRIu64,
+          stats->rankwidth_predicted_tripartite_join_events);
+  fprintf(file, ",\"rankwidth_tripartite_join_events\":%" PRIu64,
+          stats->rankwidth_tripartite_join_events);
+  fprintf(file, ",\"rankwidth_tripartite_coordinate_ns\":%" PRIu64,
+          stats->rankwidth_tripartite_coordinate_ns);
+  fprintf(file, ",\"rankwidth_tripartite_compile_ns\":%" PRIu64,
+          stats->rankwidth_tripartite_compile_ns);
+  fprintf(file, ",\"rankwidth_tripartite_transform_ns\":%" PRIu64,
+          stats->rankwidth_tripartite_transform_ns);
+  fprintf(file, ",\"rankwidth_tripartite_product_ns\":%" PRIu64,
+          stats->rankwidth_tripartite_product_ns);
   fputs(",\"diagnostic\":", file);
   if (!solved && diagnostic != NULL && diagnostic->message[0] != '\0') {
     jsonl_write_string(file, diagnostic->message);
@@ -571,6 +586,21 @@ static void write_run_summary_jsonl(FILE *file, const char *instance, bool solve
   }
   fputs("}\n", file);
   (void)fflush(file);
+}
+
+static void write_tripartite_stats(FILE *file, const qsop_solve_stats_t *stats) {
+  fprintf(file, "rankwidth_predicted_tripartite_join_events: %" PRIu64 "\n",
+          stats->rankwidth_predicted_tripartite_join_events);
+  fprintf(file, "rankwidth_tripartite_join_events: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_join_events);
+  fprintf(file, "rankwidth_tripartite_coordinate_ns: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_coordinate_ns);
+  fprintf(file, "rankwidth_tripartite_compile_ns: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_compile_ns);
+  fprintf(file, "rankwidth_tripartite_transform_ns: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_transform_ns);
+  fprintf(file, "rankwidth_tripartite_product_ns: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_product_ns);
 }
 
 static bool write_solver_stats(FILE *file, solve_backend_t backend, const qsop_solve_stats_t *stats,
@@ -730,6 +760,7 @@ static bool write_solver_stats(FILE *file, solve_backend_t backend, const qsop_s
                 stats->rankwidth_join_pair_forecast);
       }
       if (stats->rankwidth_delegations != 0) {
+        write_tripartite_stats(file, stats);
         fprintf(file, "rankwidth_dense_join_events: %" PRIu64 "\n",
                 stats->rankwidth_dense_join_events);
         fprintf(file, "rankwidth_materialized_join_events: %" PRIu64 "\n",
@@ -779,6 +810,7 @@ static bool write_solver_stats(FILE *file, solve_backend_t backend, const qsop_s
             stats->rankwidth_transition_layout_u16_events);
     fprintf(file, "rankwidth_transition_layout_u32_events: %" PRIu64 "\n",
             stats->rankwidth_transition_layout_u32_events);
+    write_tripartite_stats(file, stats);
     fprintf(file, "rankwidth_dense_join_events: %" PRIu64 "\n", stats->rankwidth_dense_join_events);
     fprintf(file, "rankwidth_materialized_join_events: %" PRIu64 "\n",
             stats->rankwidth_materialized_join_events);
@@ -870,234 +902,152 @@ static bool write_result_stats(FILE *file, const qsop_result_t *result, qsop_err
   return true;
 }
 
-static bool result_count_long_double(const qsop_result_t *result, uint32_t residue,
-                                     long double *out, qsop_error_t *error) {
-  if (result->count_strings != NULL) {
-    errno = 0;
-    char *end = NULL;
-    long double value = strtold(result->count_strings[residue], &end);
-    if (end == result->count_strings[residue] || *end != '\0') {
-      error->path = NULL;
-      error->line = 0;
-      error->column = 0;
-      snprintf(error->message, sizeof(error->message),
-               "could not parse exact count for residue %" PRIu32, residue);
-      return false;
+static bool decimal_count(const char *digits, qsop_qpf_scalar_t *out, qsop_error_t *error) {
+  while (*digits == '0') {
+    digits++;
+  }
+  if (!*digits) {
+    return true;
+  }
+  const size_t length = strlen(digits);
+  if (length <= LDBL_MAX_10_EXP) {
+    const long double value = strtold(digits, NULL);
+    int exp;
+    out->re = frexpl(value, &exp);
+    out->scale_exp2 = exp;
+    if (value >= ldexpl(1, LDBL_MANT_DIG)) {
+      /* Beyond the consecutive integers, check whether this conversion was exact. */
+      char integer[LDBL_MAX_10_EXP + 2];
+      snprintf(integer, sizeof(integer), "%.0Lf", value);
+      if (strcmp(digits, integer) != 0) {
+        out->numeric_error_bound = nextafterl(out->re, INFINITY) - out->re;
+      }
     }
-    *out = value;
     return true;
   }
 
-  *out = (long double)result->counts[residue];
-  return true;
-}
-
-static bool parse_decimal_limbs(const char *text, uint32_t **out_limbs, size_t *out_nlimbs,
-                                qsop_error_t *error) {
-  const size_t len = strlen(text);
-  if (len == 0) {
-    error->path = NULL;
-    error->line = 0;
-    error->column = 0;
-    snprintf(error->message, sizeof(error->message), "empty exact count string");
-    return false;
-  }
-  for (size_t i = 0; i < len; i++) {
-    if (text[i] < '0' || text[i] > '9') {
-      error->path = NULL;
-      error->line = 0;
-      error->column = 0;
-      snprintf(error->message, sizeof(error->message), "invalid exact count string");
+  /* Larger counts use scaled arithmetic on exact nine-digit chunks. */
+  const qsop_qpf_scalar_t base = {.backend = out->backend, .order = out->order, .re = 1000000000};
+  size_t width = (length - 1U) % 9U + 1U;
+  while (*digits) {
+    uint32_t chunk = 0;
+    for (size_t i = 0; i < width; i++) {
+      chunk = 10U * chunk + (uint32_t)(*digits++ - '0');
+    }
+    const qsop_qpf_scalar_t term = {.backend = out->backend, .order = out->order, .re = chunk};
+    if (!qsop_qpf_scalar_mul(out, &base, error) || !qsop_qpf_scalar_add(out, &term, error)) {
       return false;
     }
+    width = 9U;
   }
-
-  const size_t cap = (len + 8U) / 9U;
-  uint32_t *limbs = calloc(cap == 0 ? 1U : cap, sizeof(*limbs));
-  if (limbs == NULL) {
-    error->path = NULL;
-    error->line = 0;
-    error->column = 0;
-    snprintf(error->message, sizeof(error->message), "out of memory while parsing exact count");
-    return false;
-  }
-
-  size_t nlimbs = 0;
-  for (size_t end = len; end > 0;) {
-    const size_t start = end > 9U ? end - 9U : 0U;
-    uint32_t limb = 0;
-    for (size_t i = start; i < end; i++) {
-      limb = limb * 10U + (uint32_t)(text[i] - '0');
-    }
-    limbs[nlimbs++] = limb;
-    end = start;
-  }
-  while (nlimbs > 0 && limbs[nlimbs - 1U] == 0) {
-    nlimbs--;
-  }
-
-  *out_limbs = limbs;
-  *out_nlimbs = nlimbs;
   return true;
 }
 
-static int compare_limbs(const uint32_t *a, size_t na, const uint32_t *b, size_t nb) {
-  if (na != nb) {
-    return na > nb ? 1 : -1;
-  }
-  while (na > 0) {
-    na--;
-    if (a[na] != b[na]) {
-      return a[na] > b[na] ? 1 : -1;
-    }
-  }
-  return 0;
-}
-
-static void subtract_limbs(const uint32_t *larger, size_t nlarger, const uint32_t *smaller,
-                           size_t nsmaller, uint32_t *out, size_t *out_n) {
-  int64_t borrow = 0;
-  for (size_t i = 0; i < nlarger; i++) {
-    int64_t value = (int64_t)larger[i] - borrow;
-    if (i < nsmaller) {
-      value -= (int64_t)smaller[i];
-    }
-    if (value < 0) {
-      value += 1000000000LL;
-      borrow = 1;
-    } else {
-      borrow = 0;
-    }
-    out[i] = (uint32_t)value;
-  }
-  size_t n = nlarger;
-  while (n > 0 && out[n - 1U] == 0) {
-    n--;
-  }
-  *out_n = n;
-}
-
-static long double limbs_to_long_double(const uint32_t *limbs, size_t nlimbs) {
-  long double value = 0.0L;
-  while (nlimbs > 0) {
-    nlimbs--;
-    value = value * 1000000000.0L + (long double)limbs[nlimbs];
-  }
-  return value;
-}
-
-static bool result_count_difference_long_double(const qsop_result_t *result, uint32_t left,
-                                                uint32_t right, long double *out,
-                                                qsop_error_t *error) {
+/* Sum the counts at this phase and subtract those at its opposite, if one exists. */
+static bool result_count_difference(const qsop_result_t *result, uint32_t residue, uint32_t period,
+                                    uint32_t stride, qsop_qpf_scalar_t *out, qsop_error_t *error) {
   if (result->count_strings == NULL) {
-    long double a = 0.0L;
-    long double b = 0.0L;
-    if (!result_count_long_double(result, left, &a, error) ||
-        !result_count_long_double(result, right, &b, error)) {
+    qsop_qpf_i128_t diff = 0;
+    for (uint64_t i = residue; i < result->r; i += stride) {
+      const qsop_qpf_i128_t count = result->counts[i];
+      diff += i % period == residue ? count : -count;
+    }
+    out->re = (long double)diff;
+    if ((qsop_qpf_i128_t)out->re != diff) {
+      const long double magnitude = fabsl(out->re);
+      out->numeric_error_bound = nextafterl(magnitude, INFINITY) - magnitude;
+    }
+    return true;
+  }
+
+  size_t longest = 0;
+  for (uint64_t i = residue; i < result->r; i += stride) {
+    const char *count = result->count_strings[i];
+    const size_t digits = strspn(count, "0123456789");
+    if (!digits || count[digits]) {
+      qsop_set_error(error, "invalid exact count string");
       return false;
     }
-    *out = a - b;
-    return true;
+    if (digits > longest) {
+      longest = digits;
+    }
   }
-
-  uint32_t *left_limbs = NULL;
-  uint32_t *right_limbs = NULL;
-  uint32_t *diff_limbs = NULL;
-  size_t left_n = 0;
-  size_t right_n = 0;
-  bool ok = parse_decimal_limbs(result->count_strings[left], &left_limbs, &left_n, error) &&
-            parse_decimal_limbs(result->count_strings[right], &right_limbs, &right_n, error);
-  if (!ok) {
-    free(left_limbs);
-    free(right_limbs);
+  /* At most UINT32_MAX counts can contribute, so ten extra digits suffice. */
+  if (longest > SIZE_MAX / 2U - 11U) {
+    qsop_set_error(error, "exact count is too large");
     return false;
   }
-
-  const int cmp = compare_limbs(left_limbs, left_n, right_limbs, right_n);
-  if (cmp == 0) {
-    free(left_limbs);
-    free(right_limbs);
-    *out = 0.0L;
-    return true;
-  }
-
-  const size_t diff_cap = left_n > right_n ? left_n : right_n;
-  diff_limbs = calloc(diff_cap == 0 ? 1U : diff_cap, sizeof(*diff_limbs));
-  if (diff_limbs == NULL) {
-    free(left_limbs);
-    free(right_limbs);
-    error->path = NULL;
-    error->line = 0;
-    error->column = 0;
-    snprintf(error->message, sizeof(error->message),
-             "out of memory while subtracting exact counts");
+  const size_t width = longest + 10U;
+  char *totals = malloc(2U * (width + 1U));
+  if (totals == NULL) {
+    qsop_set_error(error, "out of memory while accumulating exact counts");
     return false;
   }
-
-  size_t diff_n = 0;
-  if (cmp > 0) {
-    subtract_limbs(left_limbs, left_n, right_limbs, right_n, diff_limbs, &diff_n);
-    *out = limbs_to_long_double(diff_limbs, diff_n);
-  } else {
-    subtract_limbs(right_limbs, right_n, left_limbs, left_n, diff_limbs, &diff_n);
-    *out = -limbs_to_long_double(diff_limbs, diff_n);
+  char *a = totals, *b = a + width + 1U;
+  memset(totals, '0', 2U * (width + 1U));
+  a[width] = b[width] = '\0';
+  for (uint64_t i = residue; i < result->r; i += stride) {
+    const char *count = result->count_strings[i];
+    char *end = (i % period == residue ? a : b) + width;
+    size_t n = strlen(count);
+    int carry = 0;
+    while (n || carry) {
+      int digit = *--end - '0' + carry;
+      if (n) {
+        digit += count[--n] - '0';
+      }
+      *end = (char)('0' + digit % 10);
+      carry = digit / 10;
+    }
   }
-
-  free(left_limbs);
-  free(right_limbs);
-  free(diff_limbs);
-  return true;
+  const bool negative = strcmp(a, b) < 0;
+  char *larger = negative ? b : a;
+  const char *smaller = negative ? a : b;
+  int borrow = 0;
+  for (size_t i = width; i-- > 0;) {
+    const int digit = larger[i] - smaller[i] - borrow;
+    borrow = digit < 0;
+    larger[i] = (char)('0' + digit + 10 * borrow);
+  }
+  const bool ok = decimal_count(larger, out, error);
+  if (negative) {
+    out->re = -out->re;
+  }
+  free(totals);
+  return ok;
 }
 
 static bool result_to_amplitude(const qsop_result_t *result, uint32_t target_mode,
                                 qsop_amplitude_t *out, qsop_error_t *error) {
   if (result == NULL || out == NULL) {
-    error->path = NULL;
-    error->line = 0;
-    error->column = 0;
-    snprintf(error->message, sizeof(error->message),
-             "internal error: null amplitude conversion argument");
+    qsop_set_error(error, "internal error: null amplitude conversion argument");
     return false;
   }
-  static const long double two_pi = 6.283185307179586476925286766559005768394338798750211641949889L;
-  long double real = 0.0L;
-  long double imag = 0.0L;
   const uint32_t r = result->r;
-  if (result->count_strings != NULL && r % 2U == 0U && target_mode % 2U == 1U) {
-    const uint32_t half = r / 2U;
-    for (uint32_t residue = 0; residue < half; residue++) {
-      long double count = 0.0L;
-      if (!result_count_difference_long_double(result, residue, residue + half, &count, error)) {
-        return false;
-      }
-      const long double angle =
-          two_pi * (long double)(((uint64_t)target_mode * residue) % r) / (long double)r;
-      real += count * cosl(angle);
-      imag += count * sinl(angle);
-    }
-    *out = (qsop_amplitude_t){
-        .re = real,
-        .im = imag,
-        .numeric_error_bound = 0.0L,
-    };
-    return true;
+  uint32_t gcd = r;
+  for (uint32_t b = target_mode; b != 0;) {
+    const uint32_t rem = gcd % b;
+    gcd = b;
+    b = rem;
   }
-
-  for (uint32_t residue = 0; residue < r; residue++) {
-    long double count = 0.0L;
-    if (!result_count_long_double(result, residue, &count, error)) {
+  const uint32_t period = r / gcd;
+  const uint32_t stride = period % 2U == 0 ? period / 2U : period;
+  qsop_qpf_scalar_t sum = {.backend = QSOP_QPF_SCALAR_COMPLEX, .order = r};
+  for (uint32_t residue = 0; residue < stride; residue++) {
+    qsop_qpf_scalar_t term = {.backend = QSOP_QPF_SCALAR_COMPLEX, .order = r};
+    if (!result_count_difference(result, residue, period, stride, &term, error)) {
       return false;
     }
-    const long double angle =
-        two_pi * (long double)(((uint64_t)target_mode * residue) % r) / (long double)r;
-    real += count * cosl(angle);
-    imag += count * sinl(angle);
+    if (term.re && (!qsop_qpf_scalar_mul_root(&term, (uint64_t)target_mode * residue, error) ||
+                    !qsop_qpf_scalar_add(&sum, &term, error))) {
+      return false;
+    }
   }
-  *out = (qsop_amplitude_t){
-      .re = real,
-      .im = imag,
-      .numeric_error_bound = 0.0L,
-  };
+  *out = (qsop_amplitude_t){.re = sum.re,
+                            .im = sum.im,
+                            .scale_exp2 = sum.scale_exp2,
+                            .numeric_error_bound =
+                                qsop_scale_radius(sum.numeric_error_bound, sum.scale_exp2)};
   return true;
 }
 
@@ -1135,9 +1085,31 @@ static bool write_amplitude_output(FILE *file, const char *solve_mode,
   fprintf(file, "solve_mode_kernel: %s\n", solve_mode_kernel);
   fprintf(file, "fourier_target_mode: %" PRIu32 "\n", target_mode);
   fprintf(file, "norm_h: %" PRIu64 "\n", norm_h);
-  fprintf(file, "amplitude_re: %.17Lg\n", re);
-  fprintf(file, "amplitude_im: %.17Lg\n", im);
-  fprintf(file, "numeric_error_bound: %.17Lg\n", amplitude->numeric_error_bound);
+  long double radius = amplitude->numeric_error_bound;
+  /* Print exact dyadics in full when both the solver and normalization were exact.
+   * For x = m * 2^e, its decimal numerator needs at most p + |ilogb(x)| + 2 digits. */
+  const bool zero = amplitude->re == 0 && amplitude->im == 0;
+  const int undo_shift = zero ? 0 : (int)(norm_h / 2U) - amplitude->scale_exp2;
+  const bool exact =
+      radius == 0 && (zero || (!(norm_h & 1U) && ldexpl(re, undo_shift) == amplitude->re &&
+                               ldexpl(im, undo_shift) == amplitude->im));
+  const int re_digits = exact && re ? LDBL_MANT_DIG + abs(ilogbl(re)) + 2 : LDBL_DECIMAL_DIG;
+  const int im_digits = exact && im ? LDBL_MANT_DIG + abs(ilogbl(im)) + 2 : LDBL_DECIMAL_DIG;
+  fprintf(file, "amplitude_re: %.*Lg\n", re_digits, re);
+  fprintf(file, "amplitude_im: %.*Lg\n", im_digits, im);
+  if (!exact && !zero) {
+    /* Include normalization and printing in raw sum units. A subnormal shift
+     * followed by odd normalization can lose up to twice the original component. */
+    const int exp = amplitude->scale_exp2;
+    const long double dr =
+        ldexpl(fabsl(amplitude->re), exp + (isnormal(re) ? 4 - LDBL_MANT_DIG : 1));
+    const long double di =
+        ldexpl(fabsl(amplitude->im), exp + (isnormal(im) ? 4 - LDBL_MANT_DIG : 1));
+    radius = nextafterl(radius + (dr + di), INFINITY);
+  } else if (radius > 0) {
+    radius = nextafterl(radius, INFINITY);
+  }
+  fprintf(file, "numeric_error_bound: %.*Lg\n", LDBL_DECIMAL_DIG, radius);
   if (ferror(file)) {
     error->path = NULL;
     error->line = 0;
@@ -1436,7 +1408,7 @@ int main(int argc, char **argv) {
     if (strcmp(argv[i], "--rankwidth-single-kernel") == 0) {
       if (i + 1 >= argc) {
         fputs("error: --rankwidth-single-kernel requires "
-              "auto|pairwise|streaming|materialized|dense|twist\n",
+              "auto|pairwise|streaming|materialized|dense|twist|tripartite\n",
               stderr);
         return 2;
       }
@@ -1453,10 +1425,12 @@ int main(int argc, char **argv) {
         rw_single_kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_DENSE;
       } else if (strcmp(val, "twist") == 0) {
         rw_single_kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST;
+      } else if (strcmp(val, "tripartite") == 0) {
+        rw_single_kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
       } else {
         fprintf(stderr,
                 "error: unknown rankwidth single-mode kernel '%s' "
-                "(expected auto|pairwise|streaming|materialized|dense|twist)\n",
+                "(expected auto|pairwise|streaming|materialized|dense|twist|tripartite)\n",
                 val);
         return 2;
       }

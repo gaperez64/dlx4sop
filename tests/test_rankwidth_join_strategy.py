@@ -13,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal
 
 # Synthetic sign-edge 4-cycle QSOP: 4 variables in a ring, r=8 (sign coeff = 4).
 # Produces 3 join nodes when rankwidth-generated, which will use the CSR path.
@@ -368,6 +369,11 @@ def run_tests(sop_solve, tmp):
 
     if not check_twist_auto_adoption(sop_solve, tmp):
         all_passed = False
+    check_single_join_trace(sop_solve, tmp)
+    check_edge_free_certificates(sop_solve)
+    check_dense_profile(sop_solve)
+    check_dense_nonzero_pair_limit(sop_solve)
+    check_dense_high_parent_rank(sop_solve)
 
     return all_passed
 
@@ -515,6 +521,145 @@ def check_twist_auto_adoption(sop_solve: pathlib.Path, tmp: pathlib.Path) -> boo
             else:
                 print("    OK: min-pairs gate keeps tiny joins off the transform")
     return all_passed
+
+
+def check_single_join_trace(sop_solve, tmp):
+    tree = tmp / "trace.rwdec"
+    tree.write_text(_make_crossing_join_rwdec(4))
+    qsop = _make_crossing_join_qsop(4, 4)
+    args = [sop_solve, "--backend", "rankwidth", "--solve-mode", "single-fourier",
+            "--rankwidth-decomposition", tree, "--format", "stats"]
+    plain, traced = (subprocess.run(args + flags + ["-"], input=qsop, text=True,
+                                    capture_output=True, check=True, timeout=30)
+                     for flags in ([], ["--trace", "csv"]))
+
+    def outcome(result):
+        return [line for line in result.stdout.splitlines()
+                if "_join_events:" in line or line.startswith(("amplitude_", "numeric_error_bound:"))]
+
+    assert outcome(plain) == outcome(traced)
+    # Node 14 joins the two four-bit shores. Their projections span the same four bits.
+    prefix = "rankwidth.single_join."
+    join = {}
+    for line in traced.stderr.splitlines():
+        if line.startswith(prefix):
+            phase, node, value, _ = line.split(",")
+            if node == "14":
+                join[phase.removeprefix(prefix)] = int(value)
+    assert join["parent_dim"] == join["g"] == 4
+    assert join["parent_entries_forecast"] == join["parent_entries_realized"] == 16
+    assert join["selected_kernel"] == 0  # streaming
+    assert join["predicted_ns"] == join["predicted_pairwise_ns"] <= join["predicted_tripartite_ns"]
+
+
+def check_edge_free_certificates(sop_solve):
+    for precision in ("double", "long-double"):
+        args = [sop_solve, "--backend", "rankwidth", "--rankwidth-generate", "balanced",
+                "--rankwidth-single-kernel", "tripartite", "--solve-mode", "single-fourier",
+                "--fourier-target-mode", "1", "--single-mode-precision", precision,
+                "--max-vars", "1100", "--format", "stats", "-"]
+        # Constant i gives i*2^n, or i*(1+i)^16 with unary weights.
+        for n, weighted, constant, norm in (
+            (0, False, 1, 0), (16, False, 1, 0), (32, False, 1, 0),
+            (16, True, 1, 0), (1056, False, 1, 2112),
+            (0, False, 0, 0), (100, False, 0, 200), (128, False, 0, 0),
+            (0, False, 0, 100001),  # Normalization can underflow the printed center.
+        ):
+            qsop = f"p qsop-sign 4 {n} 0\nn {norm}\ncst {constant}\n"
+            if weighted:
+                qsop += "".join(f"u {i} 1\n" for i in range(n))
+            result = subprocess.run(args, input=qsop, text=True, capture_output=True,
+                                    check=True, timeout=30)
+            fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+            if not constant and norm in (0, 2 * n):
+                assert Decimal(fields["amplitude_re"]) == 1 << (n - norm // 2), fields
+                assert Decimal(fields["amplitude_im"]) == Decimal(fields["numeric_error_bound"]) == 0
+                continue
+            scale = Decimal(1 << (norm // 2))
+            if norm % 2:
+                scale *= Decimal(2).sqrt()
+            # Compare in raw sum units, where the certificate is expressed.
+            re = Decimal(fields["amplitude_re"]) * scale
+            im = Decimal(fields["amplitude_im"]) * scale
+            exact = Decimal(1 << (n // 2 if weighted else n))
+            error_sq = (re - (0 if constant else exact))**2 + (im - (exact if constant else 0))**2
+            radius = Decimal(fields["numeric_error_bound"])
+            assert radius.is_finite() and error_sq <= radius ** 2, (precision, n, weighted, fields)
+
+        mode_two = args.copy()
+        mode_two[mode_two.index("--fourier-target-mode") + 1] = "2"
+        mode_two[mode_two.index("--max-vars") + 1] = "17500"
+        for unary, constant, expected in ((4, 0, 0), (8, 8, 1), (8, 4, -1)):
+            qsop = f"p qsop-sign 16 17500 0\nn 35000\ncst {constant}\nu 0 {unary}\n"
+            result = subprocess.run(mode_two, input=qsop, text=True, capture_output=True,
+                                    check=True, timeout=30)
+            fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+            assert Decimal(fields["amplitude_re"]) == expected, fields
+            assert Decimal(fields["amplitude_im"]) == Decimal(fields["numeric_error_bound"]) == 0
+
+
+def check_dense_profile(sop_solve):
+    args = [sop_solve, "--backend", "rankwidth", "--rankwidth-generate", "left-deep",
+            "--solve-mode", "single-fourier", "--fourier-target-mode", "1",
+            "--rankwidth-single-kernel", "dense", "--format", "stats", "--trace", "csv"]
+    # With zero weight on vertex 0, summing over it cancels the x1=1 row.
+    fields = {"r_A", "r_B", "r_C", "p_AB", "p_AC", "p_BC", "g"}
+    for precision in ("double", "long-double"):
+        profiles = []
+        for weight in (0, 1):
+            qsop = f"p qsop-sign 4 4 2\nn 0\ncst 0\nu 0 {weight}\ne 0 1\ne 1 3\n"
+            result = subprocess.run(args + ["--single-mode-precision", precision, "-"],
+                                    input=qsop, text=True, capture_output=True, check=True, timeout=30)
+            profile = {}
+            for line in result.stderr.splitlines():
+                if line.startswith("rankwidth.single_join."):
+                    field, node, value, _ = line.removeprefix("rankwidth.single_join.").split(",")
+                    if field in fields:
+                        profile[node, field] = int(value)
+            assert all(profile["6", field] == 1 for field in ("r_A", "r_B", "p_AB"))
+            profiles.append(profile)
+        assert profiles[0] == profiles[1]
+
+
+def check_dense_nonzero_pair_limit(sop_solve):
+    qsop = "p qsop-sign 4 26 14\nn 0\ncst 0\ne 0 1\ne 13 14\n"
+    qsop += "".join(f"e {i} {i + 13}\n" for i in range(1, 13))
+    for precision in ("double", "long-double"):
+        args = [sop_solve, "--backend", "rankwidth", "--rankwidth-generate", "balanced",
+                "--rankwidth-single-kernel", "dense", "--solve-mode", "single-fourier",
+                "--fourier-target-mode", "1", "--single-mode-precision", precision,
+                "--max-vars", "100", "--format", "stats", "-"]
+        result = subprocess.run(args, input=qsop, text=True, capture_output=True,
+                                check=True, timeout=30)
+        fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+        assert int(fields["rankwidth_dense_join_events"]) == 25, fields
+        assert Decimal(fields["amplitude_re"]) == 8192 and Decimal(fields["amplitude_im"]) == 0
+
+        # A quarter-turn unary removes the zero rows on one shore, exceeding the pair cap.
+        over_limit = subprocess.run(args, input=qsop + "u 0 1\n", text=True, capture_output=True,
+                                    timeout=30)
+        assert over_limit.returncode == 1 and "infeasible" in over_limit.stderr, over_limit
+
+
+def check_dense_high_parent_rank(sop_solve):
+    # Each path contributes four. Rank 16 must fit in the same budget as main.
+    for k, budget in ((16, ["--rankwidth-memory-budget-bytes", "65536"]), (33, [])):
+        qsop = f"p qsop-sign 4 {4 * k} {3 * k}\nn 0\ncst 0\n"
+        for i in range(k):
+            a, c = 2 * i, 2 * k + 2 * i
+            qsop += f"e {a} {a + 1}\ne {a + 1} {c}\ne {c} {c + 1}\n"
+        for precision in ("double", "long-double"):
+            args = [sop_solve, "--backend", "rankwidth", "--rankwidth-generate", "balanced",
+                    "--rankwidth-single-kernel", "dense", "--solve-mode", "single-fourier",
+                    "--fourier-target-mode", "1", "--single-mode-precision", precision,
+                    "--max-vars", "200", "--format", "stats"]
+            result = subprocess.run(args + budget + ["-"], input=qsop, text=True,
+                                    capture_output=True, check=True, timeout=30)
+            fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+            assert int(fields["rankwidth_dense_join_events"]) == 4 * k - 1, fields
+            assert int(fields["rankwidth_cutrank_width"]) == k, fields
+            assert Decimal(fields["amplitude_re"]) == 4 ** k, fields
+            assert Decimal(fields["amplitude_im"]) == 0, fields
 
 
 def main():

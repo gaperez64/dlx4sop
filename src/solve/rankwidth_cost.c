@@ -39,8 +39,31 @@ static uint64_t pair_cache_cost(uint64_t pairs, uint64_t left_dense, uint64_t ri
   return qsop_saturating_mul_u64(pairs, pressure);
 }
 
-static bool within_budget(uint64_t bytes, uint64_t budget) {
-  return budget == 0U || bytes <= budget;
+static bool reserve_pair_lookups(uint64_t *workspace, uint64_t lookups, uint64_t limit) {
+  if (!lookups || *workspace > limit || lookups > limit - *workspace) {
+    return false;
+  }
+  *workspace += lookups;
+  return true;
+}
+
+/* Signature-pool entries survive child table reclamation. Charge one pool entry per
+ * table row, as in the structural forecast, where pool interning is not simulated. */
+uint64_t rw_single_live_bytes(uint64_t pool_rows, uint64_t table_rows, size_t words,
+                              size_t value_size) {
+  const uint64_t pool_stride = (uint64_t)(words + 1U) * sizeof(uint64_t);
+  const uint64_t table_stride = (uint64_t)words * sizeof(uint64_t) + 32U + 2U * value_size;
+  return qsop_saturating_add_u64(qsop_saturating_mul_u64(pool_rows, pool_stride),
+                                 qsop_saturating_mul_u64(table_rows, table_stride));
+}
+
+bool rw_single_workspace_limit(uint64_t budget, uint64_t live_bytes, uint64_t *workspace) {
+  if (budget == 0U) {
+    *workspace = UINT64_MAX;
+    return true;
+  }
+  *workspace = budget >= live_bytes ? budget - live_bytes : 0U;
+  return budget >= live_bytes;
 }
 
 static bool speedup_margin_wins(uint64_t candidate, uint64_t baseline) {
@@ -52,34 +75,34 @@ static bool speedup_margin_wins(uint64_t candidate, uint64_t baseline) {
   return candidate <= threshold;
 }
 
-uint64_t rw_twist_workspace_bytes_dims(uint32_t parent_dim, uint32_t crossing_rank,
-                                       size_t value_size) {
-  if (parent_dim + crossing_rank >= 64U) {
-    return UINT64_MAX;
-  }
+/* The plan's pivot rows and coordinates stay live throughout the contraction. */
+static uint64_t twist_workspace_bytes(uint32_t parent_dim, uint32_t crossing_rank, uint32_t nvars,
+                                      bool want_twist, size_t value_size) {
+  const uint64_t words = qsop_bitset_words(nvars);
+  const uint64_t basis = (uint64_t)nvars * (words + 1U) * sizeof(uint64_t);
+  const uint64_t plan = want_twist ? 2U * basis + RW_TWIST_MAX_DIM * sizeof(uint32_t) : basis;
   const uint64_t n_pc = UINT64_C(1) << (parent_dim + crossing_rank);
   const uint64_t n_p = UINT64_C(1) << parent_dim;
-  const uint64_t planes =
-      qsop_saturating_mul_u64(qsop_saturating_mul_u64(6U, n_pc), (uint64_t)value_size);
-  const uint64_t coords =
-      qsop_saturating_mul_u64(qsop_saturating_mul_u64(6U, n_p), (uint64_t)sizeof(uint32_t));
+  const uint64_t planes = (4U * n_pc + 2U * n_p) * value_size;
+  const uint64_t coords = 6U * n_p * sizeof(uint32_t);
   const uint64_t reach =
-      qsop_saturating_mul_u64(qsop_saturating_mul_u64(3U, n_p), (uint64_t)sizeof(uint64_t));
-  return qsop_saturating_add_u64(planes, qsop_saturating_add_u64(coords, reach));
+      (3U * n_p + 2U * qsop_bitset_words((uint32_t)n_p) + 2U * words) * sizeof(uint64_t);
+  return plan + planes + coords + reach;
 }
 
-rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel,
-                                                  uint64_t left_entries, uint64_t right_entries,
-                                                  uint64_t parent_entries, uint32_t left_dim,
-                                                  uint32_t right_dim, uint32_t parent_dim,
-                                                  uint32_t crossing_rank, size_t words,
-                                                  size_t value_size, uint64_t materialize_max_pairs,
-                                                  uint64_t memory_budget_bytes) {
+rw_single_join_forecast_t
+rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel, uint64_t left_entries,
+                        uint64_t right_entries, uint64_t parent_entries, uint32_t left_dim,
+                        uint32_t right_dim, uint32_t parent_dim, uint32_t crossing_rank,
+                        uint32_t nvars, bool want_twist,
+                        qsop_rankwidth_single_precision_t precision, uint64_t materialize_max_pairs,
+                        uint64_t workspace_limit, uint64_t realized_dense_pairs) {
   rw_single_join_forecast_t out = {
       .feasible = true,
       .selected = RW_SINGLE_JOIN_STREAMING,
       .pairwise_ns = UINT64_MAX,
       .twist_ns = UINT64_MAX,
+      .tripartite_ns = UINT64_MAX,
       .selected_ns = UINT64_MAX,
       .left_entries = left_entries,
       .right_entries = right_entries,
@@ -100,10 +123,18 @@ rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t
       stream_ns, pair_cache_cost(pairs, left_dense, right_dense, RW_COST_STREAM_CACHE_DIVISOR));
   stream_ns = qsop_saturating_add_u64(stream_ns, state_cost);
 
-  const uint64_t transition_bytes = qsop_saturating_mul_u64(pairs, UINT64_C(16));
+  /* The CSR keeps its items and offsets through construction and execution.
+   * f64 trades the two construction cursors for four execution row buffers. */
+  const bool f64 = precision == QSOP_RANKWIDTH_SINGLE_PRECISION_F64;
+  const uint64_t offsets = add_cost(sizeof(uint32_t), sizeof(uint32_t), left_entries);
+  const uint64_t cursors =
+      qsop_saturating_mul_u64(left_entries, (f64 ? 2U : 1U) * sizeof(uint32_t));
+  const uint64_t rows = f64 ? qsop_saturating_mul_u64(right_entries, 4U * sizeof(double)) : 0U;
+  const uint64_t transition_bytes = add_cost(
+      qsop_saturating_add_u64(offsets, cursors > rows ? cursors : rows), UINT64_C(16), pairs);
   uint64_t materialized_ns = UINT64_MAX;
-  if ((materialize_max_pairs == 0U || pairs <= materialize_max_pairs) &&
-      within_budget(transition_bytes, memory_budget_bytes)) {
+  if (pairs <= UINT32_MAX && (materialize_max_pairs == 0U || pairs <= materialize_max_pairs) &&
+      transition_bytes <= workspace_limit) {
     materialized_ns = add_cost(RW_COST_JOIN_FIXED_NS, RW_COST_MATERIALIZED_PAIR_NS, pairs);
     materialized_ns = qsop_saturating_add_u64(
         materialized_ns,
@@ -111,15 +142,11 @@ rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t
     materialized_ns = qsop_saturating_add_u64(materialized_ns, state_cost);
   }
 
-  const uint64_t dense_pairs = qsop_saturating_mul_u64(left_dense, right_dense);
+  const uint64_t dense_pairs =
+      min_u64(qsop_saturating_mul_u64(left_dense, right_dense), realized_dense_pairs);
   out.dense_pairs = dense_pairs;
-  const uint64_t dense_values = qsop_saturating_add_u64(
-      qsop_saturating_add_u64(left_dense, right_dense), pow2_saturating(parent_dim));
-  const uint64_t dense_bytes = qsop_saturating_mul_u64(
-      dense_values, qsop_saturating_add_u64((uint64_t)(2U * value_size), UINT64_C(16)));
   uint64_t dense_ns = UINT64_MAX;
-  if (dense_pairs <= RW_DENSE_REFERENCE_MAX_VALUES &&
-      within_budget(dense_bytes, memory_budget_bytes)) {
+  if (dense_pairs <= RW_DENSE_REFERENCE_MAX_VALUES) {
     dense_ns = add_cost(RW_COST_JOIN_FIXED_NS, RW_COST_DENSE_PAIR_NS, dense_pairs);
     dense_ns =
         qsop_saturating_add_u64(dense_ns, pair_cache_cost(dense_pairs, left_dense, right_dense,
@@ -138,35 +165,34 @@ rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t
   if (dense_ns < pair_ns) {
     pair_kind = RW_SINGLE_JOIN_DENSE;
     pair_ns = dense_ns;
-    pair_bytes = dense_bytes;
+    pair_bytes = 0U;
   }
   out.pairwise_ns = pair_ns;
   out.pairwise_workspace_bytes = pair_bytes;
+  out.pairwise = pair_kind;
 
   if (parent_dim + crossing_rank <= RW_TWIST_MAX_DIM &&
-      (kernel != QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO || pairs >= RW_TWIST_AUTO_MIN_PAIRS)) {
+      (!rw_single_kernel_is_auto(kernel) || pairs >= RW_TWIST_AUTO_MIN_PAIRS)) {
     const uint32_t pc = parent_dim + crossing_rank;
     const uint64_t transform_ops = qsop_saturating_add_u64(
         qsop_saturating_mul_u64(pow2_saturating(pc), (uint64_t)pc + 1U),
         qsop_saturating_mul_u64(pow2_saturating(parent_dim), (uint64_t)parent_dim + 1U));
     out.twist_ops = qsop_saturating_add_u64(transform_ops,
                                             qsop_saturating_add_u64(left_entries, right_entries));
-    out.twist_workspace_bytes =
-        rw_twist_workspace_bytes_dims(parent_dim, crossing_rank, value_size);
+    out.twist_workspace_bytes = twist_workspace_bytes(parent_dim, crossing_rank, nvars, want_twist,
+                                                      rw_single_value_size(precision));
     const uint64_t plan_units = qsop_saturating_mul_u64(
-        (uint64_t)words, (uint64_t)left_dim + right_dim + parent_dim + crossing_rank + 1U);
+        qsop_bitset_words(nvars), (uint64_t)left_dim + right_dim + parent_dim + crossing_rank + 1U);
     uint64_t twist_ns = add_cost(RW_COST_JOIN_FIXED_NS, RW_COST_TWIST_OP_NS, out.twist_ops);
     twist_ns = qsop_saturating_add_u64(
         twist_ns, qsop_saturating_mul_u64(RW_COST_TWIST_PLAN_WORD_NS, plan_units));
     twist_ns =
         qsop_saturating_add_u64(twist_ns, qsop_saturating_mul_u64(RW_COST_TWIST_BIN_NS, states));
     out.twist_ns = twist_ns;
-    uint64_t twist_budget = memory_budget_bytes;
-    if (kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO &&
-        (twist_budget == 0U || twist_budget > RW_TWIST_AUTO_MAX_BYTES)) {
-      twist_budget = RW_TWIST_AUTO_MAX_BYTES;
-    }
-    out.twist_feasible = within_budget(out.twist_workspace_bytes, twist_budget);
+    const uint64_t twist_limit = rw_single_kernel_is_auto(kernel)
+                                     ? min_u64(workspace_limit, RW_TWIST_AUTO_MAX_BYTES)
+                                     : workspace_limit;
+    out.twist_feasible = out.twist_workspace_bytes <= twist_limit;
   }
 
   switch (kernel) {
@@ -184,7 +210,7 @@ rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t
   case QSOP_RANKWIDTH_SINGLE_KERNEL_DENSE:
     out.selected = RW_SINGLE_JOIN_DENSE;
     out.selected_ns = dense_ns;
-    out.selected_workspace_bytes = dense_bytes;
+    out.selected_workspace_bytes = 0U;
     out.feasible = dense_ns != UINT64_MAX;
     break;
   case QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST:
@@ -192,6 +218,10 @@ rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t
     out.selected_ns = out.twist_ns;
     out.selected_workspace_bytes = out.twist_workspace_bytes;
     out.feasible = out.twist_feasible;
+    break;
+  case QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE:
+    out.selected = RW_SINGLE_JOIN_TRIPARTITE;
+    out.feasible = false; /* rw_consider_tripartite adds the profile-dependent candidate. */
     break;
   case QSOP_RANKWIDTH_SINGLE_KERNEL_PAIRWISE:
     out.selected = pair_kind;
@@ -210,5 +240,57 @@ rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t
     }
     break;
   }
+  /* Complete tables can use full signatures when the projection, crossing and
+   * parent-signature lookups do not fit alongside the kernel's other scratch. */
+  if (left_dim <= RW_DENSE_REFERENCE_MAX_DIM && right_dim <= RW_DENSE_REFERENCE_MAX_DIM &&
+      parent_dim <= RW_DENSE_REFERENCE_MAX_DIM) {
+    const uint64_t lookups = (left_dense + 2U * right_dense) * sizeof(uint64_t) +
+                             pow2_saturating(parent_dim) * sizeof(uint32_t);
+    out.use_pair_lookups =
+        reserve_pair_lookups(&out.pairwise_workspace_bytes, lookups, workspace_limit);
+    if (out.selected != RW_SINGLE_JOIN_TWIST && out.selected != RW_SINGLE_JOIN_TRIPARTITE) {
+      out.use_pair_lookups =
+          reserve_pair_lookups(&out.selected_workspace_bytes, lookups, workspace_limit);
+    }
+  }
   return out;
+}
+
+void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
+                            qsop_rankwidth_single_kernel_t kernel, uint32_t a, uint32_t b,
+                            uint32_t c, uint32_t product_dim, uint64_t workspace_limit) {
+  const bool force = kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
+  if (a > RW_DENSE_REFERENCE_MAX_DIM || b > RW_DENSE_REFERENCE_MAX_DIM ||
+      c > RW_DENSE_REFERENCE_MAX_DIM) {
+    return;
+  }
+  const uint64_t left = pow2_saturating(a), right = pow2_saturating(b), parent = pow2_saturating(c);
+  const uint64_t states = left + right + parent;
+  const uint64_t d = (uint64_t)a + b + c + 1U;
+  const uint64_t square = d * d;
+  /* Rounded 90th-percentile ns/unit from f64 release runs on the controlled
+   * crossing family, k = 6..10: compiler, transforms, products and table handling. */
+  uint64_t ns = RW_COST_JOIN_FIXED_NS + square * square / 4U + square * states / 24U;
+  /* The 12 ns product rate comes from scalar GHZ batches only. */
+  ns = add_cost(ns, 12U, pow2_saturating(product_dim));
+  ns = add_cost(ns, 192U, states);
+  forecast->tripartite_ns = ns;
+  if (!force && kernel != QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO) {
+    return;
+  }
+
+  /* Geometry and compilation use fixed stack scratch. The gate list survives
+   * into the contraction, which transforms the child planes in place. */
+  const uint64_t gates = 20U * square;
+  const uint64_t bytes = UINT64_C(32768) + gates;
+  const uint64_t limit =
+      force ? workspace_limit : min_u64(workspace_limit, RW_TWIST_AUTO_MAX_BYTES);
+  const bool feasible = bytes <= limit;
+  if (force || (feasible && ns < forecast->pairwise_ns &&
+                (!forecast->twist_feasible || ns < forecast->twist_ns))) {
+    forecast->selected = RW_SINGLE_JOIN_TRIPARTITE;
+    forecast->selected_ns = ns;
+    forecast->selected_workspace_bytes = bytes;
+    forecast->feasible = feasible;
+  }
 }
