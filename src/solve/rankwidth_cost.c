@@ -268,11 +268,10 @@ void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
   const uint64_t states = left + right + parent;
   const uint64_t d = (uint64_t)a + b + c + 1U;
   const uint64_t square = d * d;
-  /* Rounded 90th-percentile ns/unit from f64 release runs on the controlled
-   * crossing family, k = 6..10: compiler, transforms, products and table handling. */
-  uint64_t ns = RW_COST_JOIN_FIXED_NS + square * square / 4U + square * states / 24U;
-  /* The 12 ns product rate comes from scalar GHZ batches only. */
-  ns = add_cost(ns, 12U, pow2_saturating(product_dim));
+  /* Controlled f64 central joins: compile p90 at k = 3..22, transform and
+   * product medians at k = 8..22. */
+  uint64_t ns = RW_COST_JOIN_FIXED_NS + square * square / 4U + square * states / 135U;
+  ns = add_cost(ns, 9U, pow2_saturating(product_dim));
   ns = add_cost(ns, 192U, states);
   forecast->tripartite_ns = ns;
   if (!force && kernel != QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO) {
