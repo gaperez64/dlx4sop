@@ -112,7 +112,8 @@ static bool check_bound(const qsop_instance_t *q, qsop_rankwidth_single_kernel_t
                         uint32_t mode, long double exact_re, long double exact_im) {
   qsop_error_t error = {0};
   qsop_rankwidth_decomposition_t *tree = NULL;
-  const qsop_rankwidth_single_mode_options_t options = {.kernel = kernel};
+  const qsop_rankwidth_single_mode_options_t options = {
+      .kernel = kernel, .simd = qsop_simd_resolve(QSOP_SIMD_KERNEL_AUTO)};
   bool ok =
       qsop_rankwidth_decomposition_generate(q, QSOP_RANKWIDTH_GENERATOR_BALANCED, &tree, &error);
   for (int wide = 0; ok && wide < 2; wide++) {

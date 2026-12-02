@@ -600,6 +600,10 @@ static void write_run_summary_jsonl(FILE *file, const char *instance, bool solve
           stats->rankwidth_tripartite_transform_ns);
   fprintf(file, ",\"rankwidth_tripartite_product_ns\":%" PRIu64,
           stats->rankwidth_tripartite_product_ns);
+  fprintf(file, ",\"rankwidth_tripartite_simd_vectorized_ops\":%" PRIu64,
+          stats->rankwidth_tripartite_simd_vectorized_ops);
+  fprintf(file, ",\"rankwidth_tripartite_simd_scalar_fallback_ops\":%" PRIu64,
+          stats->rankwidth_tripartite_simd_scalar_fallback_ops);
   fputs(",\"diagnostic\":", file);
   if (!solved && diagnostic != NULL && diagnostic->message[0] != '\0') {
     jsonl_write_string(file, diagnostic->message);
@@ -623,6 +627,10 @@ static void write_tripartite_stats(FILE *file, const qsop_solve_stats_t *stats) 
           stats->rankwidth_tripartite_transform_ns);
   fprintf(file, "rankwidth_tripartite_product_ns: %" PRIu64 "\n",
           stats->rankwidth_tripartite_product_ns);
+  fprintf(file, "rankwidth_tripartite_simd_vectorized_ops: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_simd_vectorized_ops);
+  fprintf(file, "rankwidth_tripartite_simd_scalar_fallback_ops: %" PRIu64 "\n",
+          stats->rankwidth_tripartite_simd_scalar_fallback_ops);
 }
 
 static bool write_solver_stats(FILE *file, solve_backend_t backend, const qsop_solve_stats_t *stats,

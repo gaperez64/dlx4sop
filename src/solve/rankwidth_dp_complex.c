@@ -830,8 +830,8 @@ static void trace_single_join_forecast(qsop_solve_trace_t *trace, uint32_t node_
 static void solve_tripartite_join(const rw_tripartite_join_t *join, const rw_single_shore_t *left,
                                   const rw_single_shore_t *right, rw_complex_table_t *out,
                                   rw_complex64_table_t *out64, uint64_t *complex_ops,
-                                  qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                  uint32_t node_id) {
+                                  const qsop_simd_vtable_t *simd, qsop_solve_stats_t *stats,
+                                  qsop_solve_trace_t *trace, uint32_t node_id) {
   const rw_join_plan_t *coords = &join->coords;
   const size_t a = (size_t)1 << coords->ldim;
   const size_t b = (size_t)1 << coords->rdim;
@@ -840,11 +840,14 @@ static void solve_tripartite_join(const rw_tripartite_join_t *join, const rw_sin
   bool timed = stats != NULL || qsop_trace_enabled(trace);
   uint64_t ops;
   if (out64) {
+    uint64_t vectorized_ops = 0;
     ops = rw_tripartite_contract_f64(&join->form, left->re, left->im, right->re, right->im,
                                      out64->re, out64->im, timed ? &transform_ns : NULL,
-                                     timed ? &product_ns : NULL);
+                                     timed ? &product_ns : NULL, simd, &vectorized_ops);
     if (stats) {
-      qsop_add_saturating_u64(&stats->simd_scalar_fallback_ops, ops);
+      qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_vectorized_ops, vectorized_ops);
+      qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_scalar_fallback_ops,
+                             ops - vectorized_ops);
     }
   } else {
     ops =
@@ -1851,7 +1854,7 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
           ok = false;
         } else if (forecast.selected == RW_SINGLE_JOIN_TRIPARTITE) {
           solve_tripartite_join(&tripartite, &left, &right, &tables[node_id], NULL,
-                                &ctx.complex_ops, stats, trace, node_id);
+                                &ctx.complex_ops, NULL, stats, trace, node_id);
           ok = true;
           qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_tripartite", node_id,
                                   tables[node_id].len, join_start);
@@ -2121,7 +2124,7 @@ bool rw_solve_single_mode_once_f64(
           ok = false;
         } else if (forecast.selected == RW_SINGLE_JOIN_TRIPARTITE) {
           solve_tripartite_join(&tripartite, &left, &right, NULL, &tables[node_id],
-                                &ctx.complex_ops, stats, trace, node_id);
+                                &ctx.complex_ops, ctx.simd, stats, trace, node_id);
           ok = true;
           qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_tripartite", node_id,
                                   tables[node_id].len, join_start);

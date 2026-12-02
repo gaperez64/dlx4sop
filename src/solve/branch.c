@@ -3935,6 +3935,10 @@ static void merge_single_mode_stats(qsop_solve_stats_t *stats,
                           delegated->rankwidth_tripartite_transform_ns);
   qsop_add_saturating_u64(&stats->rankwidth_tripartite_product_ns,
                           delegated->rankwidth_tripartite_product_ns);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_vectorized_ops,
+                          delegated->rankwidth_tripartite_simd_vectorized_ops);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_scalar_fallback_ops,
+                          delegated->rankwidth_tripartite_simd_scalar_fallback_ops);
   qsop_add_saturating_u64(&stats->rankwidth_predicted_solve_ns,
                           delegated->rankwidth_predicted_solve_ns);
   qsop_add_saturating_u64(&stats->rankwidth_predicted_pairwise_join_events,

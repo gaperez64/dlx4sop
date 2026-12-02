@@ -3,6 +3,8 @@
 
 #include "dlx4sop/qsop.h"
 
+typedef struct qsop_simd_vtable qsop_simd_vtable_t;
+
 typedef enum rw_tripartite_gate_kind {
   RW_TRI_H,
   RW_TRI_S,
@@ -34,10 +36,13 @@ void rw_tripartite_free(rw_tripartite_t *plan);
 /* All six planes must be disjoint. The four input planes are transformed in place,
  * and the two output planes are overwritten. Each plane has 2^dim[party] elements.
  * The return value counts scaled Hadamard outputs, complex multiply-adds and final
- * scalings. Non-NULL timing outputs receive elapsed nanoseconds for each phase. */
+ * scalings. Non-NULL timing outputs receive elapsed nanoseconds for each phase.
+ * The f64 kernel adds the SIMD portion of the returned count to vectorized_ops,
+ * which must point to a writable accumulator whenever a SIMD kernel can run. */
 uint64_t rw_tripartite_contract_f64(const rw_tripartite_t *plan, double *ar, double *ai, double *br,
                                     double *bi, double *cr, double *ci, uint64_t *transform_ns,
-                                    uint64_t *product_ns);
+                                    uint64_t *product_ns, const qsop_simd_vtable_t *simd,
+                                    uint64_t *vectorized_ops);
 uint64_t rw_tripartite_contract_l(const rw_tripartite_t *plan, long double *ar, long double *ai,
                                   long double *br, long double *bi, long double *cr,
                                   long double *ci, uint64_t *transform_ns, uint64_t *product_ns);

@@ -46,6 +46,23 @@ typedef struct qsop_simd_vtable {
   void (*complex_sum_out_pairs_f64)(double *restrict out_re, double *restrict out_im,
                                     const double *restrict in_re, const double *restrict in_im,
                                     size_t pairs);
+
+  /* Both gates take separate writable re and im arrays of n elements.
+   * Hadamard applies a butterfly to each 2*half block. half must be positive
+   * and n must be a multiple of 2*half.
+   * Exchange swaps span elements at offset+i and offset+i+delta in each
+   * 2*step block, for i = 0, 2*span, ... below step. span and step must be
+   * positive and n must be a multiple of 2*step. Each pair of spans must
+   * be disjoint and fit within its block. */
+  void (*tripartite_hadamard_f64)(double *re, double *im, size_t n, size_t half);
+  void (*tripartite_exchange_f64)(double *re, double *im, size_t n, size_t span, size_t step,
+                                  size_t offset, size_t delta);
+
+  /* Accumulate batches of row-major complex matrix products. Dimensions are powers of two. */
+  void (*tripartite_product_f64)(size_t batches, size_t rows, size_t inner, size_t cols,
+                                 const double *restrict ar, const double *restrict ai,
+                                 const double *restrict br, const double *restrict bi,
+                                 double *restrict cr, double *restrict ci);
 } qsop_simd_vtable_t;
 
 /* Kernels are selected at *run time*, not compile time: a binary may carry several and picks the

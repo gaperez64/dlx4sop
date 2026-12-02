@@ -216,6 +216,8 @@ typedef struct qsop_solve_stats {
   uint32_t bitset_kernel;
   uint64_t simd_vectorized_ops;
   uint64_t simd_scalar_fallback_ops;
+  uint64_t rankwidth_tripartite_simd_vectorized_ops;
+  uint64_t rankwidth_tripartite_simd_scalar_fallback_ops;
 } qsop_solve_stats_t;
 
 /* Whole-instance Section 5 / Lemma 7 solver. The count path uses exact cyclotomic arithmetic;

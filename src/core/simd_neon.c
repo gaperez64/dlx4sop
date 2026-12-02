@@ -2,8 +2,10 @@
 
 #include "dlx4sop/bitset.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -143,6 +145,14 @@ static void simd_neon_complex_sum_out_pairs_f64(double *restrict out_re, double 
   }
 }
 
+#define REAL double
+#define TYPED(name) simd_neon_##name
+#define TRIPARTITE_LANES 2
+#include "simd_tripartite.inc"
+#undef TRIPARTITE_LANES
+#undef TYPED
+#undef REAL
+
 const qsop_simd_vtable_t *qsop_simd_neon_vtable(void) {
   static const qsop_simd_vtable_t vt = {
       .name = "neon",
@@ -156,6 +166,9 @@ const qsop_simd_vtable_t *qsop_simd_neon_vtable(void) {
       .complex_mul_assign_f64 = simd_neon_complex_mul_assign_f64,
       .complex_scale_f64 = simd_neon_complex_scale_f64,
       .complex_sum_out_pairs_f64 = simd_neon_complex_sum_out_pairs_f64,
+      .tripartite_hadamard_f64 = simd_neon_tripartite_hadamard,
+      .tripartite_exchange_f64 = simd_neon_tripartite_exchange,
+      .tripartite_product_f64 = simd_neon_tripartite_product,
   };
   return &vt;
 }

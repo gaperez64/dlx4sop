@@ -1,8 +1,10 @@
 #include "../../src/solve/rankwidth_internal.h"
 #include "../../src/solve/rankwidth_tripartite.h"
 #include "dlx4sop/bitset.h"
+#include "dlx4sop/simd.h"
 
 #include <complex.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +14,8 @@ static int phase_test(void) {
   rw_tripartite_gate_t gate = {.party = 0, .kind = RW_TRI_S, .q = 0};
   rw_tripartite_t plan = {.dim = {1, 1, 1}, .g = 1, .gamma_re = 1, .gates = &gate, .ngates = 1};
   double ar[] = {1, 1}, ai[] = {0, 0}, br[] = {1, 1}, bi[] = {0, 0}, cr[2], ci[2];
-  rw_tripartite_contract_f64(&plan, ar, ai, br, bi, cr, ci, NULL, NULL);
+  uint64_t vectorized_ops = 0;
+  rw_tripartite_contract_f64(&plan, ar, ai, br, bi, cr, ci, NULL, NULL, NULL, &vectorized_ops);
   if (cr[0] != 1 || ci[0] != 0 || cr[1] != 0 || ci[1] != 1) {
     fputs("S on GHZ input should give (1,i)\n", stderr);
     return 1;
@@ -74,8 +77,26 @@ static int check_join(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p, con
       expected[w] += sign * CMPLX(ar[u], ai[u]) * CMPLX(br[v], bi[v]);
     }
   }
-  rw_tripartite_contract_f64(&plan, ar, ai, br, bi, cr, ci, NULL, NULL);
+  const qsop_simd_vtable_t *simd = qsop_simd_resolve(QSOP_SIMD_KERNEL_AUTO);
+  uint64_t vectorized_ops = 0;
+  rw_tripartite_contract_f64(&plan, ar, ai, br, bi, cr, ci, NULL, NULL, simd, &vectorized_ops);
+  uint64_t expected_vectorized = 0;
+  if (FLT_EVAL_METHOD == 0 && simd != qsop_simd_scalar_vtable()) {
+    if (((size_t)1 << plan.p_bc) >= simd->min_lanes) {
+      expected_vectorized += UINT64_C(1) << (plan.p_ab + plan.p_ac + plan.p_bc + plan.g);
+    }
+    for (size_t i = 0; i < plan.ngates; i++) {
+      const rw_tripartite_gate_t gate = plan.gates[i];
+      if (gate.kind == RW_TRI_H && ((size_t)1 << gate.q) >= simd->min_lanes) {
+        expected_vectorized += UINT64_C(1) << plan.dim[gate.party];
+      }
+    }
+  }
   rw_tripartite_free(&plan);
+  if (vectorized_ops != expected_vectorized) {
+    fputs("unexpected tripartite vector operation count\n", stderr);
+    return 1;
+  }
   for (unsigned w = 0; w < (1U << c); w++) {
     if (!(cabs(CMPLX(cr[w], ci[w]) - expected[w]) < 1e-10)) {
       fprintf(stderr, "join (%u,%u,%u) row %u: got (%.12g,%.12g), expected (%.12g,%.12g)\n", a, b,

@@ -103,6 +103,85 @@ static int check_sum_out_pairs(const qsop_simd_vtable_t *vt, const char *name, u
   return 0;
 }
 
+static double random_plane_value(uint64_t *seed) {
+  const uint64_t bits = xorshift(seed);
+  if ((bits & 15U) == 0) {
+    return (bits & 16U) ? -0.0 : 0.0;
+  }
+  return ((double)(bits % 2049U) - 1024.0) / 17.0;
+}
+
+static int check_tripartite_gates(const qsop_simd_vtable_t *vt, const char *name, uint64_t *seed) {
+  const qsop_simd_vtable_t *ref = qsop_simd_scalar_vtable();
+  enum { max_n = 512 };
+  for (size_t span = 1; span <= 64; span++) {
+    const size_t n = 8 * span;
+    double re[max_n], im[max_n], want_re[max_n], want_im[max_n];
+    for (size_t i = 0; i < max_n; i++) {
+      re[i] = want_re[i] = random_plane_value(seed);
+      im[i] = want_im[i] = random_plane_value(seed);
+    }
+    ref->tripartite_hadamard_f64(want_re, want_im, n, span);
+    vt->tripartite_hadamard_f64(re, im, n, span);
+    if (memcmp(re, want_re, sizeof(re)) || memcmp(im, want_im, sizeof(im))) {
+      fprintf(stderr, "%s: tripartite Hadamard mismatch at span=%zu\n", name, span);
+      return 1;
+    }
+    const struct {
+      size_t step, offset, delta;
+    } gates[] = {
+        {span, 0, span},            /* X */
+        {2 * span, span, 2 * span}, /* CX, control below target */
+        {2 * span, 2 * span, span}, /* CX, control above target */
+        {4 * span, span, 3 * span}, /* SWAP */
+    };
+    for (size_t j = 0; j < sizeof(gates) / sizeof(gates[0]); j++) {
+      ref->tripartite_exchange_f64(want_re, want_im, n, span, gates[j].step, gates[j].offset,
+                                   gates[j].delta);
+      vt->tripartite_exchange_f64(re, im, n, span, gates[j].step, gates[j].offset, gates[j].delta);
+      if (memcmp(re, want_re, sizeof(re)) || memcmp(im, want_im, sizeof(im))) {
+        fprintf(stderr, "%s: tripartite exchange mismatch at span=%zu gate=%zu\n", name, span, j);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int check_tripartite_product(const qsop_simd_vtable_t *vt, const char *name,
+                                    uint64_t *seed) {
+  const qsop_simd_vtable_t *ref = qsop_simd_scalar_vtable();
+  enum { batches = 2, n = batches * 32 * 32 };
+  double ar[n], ai[n], br[n], bi[n], cr[n], ci[n], want_re[n], want_im[n];
+  for (size_t i = 0; i < n; i++) {
+    ar[i] = random_plane_value(seed);
+    ai[i] = random_plane_value(seed);
+    br[i] = random_plane_value(seed);
+    bi[i] = random_plane_value(seed);
+  }
+  const size_t shapes[] = {1, 4, 32};
+  for (size_t r = 0; r < sizeof(shapes) / sizeof(shapes[0]); r++) {
+    for (size_t k = 0; k < sizeof(shapes) / sizeof(shapes[0]); k++) {
+      const size_t rows = shapes[r], inner = shapes[k];
+      for (size_t cols = 1; cols <= 32; cols *= 2) {
+        const size_t out = batches * rows * cols;
+        for (size_t i = 0; i < out; i++) {
+          cr[i] = want_re[i] = random_plane_value(seed);
+          ci[i] = want_im[i] = random_plane_value(seed);
+        }
+        ref->tripartite_product_f64(batches, rows, inner, cols, ar, ai, br, bi, want_re, want_im);
+        vt->tripartite_product_f64(batches, rows, inner, cols, ar, ai, br, bi, cr, ci);
+        if (memcmp(cr, want_re, out * sizeof(*cr)) || memcmp(ci, want_im, out * sizeof(*ci))) {
+          fprintf(stderr, "%s: tripartite product mismatch at %zux%zux%zu\n", name, rows, inner,
+                  cols);
+          return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
 static int check_bitset_ops(const qsop_simd_vtable_t *vt, const char *name, uint64_t *seed) {
   const qsop_simd_vtable_t *ref = qsop_simd_scalar_vtable();
   for (size_t words = 0; words <= MAX_N; words++) {
@@ -227,6 +306,8 @@ int main(void) {
     failures += check_complex_mul(vt, name, &seed);
     failures += check_sum_out_pairs(vt, name, &seed);
     failures += check_complex_scale(vt, name, &seed);
+    failures += check_tripartite_gates(vt, name, &seed);
+    failures += check_tripartite_product(vt, name, &seed);
     failures += check_bitset_ops(vt, name, &seed);
   }
 
