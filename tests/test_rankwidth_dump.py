@@ -8,7 +8,7 @@ import tempfile
 
 
 def make_path_qsop(nvars: int, r: int = 8) -> str:
-    nedges = nvars - 1
+    nedges = max(0, nvars - 1)
     lines = [f"p qsop-sign {r} {nvars} {nedges}", "n 0", "cst 0"]
     for i in range(nedges):
         lines.append(f"e {i} {i + 1}")
@@ -79,6 +79,25 @@ def test_dump_requires_rankwidth_backend(exe: pathlib.Path) -> None:
     )
 
 
+def test_dump_only_single_fourier(exe: pathlib.Path) -> None:
+    options = ["--solve-mode", "single-fourier", "--trace", "csv"]
+    with tempfile.TemporaryDirectory() as tmp:
+        dump = str(pathlib.Path(tmp) / "tree.rwdec")
+        for nvars in (0, 5):
+            qsop = make_path_qsop(nvars)
+            saved = run_rankwidth(exe, qsop, generator="best",
+                                  extra=options + ["--rankwidth-dump-only", dump])
+            assert saved.returncode == 0, saved.stderr
+            assert not saved.stdout
+            assert "rankwidth.decomposition_generation" in saved.stderr
+            assert "rankwidth.single_mode_join" not in saved.stderr
+
+            loaded = run_rankwidth(exe, qsop, decomp_path=dump, extra=options)
+            generated = run_rankwidth(exe, qsop, generator="best", extra=options)
+            assert loaded.returncode == generated.returncode == 0, loaded.stderr
+            assert loaded.stdout == generated.stdout
+
+
 def test_dump_file_content(exe: pathlib.Path) -> None:
     """Dump file must contain a valid p rwdec header and l/j node records."""
     qsop_text = make_path_qsop(5)
@@ -122,6 +141,7 @@ def main(argv: list[str]) -> None:
     test_dump_round_trip(exe)
     test_dump_requires_rankwidth_backend(exe)
     test_dump_file_content(exe)
+    test_dump_only_single_fourier(exe)
 
     print("all rankwidth dump tests passed")
 

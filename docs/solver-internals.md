@@ -140,7 +140,7 @@ Define:
 - `T_rw`, `J_rw`, and `S_rw` as count-path rank-width table, join-pair, and
   signature forecasts.
 - `T_single` as the sum of selected per-join costs for a single-Fourier rank
-  decomposition, including its pairwise and twist mix.
+  decomposition, including its mix of join kernels.
 - `Q` as the QPF stabilizer-term sum for the requested modes.
 - `P_rw = C_rw_probe * nvars^2 * ceil(nvars / 64)` as rank-decomposition probe
   cost.
@@ -234,23 +234,27 @@ H(w) = sum over P u + Q v = w of F(u) G(v) (-1)^{B(u,v)},
 
 where `B` is the crossing parity. The available kernels are:
 
-- `streaming`, which scans child signature pairs without precomputation.
+- `streaming`, which scans child signature pairs and accumulates each result
+  directly in the parent table.
 - `materialized`, which builds surviving transitions before batched evaluation.
-- `dense`, which bins realized signatures into dense coordinate arrays.
+- `dense`, which reads the child tables in binary coordinate order and skips zero products.
 - `twist`, which factors the crossing form through rank `c` and applies
   Walsh-Hadamard transforms over the parent dimension `p` and twist dimension
   `c`.
+- `tripartite`, which changes basis on all three signature tables and runs a
+  matrix product for each shared GHZ assignment.
 
 Twist costs `O(2^(p+c)(p+c) + |U| + |V|)`. A pairwise join costs
 `|U| * |V|`. Even Fourier modes have `c = 0`, so twist becomes one XOR
 convolution. The implementation caps `p + c` at 22.
 
 `pairwise` chooses among streaming, materialized, and dense. `auto` compares
-that choice with twist using the model for `--rankwidth-generate best`. It
-builds a twist plan only at 4096 or more forecast pairs, requires a predicted
+that choice with twist and tripartite using the model for `--rankwidth-generate best`.
+It builds a twist plan only at 4096 or more forecast pairs, requires a predicted
 speedup of at least 10 percent, and caps twist workspace at 512 MiB. An
 explicit `twist` request removes this workspace cap. The dimension cap and any
-explicit rank-width memory budget still apply.
+explicit rank-width memory budget still apply. If AUTO cannot allocate the
+twist plan, it uses the pairwise kernel it selected for that join.
 
 `--rankwidth-generate best` profiles complete decompositions with the selected
 join policy. Progressive search always evaluates left-deep and balanced trees,
@@ -258,8 +262,57 @@ then admits more expensive generators while their planning estimate fits a
 budget capped at five seconds. `--rankwidth-best-search exhaustive` evaluates
 the full generator portfolio.
 
+Use `--rankwidth-dump-only PATH` to save the tree and exit before solving so
+you can reuse it with `--rankwidth-decomposition PATH`.
+
 Pair marking or an exact modular transform finds reachable parent coordinates.
 The solver never uses numerical magnitude to test reachability.
+
+#### Tripartite joins
+
+For a join with signature dimensions `a`, `b`, and `c`, the compiler reads
+the two parent projections and the crossing signs on pairs of basis vectors.
+It reduces the signed stabilizers to local factors, EPR pairs, and GHZ triples.
+It tracks one nonzero entry through the reduction to fix the scalar phase.
+
+Each child keeps a value row for every reachable signature, including zero
+amplitudes. Values stay in binary coordinate order. Full tables store basis
+metadata at indices 1, 2, 4, and so on. Tripartite tables store the zero entry
+followed by the basis signatures and witnesses. Pairwise and twist joins expand
+this compact metadata before reading individual rows.
+
+The three EPR counts set the shape of the product. For each of the `2^g` GHZ
+assignments, a `2^p_AC × 2^p_AB` matrix multiplies a `2^p_AB × 2^p_BC`
+matrix. The kernel transforms each child table in place with the transposed
+local Clifford gates, then restores the parent basis and scalar. It uses the
+selected floating-point precision throughout the table operations.
+
+Each table carries an absolute error bound. The solver checks the computed input
+and constant phases against a Taylor expansion after exact modular reduction.
+A join accounts for rounding in the Hadamard gates, each matrix dot product,
+and the final scalar. It also propagates each child's error through multiplication
+by the other child. The solver rescales the bound with the table and reports it
+in units of the unnormalized Fourier sum. The CLI includes the rounding needed
+to normalize and print the amplitude.
+
+Treewidth tracks rounding in each factor. QPF tracks it in each complex scalar.
+When the CLI converts a count table, it subtracts counts for opposite phases
+as integers before rounding the difference. An exactly cancelled pair has zero
+radius. Branch can stop at an exact zero component without solving the rest.
+
+To force this kernel, pass `--rankwidth-single-kernel tripartite`. Each
+register can hold up to 22 bits. AUTO compares the kernels at the same parent
+rank and budgets their workspace after accounting for live tables and signatures.
+It chooses tripartite when it fits and beats both eligible alternatives.
+The product rate of 12 ns per complex multiply-add comes from GHZ-only joins.
+The model also uses it for blocked matrix products, whose rate has yet to be measured.
+In a CSV trace, `rankwidth.single_join.r_A`, `r_B`, and `r_C` give the
+entangled bits at each register. The same prefix covers `p_AB`, `p_AC`,
+`p_BC`, and `g`. When the signature geometry is unavailable, the join emits
+`rankwidth.single_join.profile_unavailable` and omits those seven fields.
+For tripartite joins, the `elapsed_ns` column records
+coordinate setup under `coordinates`, normal-form compilation under `compile`,
+basis changes and scaling under `transforms`, and multiplication under `products`.
 
 ## Single-Fourier fallback and conditioning
 
@@ -372,14 +425,13 @@ cost, workspace, and actual time.
 `--format stats` reports delegate counts, skips, widths, table and join work,
 QPF activity, and conditioning termination. The main rank-width fields are
 `rankwidth_predicted_solve_ns`, `rankwidth_predicted_peak_bytes`, predicted
-pairwise and twist join counts, and the `rankwidth_planner_*` counters.
+join counts by kernel, and the `rankwidth_planner_*` counters.
 `rankwidth_streaming_join_events`, `rankwidth_materialized_join_events`,
-`rankwidth_dense_join_events`, and `rankwidth_twist_join_events` report the
-realized kernel mix.
+`rankwidth_dense_join_events`, `rankwidth_twist_join_events`, and
+`rankwidth_tripartite_join_events` report the realized kernel mix.
 
-`join_pairs` counts arithmetic charged to the certified error bound. On a twist
-join, this means Walsh-Hadamard butterflies and binned rows rather than child
-signature pairs.
+`join_pairs` counts arithmetic work. A pairwise join counts child signature
+pairs. A twist join includes Walsh-Hadamard butterflies and binned rows.
 
 `--trace csv` writes `phase,depth,items,elapsed_ns` records to stderr. Per-node
 `rankwidth.single_join.*` phases report dimensions, predicted time, workspace,

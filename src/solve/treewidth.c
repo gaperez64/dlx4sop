@@ -37,11 +37,64 @@ typedef struct tw_context {
   qsop_solve_trace_t *trace;
 } tw_context_t;
 
+/* Uniform bounds on each complex entry, in the factor's mantissa units.
+ * units means every real and imaginary component belongs to {-1, 0, 1}. */
+typedef struct tw_bound {
+  long double norm;
+  long double error;
+  bool units;
+} tw_bound_t;
+
+static tw_bound_t tw_phase_bound(uint64_t r, uint32_t mode, uint64_t k, long double re,
+                                 long double im, long double eps) {
+  const long double error = qsop_phase_error(r, mode, k, re, im, eps);
+  return (tw_bound_t){fmaxl(1, fabsl(re) + fabsl(im)), error, error == 0};
+}
+
+/* The 1-norm is submultiplicative. Six rounded real operations cover a
+ * complex product; multiplying by a signed unit is exact at any precision. */
+static long double tw_product_error(tw_bound_t a, tw_bound_t b, long double eps, long double tiny) {
+  if ((!a.norm && !a.error) || (!b.norm && !b.error)) {
+    return 0;
+  }
+  const bool exact = (a.units && b.units) || (a.units && a.norm < 2) || (b.units && b.norm < 2);
+  if (exact && !a.error && !b.error) {
+    return 0;
+  }
+  const long double error =
+      a.error * (b.norm + b.error) + a.norm * b.error + (exact ? 0 : 8 * eps * a.norm * b.norm);
+  return isfinite(error) ? error * (1 + 16 * LDBL_EPSILON) + 8 * tiny : INFINITY;
+}
+
+static long double tw_sum_error(tw_bound_t a, long double eps, long double tiny) {
+  if (a.units && !a.error) {
+    return 0;
+  }
+  return (2 * a.error + (a.units ? 0 : 2 * eps * a.norm)) * (1 + 8 * LDBL_EPSILON) + 4 * tiny;
+}
+
+/* The existing peak scan also finds whether scaling can round a component
+ * into the subnormal range and whether the next operation has integer inputs. */
+static void tw_scale_bound(tw_bound_t *b, long double norm, long double peak, long double smallest,
+                           int exponent, long double eps, long double min_normal,
+                           long double tiny) {
+  b->norm = ldexpl(norm, -exponent);
+  b->error = qsop_scale_radius(b->error, -exponent);
+  b->units = !peak || (smallest == peak && ldexpl(peak, -exponent) == 1);
+  if (exponent > 0 && smallest < ldexpl(min_normal, exponent)) {
+    b->error = nextafterl(b->error + 2 * tiny, INFINITY);
+  }
+  if (!b->units) {
+    b->norm *= 1 + 2 * eps;
+  }
+}
+
 /* Single Fourier-mode factor: one complex accumulator per bag assignment, with no
  * dependence on r in table size (unlike tw_factor_t, which holds r-many residue/mode
  * slots per assignment). This is what makes the single-amplitude evaluation r-independent
  * (Corollary 1), instead of the O(r) per-node cost of count-table/all-modes-Fourier mode. */
 typedef struct tw_factor_complex {
+  tw_bound_t bound;
   uint32_t arity;
   uint32_t *vars;
   size_t assignments;
@@ -72,6 +125,7 @@ typedef struct tw_pool {
 } tw_pool_t;
 
 typedef struct tw_factor_complex64 {
+  tw_bound_t bound;
   uint32_t arity;
   uint32_t allocation_arity;
   uint32_t *vars;
@@ -95,15 +149,10 @@ typedef struct tw_factor_complex64_list {
   size_t cap;
 } tw_factor_complex64_list_t;
 
-/* Context for the single-mode solve: r and target_mode are needed to evaluate
- * omega_r^{target_mode * k} at leaves; complex_ops counts total per-assignment complex
- * multiply-accumulate operations performed, the basis for the certified numerical error
- * bound (see solve_treewidth_single_mode_once). */
 typedef struct tw_complex_context {
   uint64_t r;
   uint32_t target_mode;
   uint32_t max_bag_vars;
-  uint64_t complex_ops;
   /* See tw_complex64_context's scale_exp2: long double buys ~2^16384 of headroom instead of
    * ~2^1024, which an amplitude still runs out of past ~16k variables. */
   int scale_exp2;
@@ -121,7 +170,6 @@ typedef struct tw_complex64_context {
   uint64_t r;
   uint32_t target_mode;
   uint32_t max_bag_vars;
-  uint64_t complex_ops;
   int scale_exp2;
   const qsop_simd_vtable_t *simd;
   qsop_solve_stats_t *stats;
@@ -728,9 +776,19 @@ static bool factor_sum_out_fourier(const tw_factor_t *input, uint32_t var, const
 /* Long double twin of factor_complex64_renormalize. */
 static void factor_complex_renormalize(tw_factor_complex_t *factor, tw_complex_context_t *ctx) {
   long double peak = 0.0L;
+  long double norm = 0, smallest = INFINITY;
   for (size_t i = 0; i < factor->assignments; i++) {
     const long double re = fabsl(factor->re[i]);
     const long double im = fabsl(factor->im[i]);
+    if (re + im > norm) {
+      norm = re + im;
+    }
+    if (re && re < smallest) {
+      smallest = re;
+    }
+    if (im && im < smallest) {
+      smallest = im;
+    }
     if (re > peak) {
       peak = re;
     }
@@ -738,17 +796,16 @@ static void factor_complex_renormalize(tw_factor_complex_t *factor, tw_complex_c
       peak = im;
     }
   }
-  if (peak == 0.0L || !isfinite(peak)) {
-    return;
-  }
-  const int exponent = ilogbl(peak);
+  const int exponent = peak && isfinite(peak) ? ilogbl(peak) : 0;
+  tw_scale_bound(&factor->bound, norm, peak, smallest, exponent, LDBL_EPSILON, LDBL_MIN,
+                 LDBL_TRUE_MIN);
   if (exponent == 0) {
     return;
   }
-  const long double scale = ldexpl(1.0L, -exponent);
+  const long double scale = exponent > -LDBL_MAX_EXP ? ldexpl(1, -exponent) : 0;
   for (size_t i = 0; i < factor->assignments; i++) {
-    factor->re[i] *= scale;
-    factor->im[i] *= scale;
+    factor->re[i] = scale ? factor->re[i] * scale : ldexpl(factor->re[i], -exponent);
+    factor->im[i] = scale ? factor->im[i] * scale : ldexpl(factor->im[i], -exponent);
   }
   ctx->scale_exp2 += exponent;
 }
@@ -810,6 +867,7 @@ static bool factor_complex_identity(tw_factor_complex_t *out, qsop_error_t *erro
   }
   out->re[0] = 1.0L;
   out->im[0] = 0.0L;
+  out->bound = (tw_bound_t){.norm = 1, .units = true};
   return true;
 }
 
@@ -893,7 +951,6 @@ static bool factor_multiply_complex(const tw_factor_complex_t *left,
     const long double rim = right->im[right_assignment];
     out->re[assignment] = lre * rre - lim * rim;
     out->im[assignment] = lre * rim + lim * rre;
-    ctx->complex_ops++;
   }
 
   free(left_positions);
@@ -903,6 +960,7 @@ static bool factor_multiply_complex(const tw_factor_complex_t *left,
   if (ctx->stats != NULL) {
     qsop_add_saturating_u64(&ctx->stats->join_pairs, (uint64_t)out->assignments);
   }
+  out->bound.error = tw_product_error(left->bound, right->bound, LDBL_EPSILON, LDBL_TRUE_MIN);
   note_complex_factor_table(ctx, out);
   qsop_trace_emit_elapsed(ctx->trace, "treewidth.single_mode_multiply", arity, out->assignments,
                           start);
@@ -946,10 +1004,10 @@ static bool factor_sum_out_complex(const tw_factor_complex_t *input, uint32_t va
       const size_t projected = out_base + off;
       out->re[projected] = input->re[lower] + input->re[upper];
       out->im[projected] = input->im[lower] + input->im[upper];
-      ctx->complex_ops += 2U;
     }
   }
 
+  out->bound.error = tw_sum_error(input->bound, LDBL_EPSILON, LDBL_TRUE_MIN);
   note_complex_factor_table(ctx, out);
   qsop_trace_emit_elapsed(ctx->trace, "treewidth.single_mode_sum_out", arity, out->assignments,
                           start);
@@ -1240,6 +1298,8 @@ static bool append_unary_factor_complex(const qsop_instance_t *qsop, uint32_t va
   factor.re[0] = 1.0L;
   factor.im[0] = 0.0L;
   qsop_root_of_unity_l(qsop->r, target_mode, qsop->unary[var] % qsop->r, &factor.re[1], &factor.im[1]);
+  factor.bound = tw_phase_bound(qsop->r, target_mode, qsop->unary[var] % qsop->r, factor.re[1],
+                                factor.im[1], LDBL_EPSILON);
   if (!factor_complex_list_push_take(list, &factor, error)) {
     factor_complex_free(&factor);
     return false;
@@ -1271,6 +1331,7 @@ static bool append_edge_factor_complex(const qsop_instance_t *qsop, uint32_t edg
     factor.re[assignment] = (left && right) ? sign_re : 1.0L;
     factor.im[assignment] = 0.0L;
   }
+  factor.bound = (tw_bound_t){.norm = 1, .units = true};
   if (!factor_complex_list_push_take(list, &factor, error)) {
     factor_complex_free(&factor);
     return false;
@@ -1558,9 +1619,19 @@ static void factor_complex64_free(tw_factor_complex64_t *factor) {
 static void factor_complex64_renormalize(tw_factor_complex64_t *factor,
                                          tw_complex64_context_t *ctx) {
   double peak = 0.0;
+  double norm = 0, smallest = INFINITY;
   for (size_t i = 0; i < factor->assignments; i++) {
     const double re = fabs(factor->re[i]);
     const double im = fabs(factor->im[i]);
+    if (re + im > norm) {
+      norm = re + im;
+    }
+    if (re && re < smallest) {
+      smallest = re;
+    }
+    if (im && im < smallest) {
+      smallest = im;
+    }
     if (re > peak) {
       peak = re;
     }
@@ -1568,18 +1639,16 @@ static void factor_complex64_renormalize(tw_factor_complex64_t *factor,
       peak = im;
     }
   }
-  if (peak == 0.0 || !isfinite(peak)) {
-    return;
-  }
-
-  const int exponent = ilogb(peak);
+  const int exponent = peak && isfinite(peak) ? ilogb(peak) : 0;
+  tw_scale_bound(&factor->bound, norm, peak, smallest, exponent, DBL_EPSILON, DBL_MIN,
+                 DBL_TRUE_MIN);
   if (exponent == 0) {
     return;
   }
-  const double scale = ldexp(1.0, -exponent);
+  const double scale = exponent > -DBL_MAX_EXP ? ldexp(1, -exponent) : 0;
   for (size_t i = 0; i < factor->assignments; i++) {
-    factor->re[i] *= scale;
-    factor->im[i] *= scale;
+    factor->re[i] = scale ? factor->re[i] * scale : ldexp(factor->re[i], -exponent);
+    factor->im[i] = scale ? factor->im[i] * scale : ldexp(factor->im[i], -exponent);
   }
   ctx->scale_exp2 += exponent;
 }
@@ -1644,6 +1713,7 @@ static bool factor_complex64_identity(tw_pool_t *pool, tw_factor_complex64_t *ou
   }
   out->re[0] = 1.0;
   out->im[0] = 0.0;
+  out->bound = (tw_bound_t){.norm = 1, .units = true};
   return true;
 }
 
@@ -1849,7 +1919,6 @@ static bool factor_multiply_complex64(const tw_factor_complex64_t *left,
   uint64_t scalar = 0;
   factor_join_complex64(left, left_positions, right, right_positions, arity, out, ctx->simd,
                         &vectorized, &scalar);
-  qsop_add_saturating_u64(&ctx->complex_ops, (uint64_t)out->assignments);
 
   free(left_positions);
   free(right_positions);
@@ -1861,6 +1930,7 @@ static bool factor_multiply_complex64(const tw_factor_complex64_t *left,
     qsop_add_saturating_u64(&ctx->stats->simd_scalar_fallback_ops, scalar);
     qsop_add_saturating_u64(&ctx->stats->join_pairs, (uint64_t)out->assignments);
   }
+  out->bound.error = tw_product_error(left->bound, right->bound, DBL_EPSILON, DBL_TRUE_MIN);
   note_complex64_factor_table(ctx, out);
   qsop_trace_emit_elapsed(ctx->trace, "treewidth.single_mode_multiply_f64", arity,
                           out->assignments, start);
@@ -1887,13 +1957,13 @@ static bool factor_sum_out_complex64(tw_factor_complex64_t *factor, uint32_t var
     factor->re[i] += factor->re[i + half];
     factor->im[i] += factor->im[i + half];
   }
-  qsop_add_saturating_u64(&ctx->complex_ops, (uint64_t)(2U * half));
   if (ctx->stats != NULL) {
     qsop_add_saturating_u64(&ctx->stats->simd_scalar_fallback_ops, (uint64_t)half);
   }
   factor->arity--;
   factor->assignments = half;
 
+  factor->bound.error = tw_sum_error(factor->bound, DBL_EPSILON, DBL_TRUE_MIN);
   note_complex64_factor_table(ctx, factor);
   if (ctx->stats != NULL) {
     qsop_add_saturating_u64(&ctx->stats->treewidth_sum_out_ns,
@@ -1985,6 +2055,8 @@ static bool append_unary_factor_complex64(const qsop_instance_t *qsop, uint32_t 
   factor.im[0] = 0.0;
   qsop_root_of_unity_f64(qsop->r, target_mode, qsop->unary[var] % qsop->r, &factor.re[1],
                        &factor.im[1]);
+  factor.bound = tw_phase_bound(qsop->r, target_mode, qsop->unary[var] % qsop->r, factor.re[1],
+                                factor.im[1], DBL_EPSILON);
   if (!factor_complex64_list_push_take(list, &factor, error)) {
     factor_complex64_free(&factor);
     return false;
@@ -2014,6 +2086,7 @@ static bool append_edge_factor_complex64(const qsop_instance_t *qsop, uint32_t e
     factor.re[assignment] = (left && right) ? sign_re : 1.0;
     factor.im[assignment] = 0.0;
   }
+  factor.bound = (tw_bound_t){.norm = 1, .units = true};
   if (!factor_complex64_list_push_take(list, &factor, error)) {
     factor_complex64_free(&factor);
     return false;
@@ -2563,15 +2636,18 @@ static bool solve_treewidth_single_mode_once(const qsop_instance_t *qsop, uint32
   const long double result_re = final.re[0] * c_re - final.im[0] * c_im;
   const long double result_im = final.re[0] * c_im + final.im[0] * c_re;
 
+  if (out_numeric_error_bound != NULL) {
+    const tw_bound_t phase =
+        tw_phase_bound(qsop->r, target_mode, qsop->constant % qsop->r, c_re, c_im, LDBL_EPSILON);
+    *out_numeric_error_bound = qsop_scale_radius(
+        tw_product_error(final.bound, phase, LDBL_EPSILON, LDBL_TRUE_MIN), ctx.scale_exp2);
+  }
   factor_complex_list_free(&factors);
   factor_complex_free(&final);
 
   *out_re = result_re;
   *out_im = result_im;
   *out_scale_exp2 = ctx.scale_exp2;
-  if (out_numeric_error_bound != NULL) {
-    *out_numeric_error_bound = qsop_single_mode_error_bound_l(ctx.complex_ops);
-  }
   return true;
 }
 
@@ -2686,6 +2762,12 @@ static bool solve_treewidth_single_mode_once_f64(
   const double mantissa_im = final.re[0] * c_im + final.im[0] * c_re;
   const int scale_exp2 = ctx.scale_exp2;
 
+  if (out_numeric_error_bound != NULL) {
+    const tw_bound_t phase =
+        tw_phase_bound(qsop->r, target_mode, qsop->constant % qsop->r, c_re, c_im, DBL_EPSILON);
+    *out_numeric_error_bound = qsop_scale_radius(
+        tw_product_error(final.bound, phase, DBL_EPSILON, DBL_TRUE_MIN), ctx.scale_exp2);
+  }
   factor_complex64_bucket_array_free(buckets, qsop->nvars);
   factor_complex64_list_free(&scalars);
   factor_complex64_free(&final);
@@ -2694,9 +2776,6 @@ static bool solve_treewidth_single_mode_once_f64(
   *out_re = (long double)mantissa_re;
   *out_im = (long double)mantissa_im;
   *out_scale_exp2 = scale_exp2;
-  if (out_numeric_error_bound != NULL) {
-    *out_numeric_error_bound = qsop_single_mode_error_bound_f64(ctx.complex_ops);
-  }
   return true;
 }
 

@@ -2,6 +2,7 @@
 
 #include "dlx4sop/bitset.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -83,6 +84,12 @@ static void simd_scalar_complex_sum_out_pairs_f64(double *restrict out_re, doubl
   }
 }
 
+#define REAL double
+#define TYPED(name) simd_scalar_##name
+#include "simd_tripartite.inc"
+#undef TYPED
+#undef REAL
+
 const qsop_simd_vtable_t *qsop_simd_scalar_vtable(void) {
   static const qsop_simd_vtable_t vt = {
       .name = "scalar",
@@ -96,6 +103,9 @@ const qsop_simd_vtable_t *qsop_simd_scalar_vtable(void) {
       .complex_mul_assign_f64 = simd_scalar_complex_mul_assign_f64,
       .complex_scale_f64 = simd_scalar_complex_scale_f64,
       .complex_sum_out_pairs_f64 = simd_scalar_complex_sum_out_pairs_f64,
+      .tripartite_hadamard_f64 = simd_scalar_tripartite_hadamard,
+      .tripartite_exchange_f64 = simd_scalar_tripartite_exchange,
+      .tripartite_product_f64 = simd_scalar_tripartite_product,
   };
   return &vt;
 }

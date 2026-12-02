@@ -340,6 +340,12 @@ def histogram_amplitude(counts: list[str], r: int) -> complex:
     return total
 
 
+def agrees_with_histogram(diff: float, bound: float, inst: SopInstance) -> bool:
+    # Each double-precision root power and the sum use O(r) operations on up to 2^n terms.
+    reference_roundoff = 8 * sys.float_info.epsilon * inst.r * (1 << inst.nvars)
+    return diff <= 1e-6 and diff <= bound + reference_roundoff
+
+
 def test_single_fourier_mode_matches_exact_counts(
     exe: pathlib.Path, backend_args: list[str], backend_label: str, seed_offset: int,
     verbose: bool = False,
@@ -378,8 +384,7 @@ def test_single_fourier_mode_matches_exact_counts(
             continue
         actual_re, actual_im, bound = parsed
         diff = abs(complex(actual_re, actual_im) - expected)
-        tolerance = bound + 1e-6  # slack for this test's own double-precision reconstruction
-        if diff > tolerance:
+        if not agrees_with_histogram(diff, bound, inst):
             failures.append(
                 f"instance {idx} (nvars={inst.nvars} r={inst.r}) [{backend_label}]: "
                 f"single-fourier amplitude mismatch: expected {expected}, got "
@@ -644,7 +649,7 @@ def test_single_fourier_mode_backends_agree(exe: pathlib.Path, verbose: bool = F
             b_re, b_im, b_bound = parsed_by_label[b]
             diff = abs(complex(a_re, a_im) - complex(b_re, b_im))
             tolerance = a_bound + b_bound + 1e-12
-            if diff > tolerance:
+            if not (diff <= 1e-6 and diff <= tolerance):
                 failures.append(
                     f"instance {idx} (nvars={inst.nvars} r={inst.r}): "
                     f"{a}=({a_re},{a_im}) {b}=({b_re},{b_im}) diff={diff}"
@@ -730,8 +735,7 @@ def test_branch_single_fourier_disconnected_components(exe: pathlib.Path,
             continue
         actual_re, actual_im, bound = parsed
         diff = abs(complex(actual_re, actual_im) - expected)
-        tolerance = bound + 1e-6
-        if diff > tolerance:
+        if not agrees_with_histogram(diff, bound, inst):
             failures.append(
                 f"shape {idx} {sizes} (r={r}): expected {expected}, got "
                 f"({actual_re},{actual_im}), diff={diff}, bound={bound}"
@@ -790,8 +794,7 @@ def test_branch_single_fourier_root_guard_allows_splittable_large_instance(
     assert parsed is not None, f"could not parse output: {result.stdout!r}"
     actual_re, actual_im, bound = parsed
     diff = abs(complex(actual_re, actual_im) - expected)
-    tolerance = bound + 1e-6
-    assert diff <= tolerance, (
+    assert agrees_with_histogram(diff, bound, inst), (
         f"expected {expected}, got ({actual_re},{actual_im}), diff={diff}, bound={bound}"
     )
     if verbose:

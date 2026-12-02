@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for --rankwidth-generate best (picks the lowest-forecast decomposition)."""
 
+import csv
+import ctypes
 import pathlib
 import subprocess
 import sys
@@ -34,16 +36,12 @@ def run_solver(exe: pathlib.Path, qsop_text: str, generator: str,
 
 
 def run_single_best(exe: pathlib.Path, qsop_text: str, kernel: str,
-                    search: str) -> subprocess.CompletedProcess:
-    with tempfile.NamedTemporaryFile(suffix=".qsop", mode="w", delete=False) as f:
-        f.write(qsop_text)
-        qsop_path = f.name
+                    search: str, budget: int = 0) -> subprocess.CompletedProcess:
     args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
             "--max-vars", "64", "--rankwidth-generate", "best",
             "--rankwidth-single-kernel", kernel, "--rankwidth-best-search", search,
-            "--format", "stats", qsop_path]
-    return subprocess.run(args, check=False, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, text=True)
+            "--rankwidth-memory-budget-bytes", str(budget), "--format", "stats", "-"]
+    return subprocess.run(args, input=qsop_text, capture_output=True, text=True)
 
 
 def parse_stats(text: str) -> dict[str, str]:
@@ -125,8 +123,9 @@ def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
     progressive = run_single_best(exe, qsop_text, "auto", "progressive")
     exhaustive = run_single_best(exe, qsop_text, "auto", "exhaustive")
     pairwise = run_single_best(exe, qsop_text, "pairwise", "progressive")
+    tripartite = run_single_best(exe, qsop_text, "tripartite", "progressive")
     for label, result in (("progressive", progressive), ("exhaustive", exhaustive),
-                          ("pairwise", pairwise)):
+                          ("pairwise", pairwise), ("tripartite", tripartite)):
         assert result.returncode == 0, f"{label} single-mode BEST failed: {result.stderr}"
         stats = parse_stats(result.stdout)
         assert int(stats["rankwidth_predicted_solve_ns"]) > 0
@@ -136,7 +135,11 @@ def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
     pstats = parse_stats(progressive.stdout)
     estats = parse_stats(exhaustive.stdout)
     pair_stats = parse_stats(pairwise.stdout)
+    tri_stats = parse_stats(tripartite.stdout)
+    assert int(tri_stats["rankwidth_tripartite_join_events"]) == 11
+    assert int(tri_stats["rankwidth_predicted_tripartite_join_events"]) == 11
     for field in ("amplitude_re", "amplitude_im"):
+        assert abs(float(pstats[field]) - float(tri_stats[field])) <= 1e-8
         assert abs(float(pstats[field]) - float(estats[field])) <= 1e-8
         assert abs(float(pstats[field]) - float(pair_stats[field])) <= 1e-8
     assert int(pair_stats["rankwidth_predicted_twist_join_events"]) == 0
@@ -144,6 +147,125 @@ def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
     assert int(estats["rankwidth_planner_candidates"]) >= int(
         pstats["rankwidth_planner_candidates"]
     )
+
+
+def test_single_best_budget(exe: pathlib.Path) -> None:
+    edges = [f"e {i} {(i + d) % 20}" for i in range(20) for d in (1, 2, 5)]
+    graph = "\n".join(["p qsop-sign 8 20 60", "n 0", "cst 0", *edges]) + "\n"
+    for budget, expected_joins in ((50000, 0), (55000, 0), (90000, 1)):
+        result = run_single_best(exe, graph, "auto", "progressive", budget)
+        assert result.returncode == 0, result.stderr
+        stats = parse_stats(result.stdout)
+        assert int(stats["rankwidth_predicted_peak_bytes"]) <= budget
+        assert int(stats["rankwidth_predicted_tripartite_join_events"]) == expected_joins
+        assert int(stats["rankwidth_tripartite_join_events"]) == expected_joins
+        assert abs(float(stats["amplitude_re"]) - 4096) < 1e-8
+
+
+def test_tripartite_best_uses_elimination_tree(exe: pathlib.Path) -> None:
+    # Four interleaved paths have expensive input-order cuts and cheap elimination-tree cuts.
+    edges = [f"e {i} {i + 4}" for i in range(60)]
+    graph = "\n".join(["p qsop-sign 8 64 60", "n 0", "cst 0", *edges]) + "\n"
+    result = run_single_best(exe, graph, "tripartite", "progressive")
+    assert result.returncode == 0, result.stderr
+    stats = parse_stats(result.stdout)
+    assert int(stats["rankwidth_cutrank_width"]) == 1
+    assert int(stats["rankwidth_tripartite_join_events"]) == 63
+
+
+def test_tripartite_best_keeps_min_fill_cut(exe: pathlib.Path) -> None:
+    edges = [(0, 7), (0, 9), (0, 11), (1, 7), (1, 11), (2, 7),
+             (5, 10), (7, 8), (7, 10), (8, 9), (9, 11)]
+    graph = "p qsop-sign 8 12 11\nn 0\ncst 0\n" + "".join(f"e {u} {v}\n" for u, v in edges)
+    result = run_single_best(exe, graph, "tripartite", "progressive")
+    assert result.returncode == 0, result.stderr
+    stats = parse_stats(result.stdout)
+    assert int(stats["rankwidth_cutrank_width"]) == 2
+    assert int(stats["rankwidth_predicted_solve_ns"]) <= 43905
+
+
+def test_tripartite_best_bounds_dense_fill(exe: pathlib.Path) -> None:
+    n = 800
+    with tempfile.TemporaryDirectory() as scratch:
+        for k in (20, 21):
+            edges = [f"e {u} {v}\n" for u in range(k, k + n) for v in range(u + 1, k + n)]
+            edges.extend(f"e {i} {k + n + i}\n" for i in range(k))
+            graph = f"p qsop-sign 8 {n + 2*k} {len(edges)}\nn 0\ncst 0\n" + "".join(edges)
+            tree = pathlib.Path(scratch) / f"dense-{k}.tree"
+            args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                    "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
+                    "--rankwidth-generate", "best", "--rankwidth-best-search", "progressive",
+                    "--rankwidth-dump-only", str(tree), "-"]
+            result = subprocess.run(args, input=graph, capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, result.stderr
+            assert tree.stat().st_size > 0
+
+
+def test_tripartite_best_bounds_sparse_scoring(exe: pathlib.Path) -> None:
+    # The elimination tree chains the isolated leaves into successively larger zero-rank cuts.
+    n, k = 752, 17
+    graph = f"p qsop-sign 8 {n} {k}\nn 0\ncst 0\n"
+    graph += "".join(f"e {i} {n - k + i}\n" for i in range(k))
+    with tempfile.TemporaryDirectory() as scratch:
+        args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
+                "--trace", "csv"]
+        times = {}
+        for generator in ("left-deep", "balanced", "best"):
+            tree = pathlib.Path(scratch) / f"{generator}.tree"
+            result = subprocess.run([*args, "--rankwidth-dump-only", str(tree),
+                                     "--rankwidth-generate", generator, "-"],
+                                    input=graph, capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, result.stderr
+            trace = {row[0]: row[2:] for row in csv.reader(result.stderr.splitlines())
+                     if len(row) == 4}
+            times[generator] = int(trace["rankwidth.decomposition_generation"][1])
+
+        budget_ns = int(trace["rankwidth.planner_budget_ns"][0])
+        assert 16 * n * n * ((n + 63) // 64) <= budget_ns <= 5_000_000_000
+        # Four packed generators are skipped and the sparse attempt hits the deadline.
+        assert int(trace["rankwidth.planner_budget_exhaustions"][0]) == 5
+        assert tree.read_bytes() == (pathlib.Path(scratch) / "balanced.tree").read_bytes()
+        baseline_ns = times["left-deep"] + times["balanced"]
+        margin_ns = 250_000_000 + baseline_ns // 10
+        assert times["best"] <= baseline_ns + budget_ns + margin_ns, (
+            f"{n} variables: BEST took {times['best'] / 1e9:.2f}s with "
+            f"{baseline_ns / 1e9:.2f}s baseline and {budget_ns / 1e9:.2f}s budget"
+        )
+
+
+def test_single_live_table_budget(exe: pathlib.Path) -> None:
+    for generator in ("balanced", "best"):
+        args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                "--single-mode-precision", "double", "--rankwidth-generate", generator,
+                "--format", "stats", "--rankwidth-memory-budget-bytes"]
+        edge = "p qsop-sign 4 2 1\nn 0\ncst 0\ne 0 1\n"
+        for budget, peak in ((359, None), (360, 360), (411, 360), (412, 412)):
+            run = subprocess.run([*args, str(budget), "-"], input=edge, capture_output=True,
+                                 text=True)
+            if peak is None:
+                assert run.returncode == 1 and "memory" in run.stderr, run
+            else:
+                assert run.returncode == 0, run.stderr
+                assert int(parse_stats(run.stdout)["rankwidth_predicted_peak_bytes"]) == peak
+
+        # Five live rows, two scalar planes per row. Only the double CSR uses gather buffers.
+        live_ld = 280 + 10 * ctypes.sizeof(ctypes.c_longdouble)
+        for precision, live, scratch in (("double", 360, 140), ("long-double", live_ld, 84)):
+            peak = live + scratch
+            for budget in (peak - 1, peak):
+                run = subprocess.run([*args, str(budget), "--single-mode-precision", precision,
+                                      "--rankwidth-single-kernel", "materialized", "-"],
+                                     input=edge, capture_output=True, text=True)
+                assert run.returncode == (0 if budget == peak else 1), run
+                if budget == peak:
+                    assert int(parse_stats(run.stdout)["rankwidth_predicted_peak_bytes"]) == peak
+
+        for n in (0, 16):
+            run = subprocess.run([*args, "1", "-"], input=f"p qsop-sign 4 {n} 0\nn 0\ncst 1\n",
+                                 capture_output=True, text=True)
+            assert run.returncode == 0, run.stderr
+            assert parse_stats(run.stdout)["rankwidth_predicted_peak_bytes"] == "0"
 
 
 def main(argv: list[str]) -> None:
@@ -156,6 +278,12 @@ def main(argv: list[str]) -> None:
     test_best_cycle_agrees_with_individual(exe)
     test_best_forecast_not_worse_than_individuals(exe)
     test_single_best_policy_and_search(exe)
+    test_single_best_budget(exe)
+    test_tripartite_best_uses_elimination_tree(exe)
+    test_tripartite_best_keeps_min_fill_cut(exe)
+    test_tripartite_best_bounds_dense_fill(exe)
+    test_tripartite_best_bounds_sparse_scoring(exe)
+    test_single_live_table_budget(exe)
 
     print("all rankwidth best tests passed")
 

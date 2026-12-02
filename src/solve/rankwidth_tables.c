@@ -917,20 +917,3 @@ bool rw_dense_reference_value_count(uint32_t dim, uint32_t slots_per_signature, 
   *out = values;
   return true;
 }
-bool rw_dense_single_pair_count(size_t left_signatures, size_t right_signatures, uint64_t *out,
-                                qsop_error_t *error) {
-  if (left_signatures != 0 && right_signatures > UINT64_MAX / (uint64_t)left_signatures) {
-    qsop_set_error(error, "rankwidth dense single-mode join coordinate space is too large");
-    return false;
-  }
-  const uint64_t pairs = (uint64_t)left_signatures * (uint64_t)right_signatures;
-  if (pairs > RW_DENSE_REFERENCE_MAX_VALUES) {
-    qsop_set_error(error, "rankwidth dense single-mode join exceeds %" PRIu64 " coordinate pairs",
-                   (uint64_t)RW_DENSE_REFERENCE_MAX_VALUES);
-    return false;
-  }
-  if (out != NULL) {
-    *out = pairs;
-  }
-  return true;
-}

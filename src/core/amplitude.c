@@ -1,4 +1,5 @@
 #include "dlx4sop/qsop_solve.h"
+#include "qsop_internal.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -24,15 +25,27 @@ void qsop_amplitude_renormalize(qsop_amplitude_t *amp) {
   if (exponent == 0) {
     return;
   }
-  const long double scale = ldexpl(1.0L, -exponent);
-  amp->re *= scale;
-  amp->im *= scale;
-  amp->scale_exp2 += exponent;
+  const int64_t combined = (int64_t)amp->scale_exp2 + exponent;
+  const long double scaled_re = ldexpl(amp->re, -exponent);
+  const long double scaled_im = ldexpl(amp->im, -exponent);
+  if (combined < INT32_MIN || combined > INT32_MAX || ldexpl(scaled_re, exponent) != amp->re ||
+      ldexpl(scaled_im, exponent) != amp->im) {
+    return;
+  }
+  amp->re = scaled_re;
+  amp->im = scaled_im;
+  amp->scale_exp2 = (int32_t)combined;
 }
 
 void qsop_amplitude_scale_pow2(qsop_amplitude_t *amp, int32_t exp) {
   if (amp != NULL) {
-    amp->scale_exp2 += exp;
+    const int64_t combined = (int64_t)amp->scale_exp2 + exp;
+    if (combined < INT32_MIN || combined > INT32_MAX) {
+      amp->numeric_error_bound = INFINITY;
+      return;
+    }
+    amp->scale_exp2 = (int32_t)combined;
+    amp->numeric_error_bound = qsop_scale_radius(amp->numeric_error_bound, exp);
   }
 }
 

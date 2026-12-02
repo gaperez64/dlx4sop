@@ -19,6 +19,7 @@
 #define RW_JOIN_MAP_INITIAL_CAP 1024U
 #define RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT UINT64_C(1000000)
 #define RW_DENSE_REFERENCE_MAX_DIM 22U
+#define RW_SIGNATURE_INDEX_BITS 32U /* signature tables use uint32_t indices */
 #define RW_DENSE_REFERENCE_MAX_VALUES UINT64_C(4194304)
 #define RW_SIG_HT_THRESHOLD 32U /* use linear scan below this; hash table above */
 /* Twist-diagonalized (WHT) single-mode join: cap on p + c (parent-coordinate dimension plus
@@ -33,6 +34,13 @@
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_NUM UINT64_C(11)
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_DEN UINT64_C(10)
 #define RW_BEST_OPTIONAL_BUDGET_CAP_NS UINT64_C(5000000000)
+#define RW_SINGLE_KERNEL_LEGACY_AUTO                                                               \
+  ((qsop_rankwidth_single_kernel_t)(QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE + 1))
+
+static inline bool rw_single_kernel_is_auto(qsop_rankwidth_single_kernel_t kernel) {
+  return kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO || kernel == RW_SINGLE_KERNEL_LEGACY_AUTO;
+}
+
 static inline const qsop_simd_vtable_t *rankwidth_bitset_simd(void) {
   static _Atomic(const qsop_simd_vtable_t *) cached;
   const qsop_simd_vtable_t *simd = atomic_load_explicit(&cached, memory_order_acquire);
@@ -76,9 +84,11 @@ struct qsop_rankwidth_decomposition {
   bool cached_single_even_target_mode;
   uint64_t cached_single_memory_budget_bytes;
   uint64_t cached_single_predicted_ns;
+  uint64_t cached_single_predicted_join_ns;
   uint64_t cached_single_peak_bytes;
   uint64_t cached_single_pairwise_joins;
   uint64_t cached_single_twist_joins;
+  uint64_t cached_single_tripartite_joins;
   uint64_t planner_candidates;
   uint64_t planner_estimated_ns;
   uint64_t planner_budget_ns;
@@ -144,7 +154,15 @@ typedef struct rw_fourier_table {
   size_t cap;
   size_t signature_slots_mask;
 } rw_fourier_table_t;
+/* Bounds on sum |z| and sum |z - z_exact|, in the table's current scale. */
+typedef struct rw_complex_bound {
+  long double norm, error;
+} rw_complex_bound_t;
+/* In both precisions len and cap describe the value planes. Full tables store metadata
+ * per row. In tripartite tables (NULL assignment_weights), metadata holds the zero
+ * signature and witness followed by the generators in bit order. */
 typedef struct rw_complex_table {
+  rw_complex_bound_t bound;
   uint32_t *signatures;
   uint64_t *assignments;
   uint32_t *assignment_weights;
@@ -154,8 +172,10 @@ typedef struct rw_complex_table {
   size_t len;
   size_t cap;
   size_t signature_slots_mask;
+  bool sparse;
 } rw_complex_table_t;
 typedef struct rw_complex64_table {
+  rw_complex_bound_t bound;
   uint32_t *signatures;
   uint64_t *assignments;
   uint32_t *assignment_weights;
@@ -165,6 +185,7 @@ typedef struct rw_complex64_table {
   size_t len;
   size_t cap;
   size_t signature_slots_mask;
+  bool sparse;
 } rw_complex64_table_t;
 typedef struct rw_dense_basis {
   uint64_t *pivot_rows;
@@ -191,25 +212,12 @@ typedef struct rw_twist_plan {
   uint32_t c;
   uint64_t forecast_ops; /* 2^{p+c}(p+c+1) + 2^p(p+1) + |U| + |V| */
 } rw_twist_plan_t;
-/* Per-join coordinate plan (docs/table-representation-audit.md, refactor steps 2-3).
- *
- * Signatures realized at a cut span a GF(2) space of dimension rho-hat <= min(cut rank, k), so
- * per join we fix a basis of each child's realized signatures (tracking, for each basis
- * generator, the representative that introduced it) and precompute three coordinate-level
- * objects:
- *   - lcoord/rcoord: each representative's signature as a rho-hat-bit coordinate word;
- *   - lproj/rproj: the same coordinates pushed through the parent projection
- *     sigma -> sigma & outside, expressed in a basis of the projected span, so a pair's parent
- *     signature coordinate is just lproj[i] ^ rproj[j];
- *   - mfold: the crossing bilinear form chi (lem:chi-well-defined guarantees chi depends on the
- *     pair of signatures only) evaluated on basis pairs via the cached half-product identity
- *     chi = |witness_L & sigma_R| mod 2, then folded with each right coordinate, so a pair's
- *     crossing parity is popcount(lcoord[i] & mfold[j]) & 1.
- * Per pair this replaces all full-width bitset work by a handful of 64-bit word ops; the
- * full-width parent-signature intern survives only once per distinct parent coordinate
- * (sig_memo).  Dimensions are capped by the dense-basis machinery at
- * RW_DENSE_REFERENCE_MAX_DIM; a join whose realized span exceeds the cap simply leaves the
- * plan inactive and the callers fall back to the per-pair extrinsic path. */
+/* Signature coordinates for a join. Complete complex tables use their row indices
+ * as coordinates. Other tables store the coordinate of each row in lcoord/rcoord.
+ * P and Q map the child coordinates to the parent, and B represents crossing parity.
+ * A pair kernel precomputes lproj/rproj and mfold to reduce each pair to an XOR and
+ * a parity, and interns each parent coordinate once. Above the dense cap it uses
+ * extrinsic signatures; complete-table profiles still use the generator maps. */
 typedef struct rw_join_plan {
   bool active;
   uint32_t ldim;
@@ -217,6 +225,10 @@ typedef struct rw_join_plan {
   uint32_t pdim;
   size_t llen;
   size_t rlen;
+  uint64_t pleft[RW_SIGNATURE_INDEX_BITS]; /* parent projection columns */
+  uint64_t pright[RW_SIGNATURE_INDEX_BITS];
+  uint64_t brow[RW_SIGNATURE_INDEX_BITS];     /* crossing form, by left generator */
+  size_t parent_gen[RW_SIGNATURE_INDEX_BITS]; /* generator row in concatenated children */
   uint64_t *lcoord;   /* [llen] left signature coordinates in the realized left basis */
   uint64_t *rcoord;   /* [rlen] right signature coordinates in the realized right basis */
   uint64_t *lproj;    /* [llen] parent-basis coordinates of sigma_L & outside */
@@ -225,7 +237,7 @@ typedef struct rw_join_plan {
   uint32_t *sig_memo; /* [1 << pdim] parent coordinate -> interned pool id (UINT32_MAX = unseen) */
 } rw_join_plan_t;
 static inline uint32_t rw_join_plan_parity(const rw_join_plan_t *plan, size_t i, size_t j) {
-  return qsop_popcount_u64(plan->lcoord[i] & plan->mfold[j]) & 1U;
+  return qsop_popcount_u64((plan->lcoord ? plan->lcoord[i] : i) & plan->mfold[j]) & 1U;
 }
 static inline uint64_t rw_join_plan_parent_coord(const rw_join_plan_t *plan, size_t i, size_t j) {
   return plan->lproj[i] ^ plan->rproj[j];
@@ -252,6 +264,7 @@ typedef struct rw_decomposition_score {
   uint64_t single_peak_bytes;
   uint64_t single_pairwise_joins;
   uint64_t single_twist_joins;
+  uint64_t single_tripartite_joins;
 } rw_decomposition_score_t;
 
 typedef enum rw_single_join_kind {
@@ -259,14 +272,18 @@ typedef enum rw_single_join_kind {
   RW_SINGLE_JOIN_MATERIALIZED,
   RW_SINGLE_JOIN_DENSE,
   RW_SINGLE_JOIN_TWIST,
+  RW_SINGLE_JOIN_TRIPARTITE,
 } rw_single_join_kind_t;
 
 typedef struct rw_single_join_forecast {
   bool feasible;
   bool twist_feasible;
+  bool use_pair_lookups;
   rw_single_join_kind_t selected;
+  rw_single_join_kind_t pairwise;
   uint64_t pairwise_ns;
   uint64_t twist_ns;
+  uint64_t tripartite_ns;
   uint64_t selected_ns;
   uint64_t pairwise_workspace_bytes;
   uint64_t twist_workspace_bytes;
@@ -281,6 +298,11 @@ typedef struct rw_single_join_forecast {
   uint32_t parent_dim;
   uint32_t crossing_rank;
 } rw_single_join_forecast_t;
+
+typedef struct rw_tripartite_profile {
+  uint32_t r_a, r_b, r_c;
+  uint32_t p_ab, p_ac, p_bc, g;
+} rw_tripartite_profile_t;
 
 /* A linear right inverse of the node signature map. basis[i] is a signature-space basis
  * vector and preimages[i] is the assignment in X_u selected for it. */
@@ -362,17 +384,38 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
                                    qsop_rankwidth_decomposition_t *decomposition,
                                    const qsop_rankwidth_decomposition_options_t *options,
                                    rw_decomposition_score_t *out, qsop_error_t *error);
+bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
+                                         qsop_rankwidth_decomposition_t *decomposition,
+                                         const qsop_rankwidth_decomposition_options_t *options,
+                                         rw_decomposition_score_t *out, uint64_t deadline,
+                                         qsop_error_t *error);
 
-rw_single_join_forecast_t rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel,
-                                                  uint64_t left_entries, uint64_t right_entries,
-                                                  uint64_t parent_entries, uint32_t left_dim,
-                                                  uint32_t right_dim, uint32_t parent_dim,
-                                                  uint32_t crossing_rank, size_t words,
-                                                  size_t value_size, uint64_t materialize_max_pairs,
-                                                  uint64_t memory_budget_bytes);
+static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t precision) {
+  return precision == QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE ? sizeof(long double)
+                                                                  : sizeof(double);
+}
 
-uint64_t rw_twist_workspace_bytes_dims(uint32_t parent_dim, uint32_t crossing_rank,
-                                       size_t value_size);
+uint64_t rw_single_live_bytes(uint64_t pool_rows, uint64_t table_rows, size_t words,
+                              size_t value_size);
+bool rw_single_workspace_limit(uint64_t budget, uint64_t live_bytes, uint64_t *workspace);
+
+rw_single_join_forecast_t
+rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel, uint64_t left_entries,
+                        uint64_t right_entries, uint64_t parent_entries, uint32_t left_dim,
+                        uint32_t right_dim, uint32_t parent_dim, uint32_t crossing_rank,
+                        uint32_t nvars, bool want_twist,
+                        qsop_rankwidth_single_precision_t precision, uint64_t materialize_max_pairs,
+                        uint64_t workspace_limit, uint64_t realized_dense_pairs);
+
+void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
+                            qsop_rankwidth_single_kernel_t kernel, uint32_t a, uint32_t b,
+                            uint32_t c, uint32_t product_dim, uint64_t workspace_limit);
+
+rw_tripartite_profile_t rw_tripartite_profile(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p,
+                                              const uint64_t *q, const uint64_t *brows);
+bool rw_structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_t words,
+                                      const uint64_t *shores[3], const uint32_t ranks[3], bool even,
+                                      rw_tripartite_profile_t *profile, qsop_error_t *error);
 
 bool rw_linear_section_build(const qsop_instance_t *qsop,
                              const qsop_rankwidth_decomposition_t *decomposition,
@@ -421,9 +464,6 @@ void rw_dense_fourier_forecast(const qsop_instance_t *qsop,
 bool rw_dense_reference_value_count(uint32_t dim, uint32_t slots_per_signature, size_t *out,
                                     qsop_error_t *error);
 
-bool rw_dense_single_pair_count(size_t left_signatures, size_t right_signatures, uint64_t *out,
-                                qsop_error_t *error);
-
 bool rw_extract_left_deep_order(const qsop_rankwidth_decomposition_t *decomposition,
                                 uint32_t *order);
 
@@ -442,7 +482,20 @@ bool rw_join_plan_build(uint32_t nvars, const rw_signature_pool_t *pool, const u
                         const uint64_t *right_assignments, size_t rlen, const uint64_t *outside,
                         size_t words, rw_join_plan_t *plan, qsop_error_t *error);
 
+bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *lsigs,
+                             const uint64_t *lassign, size_t llen, bool left_compact,
+                             const uint32_t *rsigs, size_t rlen, bool right_compact,
+                             const uint64_t *outside, rw_join_plan_t *plan);
+
+bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error);
+
 void rw_join_plan_free(rw_join_plan_t *plan);
+
+bool rw_join_plan_parent_witness(const rw_join_plan_t *plan, rw_signature_pool_t *pool,
+                                 uint64_t coord, const uint32_t *lsigs, const uint64_t *lassign,
+                                 const uint32_t *rsigs, const uint64_t *rassign,
+                                 const uint64_t *outside, size_t words, uint64_t *sig_bits,
+                                 uint64_t *assignment, uint32_t *signature, qsop_error_t *error);
 
 bool rw_join_plan_parent_signature(rw_join_plan_t *plan, rw_signature_pool_t *pool,
                                    uint64_t parent_coord, uint32_t left_signature,
@@ -519,12 +572,6 @@ bool rw_solve_no_edges_count_table(const qsop_instance_t *qsop, qsop_result_t **
 bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_t count_modulus,
                                             uint64_t *counts, qsop_solve_stats_t *stats,
                                             qsop_solve_trace_t *trace, qsop_error_t *error);
-
-void rw_solve_single_mode_no_edges(const qsop_instance_t *qsop, uint32_t target_mode,
-                                   long double *out_re, long double *out_im, uint64_t *complex_ops);
-
-void rw_solve_single_mode_no_edges_f64(const qsop_instance_t *qsop, uint32_t target_mode,
-                                       double *out_re, double *out_im, uint64_t *complex_ops);
 
 bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
                                const qsop_rankwidth_decomposition_t *decomposition,

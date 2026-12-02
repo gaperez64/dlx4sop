@@ -195,6 +195,16 @@ def check_treewidth_modes(exe: pathlib.Path) -> complex:
     if double_fields["treewidth_single_complex_kernel"] != "2":
         raise AssertionError(double_stats)
     assert_close(amplitude(double_stats), ref_amp, "treewidth double single-Fourier")
+
+    for precision in ("double", "long-double"):
+        args = ["--backend", "treewidth", "--solve-mode", "single-fourier",
+                "--single-mode-precision", precision, "--fourier-target-mode", "1",
+                "--format", "stats"]
+        for graph, expected in (("2 1\nn 0\ncst 0\ne 0 1", 2),
+                                ("3 3\nn 0\ncst 0\ne 0 1\ne 1 2\ne 0 2", 0)):
+            stats = run_solver(exe, args, f"p qsop-sign 4 {graph}\n")
+            assert amplitude(stats) == expected, stats
+            assert float(fields(stats)["numeric_error_bound"]) == 0, stats
     return ref_amp
 
 
@@ -346,6 +356,23 @@ def check_rankwidth_modes(exe: pathlib.Path, reference: complex) -> None:
         raise AssertionError(no_edge)
 
 
+def check_rankwidth_qpf_fallback(exe: pathlib.Path) -> None:
+    args = [
+        "--backend", "rankwidth", "--rankwidth-generate", "balanced",
+        "--solve-mode", "single-fourier", "--fourier-target-mode", "1",
+        "--single-mode-precision", "double", "--format", "stats", "--max-vars",
+    ]
+    for unary in (1, 3):
+        qsop = f"p qsop-sign 8 3 1\nn 0\ncst 0\nu 1 {unary}\ne 0 1\n"
+        direct = run_solver(exe, [*args, "3"], qsop)
+        hybrid = run_solver(exe, [*args, "1"], qsop)
+        if int(fields(hybrid)["qpf_collapses"]) == 0:
+            raise AssertionError(hybrid)
+        # Summing over vertex 0 kills the terms with vertex 1 set.
+        assert_close(amplitude(direct), 4, "single edge and isolate")
+        assert_close(amplitude(hybrid), amplitude(direct), f"QPF fallback with unary {unary}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(f"usage: {argv[0]} <sop-solve>", file=sys.stderr)
@@ -357,6 +384,7 @@ def main(argv: list[str]) -> int:
 
     reference = check_treewidth_modes(exe)
     check_rankwidth_modes(exe, reference)
+    check_rankwidth_qpf_fallback(exe)
     print("solver coverage-path smoke tests passed")
     return 0
 

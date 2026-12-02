@@ -6,11 +6,13 @@
 #include "../core/qsop_internal.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qsop_solve.h"
-#include "dlx4sop/residue.h"
 #include "dlx4sop/simd.h"
 #include "rankwidth_internal.h"
+#include "rankwidth_tripartite.h"
 #include "trace.h"
 
+#include <assert.h>
+#include <complex.h>
 #include <float.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -21,11 +23,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum rw_dense_join_feasibility {
-  RW_DENSE_JOIN_FEASIBLE,
-  RW_DENSE_JOIN_TOO_LARGE,
-  RW_DENSE_JOIN_ERROR,
-} rw_dense_join_feasibility_t;
 typedef struct rw_complex_transition32 {
   uint32_t right_index;
   uint32_t parent_index;
@@ -47,11 +44,26 @@ typedef struct rw_complex_context {
   qsop_solve_stats_t *stats;
   qsop_solve_trace_t *trace;
 } rw_complex_context_t;
+
+/* Bound the sum of magnitudes by sum(|re| + |im|). Summing n nonnegative pairs
+ * loses at most (n+1) unit roundoffs (table indices fit in uint32_t). */
+static void scale_complex_bound(rw_complex_bound_t *bound, long double norm, size_t n, int exponent,
+                                long double min_normal) {
+  bound->norm = ldexpl(norm * (1.0L + (n + 2.0L) * LDBL_EPSILON), -exponent);
+  bound->error = ldexpl(bound->error, -exponent);
+  if (exponent > 0) {
+    /* A component shifted below the normal range can lose an absolute ulp. */
+    bound->error = nextafterl(bound->error + 2.0L * n * min_normal, INFINITY);
+  }
+}
+
 static void complex_table_renormalize(rw_complex_table_t *table, rw_complex_context_t *ctx) {
   long double peak = 0.0L;
+  long double norm = 0.0L;
   for (size_t i = 0; i < table->len; i++) {
     const long double re = fabsl(table->re[i]);
     const long double im = fabsl(table->im[i]);
+    norm += re + im;
     if (re > peak) {
       peak = re;
     }
@@ -59,17 +71,15 @@ static void complex_table_renormalize(rw_complex_table_t *table, rw_complex_cont
       peak = im;
     }
   }
-  if (peak == 0.0L || !isfinite(peak)) {
-    return;
-  }
-  const int exponent = ilogbl(peak);
+  const int exponent = peak > 0 && isfinite(peak) ? ilogbl(peak) : 0;
+  scale_complex_bound(&table->bound, norm, table->len, exponent, LDBL_MIN);
   if (exponent == 0) {
     return;
   }
-  const long double scale = ldexpl(1.0L, -exponent);
+  const long double scale = exponent > -LDBL_MAX_EXP ? ldexpl(1.0L, -exponent) : 0;
   for (size_t i = 0; i < table->len; i++) {
-    table->re[i] *= scale;
-    table->im[i] *= scale;
+    table->re[i] = scale ? table->re[i] * scale : ldexpl(table->re[i], -exponent);
+    table->im[i] = scale ? table->im[i] * scale : ldexpl(table->im[i], -exponent);
   }
   ctx->scale_exp2 += exponent;
 }
@@ -85,9 +95,11 @@ typedef struct rw_complex64_context {
 } rw_complex64_context_t;
 static void complex64_table_renormalize(rw_complex64_table_t *table, rw_complex64_context_t *ctx) {
   double peak = 0.0;
+  long double norm = 0.0L;
   for (size_t i = 0; i < table->len; i++) {
     const double re = fabs(table->re[i]);
     const double im = fabs(table->im[i]);
+    norm += (long double)re + im;
     if (re > peak) {
       peak = re;
     }
@@ -95,18 +107,15 @@ static void complex64_table_renormalize(rw_complex64_table_t *table, rw_complex6
       peak = im;
     }
   }
-  if (peak == 0.0 || !isfinite(peak)) {
-    return;
-  }
-
-  const int exponent = ilogb(peak);
+  const int exponent = peak > 0 && isfinite(peak) ? ilogb(peak) : 0;
+  scale_complex_bound(&table->bound, norm, table->len, exponent, DBL_MIN);
   if (exponent == 0) {
     return;
   }
-  const double scale = ldexp(1.0, -exponent);
+  const double scale = exponent > -DBL_MAX_EXP ? ldexp(1.0, -exponent) : 0;
   for (size_t i = 0; i < table->len; i++) {
-    table->re[i] *= scale;
-    table->im[i] *= scale;
+    table->re[i] = scale ? table->re[i] * scale : ldexp(table->re[i], -exponent);
+    table->im[i] = scale ? table->im[i] * scale : ldexp(table->im[i], -exponent);
   }
   ctx->scale_exp2 += exponent;
 }
@@ -284,7 +293,9 @@ static bool solve_leaf_complex(const qsop_instance_t *qsop, const uint64_t *adj,
   table->re[zero] += 1.0L;
   long double re = 0.0L;
   long double im = 0.0L;
-  qsop_root_of_unity_l(qsop->r, target_mode, qsop->unary[node->var] % qsop->r, &re, &im);
+  const uint64_t k = qsop->unary[node->var] % qsop->r;
+  qsop_root_of_unity_l(qsop->r, target_mode, k, &re, &im);
+  table->bound.error = qsop_phase_error(qsop->r, target_mode, k, re, im, LDBL_EPSILON);
   table->re[one] += re;
   table->im[one] += im;
   return true;
@@ -315,100 +326,13 @@ static bool solve_leaf_complex64(const qsop_instance_t *qsop, const uint64_t *ad
   table->re[zero] += 1.0;
   double re = 0.0;
   double im = 0.0;
-  qsop_root_of_unity_f64(qsop->r, target_mode, qsop->unary[node->var] % qsop->r, &re, &im);
+  const uint64_t k = qsop->unary[node->var] % qsop->r;
+  qsop_root_of_unity_f64(qsop->r, target_mode, k, &re, &im);
+  table->bound.error = qsop_phase_error(qsop->r, target_mode, k, re, im, DBL_EPSILON);
   table->re[one] += re;
   table->im[one] += im;
   return true;
 }
-static bool dense_basis_from_complex_table(const rw_complex_table_t *table,
-                                           const rw_signature_pool_t *pool, uint32_t nbits,
-                                           rw_dense_basis_t *basis, uint64_t *scratch,
-                                           qsop_error_t *error) {
-  if (!rw_dense_basis_init(basis, nbits, pool->words, error)) {
-    return false;
-  }
-  for (size_t i = 0; i < table->len; i++) {
-    if (!rw_dense_basis_add(basis, rw_signature_bits(pool, table->signatures[i]), scratch, error)) {
-      rw_dense_basis_free(basis);
-      return false;
-    }
-  }
-  return true;
-}
-static bool dense_basis_from_complex64_table(const rw_complex64_table_t *table,
-                                             const rw_signature_pool_t *pool, uint32_t nbits,
-                                             rw_dense_basis_t *basis, uint64_t *scratch,
-                                             qsop_error_t *error) {
-  if (!rw_dense_basis_init(basis, nbits, pool->words, error)) {
-    return false;
-  }
-  for (size_t i = 0; i < table->len; i++) {
-    if (!rw_dense_basis_add(basis, rw_signature_bits(pool, table->signatures[i]), scratch, error)) {
-      rw_dense_basis_free(basis);
-      return false;
-    }
-  }
-  return true;
-}
-static rw_dense_join_feasibility_t
-dense_single_join_feasibility(const uint32_t *left_signatures, size_t left_len,
-                              const uint32_t *right_signatures, size_t right_len,
-                              const rw_signature_pool_t *pool, uint32_t nbits, size_t words,
-                              uint64_t *dense_pair_count_out, uint32_t *left_dim_out,
-                              uint32_t *right_dim_out, qsop_error_t *error) {
-  const size_t w = words == 0 ? 1U : words;
-  uint64_t *scratch = calloc(w, sizeof(*scratch));
-  if (scratch == NULL) {
-    qsop_set_error(error, "out of memory while checking dense rankwidth single-mode feasibility");
-    return RW_DENSE_JOIN_ERROR;
-  }
-
-  rw_dense_basis_t left_basis = {0};
-  rw_dense_basis_t right_basis = {0};
-  rw_dense_join_feasibility_t status = RW_DENSE_JOIN_FEASIBLE;
-  if (!rw_dense_basis_init(&left_basis, nbits, pool->words, error) ||
-      !rw_dense_basis_init(&right_basis, nbits, pool->words, error)) {
-    status = RW_DENSE_JOIN_ERROR;
-    goto cleanup;
-  }
-  for (size_t i = 0; i < left_len; i++) {
-    if (!rw_dense_basis_add(&left_basis, rw_signature_bits(pool, left_signatures[i]), scratch,
-                            NULL)) {
-      status = RW_DENSE_JOIN_TOO_LARGE;
-      goto cleanup;
-    }
-  }
-  for (size_t i = 0; i < right_len; i++) {
-    if (!rw_dense_basis_add(&right_basis, rw_signature_bits(pool, right_signatures[i]), scratch,
-                            NULL)) {
-      status = RW_DENSE_JOIN_TOO_LARGE;
-      goto cleanup;
-    }
-  }
-
-  if (left_dim_out != NULL) {
-    *left_dim_out = left_basis.dim;
-  }
-  if (right_dim_out != NULL) {
-    *right_dim_out = right_basis.dim;
-  }
-
-  size_t left_value_count = 0;
-  size_t right_value_count = 0;
-  if (!rw_dense_reference_value_count(left_basis.dim, 1U, &left_value_count, NULL) ||
-      !rw_dense_reference_value_count(right_basis.dim, 1U, &right_value_count, NULL) ||
-      !rw_dense_single_pair_count(left_value_count, right_value_count, dense_pair_count_out,
-                                  NULL)) {
-    status = RW_DENSE_JOIN_TOO_LARGE;
-  }
-
-cleanup:
-  rw_dense_basis_free(&left_basis);
-  rw_dense_basis_free(&right_basis);
-  free(scratch);
-  return status;
-}
-
 static uint64_t single_join_pow2(uint32_t dim) {
   return dim >= 64U ? UINT64_MAX : UINT64_C(1) << dim;
 }
@@ -423,81 +347,456 @@ static uint32_t single_join_entry_dimension(uint64_t entries) {
   return dim;
 }
 
-static bool select_single_join(const qsop_instance_t *qsop, const uint64_t *adj,
-                               const rw_signature_pool_t *pool, const uint32_t *left_signatures,
-                               size_t left_len, const uint32_t *right_signatures, size_t right_len,
-                               const uint64_t *left_vars, const uint64_t *right_vars,
-                               const uint64_t *outside, size_t words, bool want_twist,
-                               size_t value_size, qsop_rankwidth_single_kernel_t kernel,
-                               uint64_t materialize_max_pairs, uint64_t memory_budget_bytes,
-                               rw_single_join_forecast_t *forecast, rw_twist_plan_t *twist_plan,
-                               qsop_error_t *error) {
-  const uint64_t pair_count = qsop_saturating_mul_u64((uint64_t)left_len, (uint64_t)right_len);
-  uint32_t left_dim = single_join_entry_dimension((uint64_t)left_len);
-  uint32_t right_dim = single_join_entry_dimension((uint64_t)right_len);
-  uint32_t parent_dim = left_dim > UINT32_MAX - right_dim ? UINT32_MAX : left_dim + right_dim;
-  uint32_t crossing_rank = 0U;
-  uint64_t dense_pair_count = UINT64_MAX;
-  bool dense_feasible = false;
+/* Both complex precisions use the same signature coordinates and witnesses. */
+typedef struct rw_single_shore {
+  size_t len;
+  /* The caller owns these arrays. A pairwise or twist join may expand them. */
+  uint32_t **signatures;
+  uint64_t **assignments;
+  uint32_t **assignment_weights;
+  void *re;
+  void *im;
+  bool sparse;
+} rw_single_shore_t;
 
-  if (kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO ||
-      kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_PAIRWISE ||
-      kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_DENSE) {
-    const rw_dense_join_feasibility_t dense_status = dense_single_join_feasibility(
-        left_signatures, left_len, right_signatures, right_len, pool, qsop->nvars, words,
-        &dense_pair_count, &left_dim, &right_dim, error);
-    if (dense_status == RW_DENSE_JOIN_ERROR) {
-      return false;
+typedef struct rw_dense_rows {
+  uint32_t *right_indices;
+  size_t right_count;
+  bool skip_zero;
+} rw_dense_rows_t;
+
+typedef struct rw_tripartite_join {
+  rw_join_plan_t coords;
+  rw_tripartite_t form;
+  uint64_t coordinate_ns, compile_ns;
+} rw_tripartite_join_t;
+
+/* Bound the error introduced on the stored inputs, then propagate both child
+ * radii through the exact signed join: ||J(A,B)||_1 <= ||A||_1 ||B||_1.
+ * The pair loop has at most left_len*right_len products in any dot product. */
+static long double complex_join_error(rw_complex_bound_t a, rw_complex_bound_t b, size_t left_len,
+                                      size_t right_len, rw_single_join_kind_t kind,
+                                      const rw_twist_plan_t *twist, const rw_tripartite_t *form,
+                                      long double eps) {
+  long double depth = (long double)left_len * right_len + 3;
+  long double gain = 1;
+  if (kind == RW_SINGLE_JOIN_TRIPARTITE) {
+    /* A rounded H perturbs its unitary 2-norm by at most 8 eps (one rounded
+     * coefficient, add/subtract and multiply; ||abs(H)||_2 = sqrt(2)).
+     * The permutations and quarter turns are exact. Each matrix dot product
+     * has 2^p_AB terms and ||abs(A) abs(B)||_F <= ||A||_F ||B||_F.
+     * Allow the coefficient and complex multiply for gamma as well. */
+    depth = ((size_t)1 << form->p_ab) + 6;
+    for (size_t i = 0; i < form->ngates; i++) {
+      depth += form->gates[i].kind == RW_TRI_H;
     }
-    dense_feasible = dense_status == RW_DENSE_JOIN_FEASIBLE;
-    parent_dim = left_dim > UINT32_MAX - right_dim ? UINT32_MAX : left_dim + right_dim;
+    /* |gamma| times sqrt(output length) converts the Frobenius error to l1.
+     * Round this power of sqrt(2) up to an exact power of two. */
+    int power = (int)(form->dim[0] + form->dim[1] + form->dim[2]) -
+                (int)(form->p_ab + form->p_ac + form->p_bc + form->g);
+    gain = ldexpl(1.0L, (power + 1) / 2);
+  } else if (kind == RW_SINGLE_JOIN_TWIST) {
+    /* Binning, WHT layers and a dot of 2^c terms. In the unsigned expansion
+     * each input pair reaches all 2^p outputs; the inverse's 2^-p cancels
+     * its 2^p frequency paths to each output. */
+    depth =
+        (long double)left_len + right_len + 3 * twist->p + twist->c + ((size_t)1 << twist->c) + 3;
+    gain = ldexpl(1.0L, (int)twist->p);
   }
+  /* At most 8 eps per layer includes the real operations of complex products.
+   * Nonzero input tables have norm >= 1. Even one min-normal absolute rounding
+   * error per scalar per dot term (at most 2^64 pairs) fits in this margin;
+   * the norm gains above account for its subsequent transforms and scaling.
+   * prod(1+d_i)-1 <= x/(1-x) <= 2x for x=sum(d_i) <= 1/2. */
+  const long double x = 8 * eps * depth;
+  const long double local = x <= 0.5L ? 2 * x * gain * a.norm * b.norm : INFINITY;
+  const long double error = local + a.error * (b.norm + b.error) + a.norm * b.error;
+  return isfinite(error) ? nextafterl(error * (1 + 8 * LDBL_EPSILON), INFINITY) : INFINITY;
+}
 
-  bool have_twist_plan = false;
-  if (kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST ||
-      (kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO && pair_count >= RW_TWIST_AUTO_MIN_PAIRS)) {
-    const rw_twist_feasibility_t status = rw_twist_plan_build(
-        qsop->nvars, adj, pool, left_signatures, left_len, right_signatures, right_len, left_vars,
-        right_vars, outside, words, want_twist, RW_TWIST_MAX_DIM, twist_plan, error);
-    if (status == RW_TWIST_ERROR) {
-      return false;
+static long double complex_root_error(rw_complex_bound_t root, long double phase_error,
+                                      int exponent) {
+  if (root.error == 0 && (root.norm == 0 || phase_error == 0)) {
+    return 0;
+  }
+  const long double error = root.error + root.norm * phase_error;
+  return nextafterl(ldexpl(error * (1 + 4 * LDBL_EPSILON), exponent), INFINITY);
+}
+
+static void trace_tripartite_profile(qsop_solve_trace_t *trace, uint32_t node_id,
+                                     rw_tripartite_profile_t profile) {
+  qsop_trace_emit(trace, "rankwidth.single_join.r_A", node_id, profile.r_a, 0);
+  qsop_trace_emit(trace, "rankwidth.single_join.r_B", node_id, profile.r_b, 0);
+  qsop_trace_emit(trace, "rankwidth.single_join.r_C", node_id, profile.r_c, 0);
+  qsop_trace_emit(trace, "rankwidth.single_join.p_AB", node_id, profile.p_ab, 0);
+  qsop_trace_emit(trace, "rankwidth.single_join.p_AC", node_id, profile.p_ac, 0);
+  qsop_trace_emit(trace, "rankwidth.single_join.p_BC", node_id, profile.p_bc, 0);
+  qsop_trace_emit(trace, "rankwidth.single_join.g", node_id, profile.g, 0);
+}
+
+/* Shared twist-join scaffolding: the dense bins, the occupancy/back-pointer bookkeeping and
+ * the reachability scratch are identical for both precisions, only the value arrays differ. */
+typedef struct rw_twist_workspace {
+  size_t n_p;       /* 2^p parent coordinates */
+  size_t n_pc;      /* 2^{p+c} table cells */
+  size_t occ_words; /* bitset words covering n_p */
+  uint32_t *first_left;
+  uint32_t *first_right;
+  uint32_t *pair_left;
+  uint32_t *pair_right;
+  uint64_t *occ_left;
+  uint64_t *occ_right;
+  uint32_t *left_coords;  /* occupied left coordinates, in first-seen order */
+  uint32_t *right_coords; /* occupied right coordinates, in first-seen order */
+  size_t left_coords_len;
+  size_t right_coords_len;
+  uint64_t *reach_work; /* 2 * n_p transform cells followed by n_p counts */
+  void *planes;         /* Four n_pc input planes followed by two n_p output planes. */
+  uint64_t *basis_scratch;
+  uint64_t *masked;
+} rw_twist_workspace_t;
+
+static void rw_twist_workspace_free(rw_twist_workspace_t *ws) {
+  if (ws == NULL) {
+    return;
+  }
+  free(ws->first_left);
+  free(ws->first_right);
+  free(ws->pair_left);
+  free(ws->pair_right);
+  free(ws->occ_left);
+  free(ws->occ_right);
+  free(ws->left_coords);
+  free(ws->right_coords);
+  free(ws->reach_work);
+  free(ws->planes);
+  free(ws->basis_scratch);
+  free(ws->masked);
+  *ws = (rw_twist_workspace_t){0};
+}
+
+static bool rw_twist_workspace_init(rw_twist_workspace_t *ws, const rw_twist_plan_t *plan,
+                                    size_t words, size_t value_size, qsop_error_t *error) {
+  *ws = (rw_twist_workspace_t){0};
+  const size_t w = words == 0 ? 1U : words;
+  ws->n_p = (size_t)1 << plan->p;
+  ws->n_pc = (size_t)1 << (plan->p + plan->c);
+  ws->occ_words = qsop_bitset_words((uint32_t)ws->n_p);
+  ws->first_left = malloc(ws->n_p * sizeof(*ws->first_left));
+  ws->first_right = malloc(ws->n_p * sizeof(*ws->first_right));
+  ws->pair_left = malloc(ws->n_p * sizeof(*ws->pair_left));
+  ws->pair_right = malloc(ws->n_p * sizeof(*ws->pair_right));
+  ws->occ_left = calloc(ws->occ_words, sizeof(*ws->occ_left));
+  ws->occ_right = calloc(ws->occ_words, sizeof(*ws->occ_right));
+  ws->left_coords = malloc(ws->n_p * sizeof(*ws->left_coords));
+  ws->right_coords = malloc(ws->n_p * sizeof(*ws->right_coords));
+  ws->basis_scratch = calloc(w, sizeof(*ws->basis_scratch));
+  ws->masked = calloc(w, sizeof(*ws->masked));
+  ws->planes = calloc(4U * ws->n_pc + 2U * ws->n_p, value_size);
+  ws->reach_work = malloc(3U * ws->n_p * sizeof(*ws->reach_work));
+  if (ws->first_left == NULL || ws->first_right == NULL || ws->pair_left == NULL ||
+      ws->pair_right == NULL || ws->occ_left == NULL || ws->occ_right == NULL ||
+      ws->left_coords == NULL || ws->right_coords == NULL || ws->basis_scratch == NULL ||
+      ws->masked == NULL || ws->planes == NULL || ws->reach_work == NULL) {
+    qsop_set_error(error, "out of memory while allocating rankwidth twist join workspace");
+    rw_twist_workspace_free(ws);
+    return false;
+  }
+  memset(ws->first_left, 0xFF, ws->n_p * sizeof(*ws->first_left));
+  memset(ws->first_right, 0xFF, ws->n_p * sizeof(*ws->first_right));
+  memset(ws->pair_left, 0xFF, ws->n_p * sizeof(*ws->pair_left));
+  memset(ws->pair_right, 0xFF, ws->n_p * sizeof(*ws->pair_right));
+  return true;
+}
+
+static void prepare_pair_join(rw_single_join_forecast_t *forecast, rw_join_plan_t *coords) {
+  if (forecast->selected == RW_SINGLE_JOIN_TWIST) {
+    forecast->selected = forecast->pairwise;
+    forecast->selected_ns = forecast->pairwise_ns;
+    forecast->selected_workspace_bytes = forecast->pairwise_workspace_bytes;
+  }
+  if (!forecast->use_pair_lookups || !rw_join_plan_pair_arrays(coords, NULL)) {
+    rw_join_plan_free(coords); /* Fall back to the full signatures. */
+  }
+}
+
+static size_t nonzero_rows(const rw_single_shore_t *shore, bool f64, uint32_t *indices) {
+  size_t count = 0;
+  if (f64) {
+    const double *re = shore->re, *im = shore->im;
+    for (size_t i = 0; i < shore->len; i++) {
+      if (re[i] != 0 || im[i] != 0) {
+        if (indices) {
+          indices[count] = (uint32_t)i;
+        }
+        count++;
+      }
     }
-    if (status == RW_TWIST_FEASIBLE) {
-      have_twist_plan = true;
-      parent_dim = twist_plan->p;
-      crossing_rank = twist_plan->c;
-    } else if (kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST) {
-      qsop_set_error(error, "rankwidth twist single-mode join exceeds the dimension cap %" PRIu32,
-                     (uint32_t)RW_TWIST_MAX_DIM);
-      return false;
+  } else {
+    const long double *re = shore->re, *im = shore->im;
+    for (size_t i = 0; i < shore->len; i++) {
+      if (re[i] != 0 || im[i] != 0) {
+        if (indices) {
+          indices[count] = (uint32_t)i;
+        }
+        count++;
+      }
     }
   }
+  return count;
+}
 
-  const uint64_t parent_bound = single_join_pow2(parent_dim);
-  const uint64_t parent_entries = pair_count < parent_bound ? pair_count : parent_bound;
-  const qsop_rankwidth_single_kernel_t forecast_kernel =
-      kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO && pair_count >= RW_TWIST_AUTO_MIN_PAIRS &&
-              !have_twist_plan
-          ? QSOP_RANKWIDTH_SINGLE_KERNEL_PAIRWISE
-          : kernel;
+static bool register_single_parent(const rw_join_plan_t *coords, const rw_single_shore_t *left,
+                                   const rw_single_shore_t *right, rw_complex_table_t *out,
+                                   rw_complex64_table_t *out64, rw_signature_pool_t *pool,
+                                   const uint64_t *outside, uint64_t *scratch_sig, size_t words,
+                                   qsop_error_t *error) {
+  const size_t len = (size_t)1 << coords->pdim;
+  const size_t generators = coords->pdim + 1U;
+  const size_t value_size = out64 ? sizeof(double) : sizeof(long double);
+  if (words && generators > SIZE_MAX / words / sizeof(uint64_t)) {
+    qsop_set_error(error, "rankwidth tripartite assignment basis is too large");
+    return false;
+  }
+  uint32_t *signatures = malloc(generators * sizeof(*signatures));
+  uint64_t *assignments = malloc(generators * words * sizeof(*assignments));
+  void *re = malloc(len * value_size);
+  void *im = malloc(len * value_size);
+  bool ok = signatures && assignments && re && im;
+  if (ok) {
+    /* Each row's signature and witness are the XOR of its selected generators. */
+    for (size_t i = 0; ok && i < generators; i++) {
+      const size_t coord = i ? (size_t)1 << (i - 1U) : 0U;
+      ok = rw_join_plan_parent_witness(coords, pool, coord, *left->signatures, *left->assignments,
+                                       *right->signatures, *right->assignments, outside, words,
+                                       scratch_sig, assignments + i * words, signatures + i, error);
+    }
+  } else {
+    qsop_set_error(error, "out of memory while allocating rankwidth tripartite table");
+  }
+  if (!ok) {
+    free(signatures);
+    free(assignments);
+    free(re);
+    free(im);
+    return false;
+  }
+  if (out64) {
+    *out64 = (rw_complex64_table_t){.signatures = signatures,
+                                    .assignments = assignments,
+                                    .re = re,
+                                    .im = im,
+                                    .len = len,
+                                    .cap = len};
+  } else {
+    *out = (rw_complex_table_t){.signatures = signatures,
+                                .assignments = assignments,
+                                .re = re,
+                                .im = im,
+                                .len = len,
+                                .cap = len};
+  }
+  return true;
+}
+
+static bool expand_single_shore(const rw_single_shore_t *shore, rw_signature_pool_t *pool,
+                                size_t words, uint64_t *scratch_sig, qsop_error_t *error) {
+  if (shore->len == 0 || *shore->assignment_weights) {
+    return true;
+  }
+  if (words && shore->len > SIZE_MAX / words / sizeof(uint64_t)) {
+    qsop_set_error(error, "rankwidth single-mode assignment table is too large");
+    return false;
+  }
+  uint32_t *signatures = malloc(shore->len * sizeof(*signatures));
+  uint64_t *assignments = malloc(shore->len * words * sizeof(*assignments));
+  uint32_t *weights = malloc(shore->len * sizeof(*weights));
+  if (!signatures || !assignments || !weights) {
+    qsop_set_error(error, "out of memory while expanding rankwidth tripartite table");
+    goto failed;
+  }
+  signatures[0] = (*shore->signatures)[0];
+  qsop_bitset_zero(assignments, words);
+  weights[0] = 0;
+  for (size_t half = 1U, gen = 1U; half < shore->len; half *= 2U, gen++) {
+    const uint32_t signature = (*shore->signatures)[gen];
+    const uint64_t *witness = *shore->assignments + gen * words;
+    for (size_t i = 0; i < half; i++) {
+      qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, signatures[i]), words);
+      qsop_bitset_xor(scratch_sig, rw_signature_bits(pool, signature), words);
+      if (!rw_signature_pool_intern(pool, scratch_sig, signatures + half + i, error)) {
+        goto failed;
+      }
+      uint64_t *assignment = assignments + (half + i) * words;
+      qsop_bitset_copy(assignment, assignments + i * words, words);
+      qsop_bitset_xor(assignment, witness, words);
+      weights[half + i] = qsop_bitset_popcount(assignment, words);
+    }
+  }
+  free(*shore->signatures);
+  free(*shore->assignments);
+  *shore->signatures = signatures;
+  *shore->assignments = assignments;
+  *shore->assignment_weights = weights;
+  return true;
+
+failed:
+  free(signatures);
+  free(assignments);
+  free(weights);
+  return false;
+}
+
+static bool select_single_join(
+    const qsop_instance_t *qsop, const uint64_t *adj, rw_signature_pool_t *pool,
+    const rw_single_shore_t *left, const rw_single_shore_t *right, rw_complex_table_t *out,
+    rw_complex64_table_t *out64, uint64_t *scratch_sig, const uint64_t *left_vars,
+    const uint64_t *right_vars, const uint64_t *outside, size_t words, bool want_twist,
+    qsop_rankwidth_single_precision_t precision, qsop_rankwidth_single_kernel_t kernel,
+    uint64_t materialize_max_pairs, uint64_t memory_budget_bytes, uint64_t live_bytes,
+    uint32_t node_id, bool measure, qsop_solve_trace_t *trace, rw_single_join_forecast_t *forecast,
+    rw_twist_plan_t *twist_plan, rw_tripartite_join_t *tripartite,
+    rw_twist_workspace_t *twist_workspace, rw_dense_rows_t *dense_rows, qsop_error_t *error) {
+  const size_t value_size = rw_single_value_size(precision);
+  const uint64_t start = measure ? qsop_trace_now_ns() : 0;
+  const bool tracing = qsop_trace_enabled(trace);
+  rw_join_plan_t *coords = &tripartite->coords;
+  const bool sparse_children = left->sparse || right->sparse;
+  if (!sparse_children) {
+    rw_single_join_geometry(pool, *left->signatures, *left->assignments, left->len,
+                            !*left->assignment_weights, *right->signatures, right->len,
+                            !*right->assignment_weights, outside, coords);
+  }
+  const uint32_t a = coords->active ? coords->ldim : single_join_entry_dimension(left->len);
+  const uint32_t b = coords->active ? coords->rdim : single_join_entry_dimension(right->len);
+  const uint32_t c = coords->active ? coords->pdim : a + b;
+  const uint64_t pairs = qsop_saturating_mul_u64(left->len, right->len);
+  const uint64_t parent_count = single_join_pow2(c);
+  uint64_t parent_entries = pairs < parent_count ? pairs : parent_count;
+  uint64_t realized_dense_pairs = UINT64_MAX;
+  size_t right_nonzero = right->len;
+  const bool skip_zero = kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_DENSE;
+  if (skip_zero) {
+    right_nonzero = nonzero_rows(right, out64 != NULL, NULL);
+    realized_dense_pairs =
+        qsop_saturating_mul_u64(nonzero_rows(left, out64 != NULL, NULL), right_nonzero);
+    if (realized_dense_pairs < parent_entries) {
+      parent_entries = realized_dense_pairs;
+    }
+  }
+  const bool sparse = sparse_children || (skip_zero && realized_dense_pairs < pairs);
+  dense_rows->skip_zero = skip_zero;
+  const bool index_right = skip_zero && realized_dense_pairs != 0 && right_nonzero < right->len;
+  live_bytes = qsop_saturating_add_u64(
+      live_bytes, rw_single_live_bytes(parent_entries, parent_entries, words, value_size));
+  if (index_right) {
+    live_bytes = qsop_saturating_add_u64(live_bytes, right_nonzero * sizeof(uint32_t));
+  }
+  uint64_t workspace;
+  if (!rw_single_workspace_limit(memory_budget_bytes, live_bytes, &workspace)) {
+    qsop_set_error(error, "rankwidth single-mode live tables exceed the memory budget");
+    return false;
+  }
+  const uint64_t *brows = want_twist ? coords->brow : NULL;
+  uint32_t crossing_rank = 0;
+  if (coords->active && brows) {
+    uint64_t cross[RW_SIGNATURE_INDEX_BITS];
+    memcpy(cross, brows, a * sizeof(*cross));
+    crossing_rank = qsop_gf2_rank_bitsets(cross, a, b, 1U);
+  }
+  /* Sparse tables use full signatures without coordinate lookups. */
   *forecast = rw_single_join_forecast(
-      forecast_kernel, (uint64_t)left_len, (uint64_t)right_len, parent_entries, left_dim, right_dim,
-      parent_dim, crossing_rank, words, value_size, materialize_max_pairs, memory_budget_bytes);
-
-  if (forecast->selected == RW_SINGLE_JOIN_DENSE &&
-      (!dense_feasible || dense_pair_count != forecast->dense_pairs)) {
-    forecast->feasible = false;
+      kernel, left->len, right->len, parent_entries, a, b, c, crossing_rank, qsop->nvars,
+      want_twist, precision, materialize_max_pairs, sparse ? 0 : workspace, realized_dense_pairs);
+  bool profile_needed = tracing || kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
+  if (coords->active && !profile_needed && kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO) {
+    rw_single_join_forecast_t trial = *forecast;
+    rw_consider_tripartite(&trial, kernel, a, b, c, 0U, workspace);
+    profile_needed = trial.selected == RW_SINGLE_JOIN_TRIPARTITE;
   }
-  if (forecast->selected == RW_SINGLE_JOIN_TWIST && !have_twist_plan) {
-    forecast->feasible = false;
+  if (coords->active && profile_needed) {
+    const rw_tripartite_profile_t profile =
+        rw_tripartite_profile(a, b, c, coords->pleft, coords->pright, brows);
+    const rw_single_join_forecast_t incumbent = *forecast;
+    rw_consider_tripartite(forecast, kernel, a, b, c,
+                           profile.p_ab + profile.p_ac + profile.p_bc + profile.g, workspace);
+    if (forecast->selected == RW_SINGLE_JOIN_TRIPARTITE && forecast->feasible) {
+      tripartite->coordinate_ns = measure ? qsop_trace_elapsed_ns(start) : 0;
+      const uint64_t compile_start = measure ? qsop_trace_now_ns() : 0;
+      qsop_error_t *plan_error = kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO ? NULL : error;
+      bool compiled = rw_tripartite_compile(a, b, c, coords->pleft, coords->pright, brows,
+                                            &tripartite->form, plan_error);
+      tripartite->compile_ns = measure ? qsop_trace_elapsed_ns(compile_start) : 0;
+      if (!compiled || !register_single_parent(coords, left, right, out, out64, pool, outside,
+                                               scratch_sig, words, plan_error)) {
+        if (kernel != QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO) {
+          return false;
+        }
+        rw_tripartite_free(&tripartite->form);
+        rw_complex_table_free(out);
+        rw_complex64_table_free(out64);
+        const uint64_t tripartite_ns = forecast->tripartite_ns;
+        *forecast = incumbent;
+        forecast->tripartite_ns = tripartite_ns;
+      }
+    }
+    trace_tripartite_profile(trace, node_id, profile);
+  } else if (!coords->active && tracing) {
+    rw_tripartite_profile_t profile;
+    const uint64_t *shores[] = {left_vars, right_vars, outside};
+    if (sparse_children && rw_structural_tripartite_profile(adj, qsop->nvars, words, shores, NULL,
+                                                            !want_twist, &profile, NULL)) {
+      trace_tripartite_profile(trace, node_id, profile);
+    } else {
+      qsop_trace_emit(trace, "rankwidth.single_join.profile_unavailable", node_id, 1, 0);
+    }
   }
   if (!forecast->feasible) {
-    rw_twist_plan_free(twist_plan);
     qsop_set_error(error, "rankwidth single-mode join policy is infeasible under its limits");
     return false;
   }
-  if (forecast->selected != RW_SINGLE_JOIN_TWIST) {
+  if (forecast->selected != RW_SINGLE_JOIN_TRIPARTITE &&
+      (!expand_single_shore(left, pool, words, scratch_sig, error) ||
+       !expand_single_shore(right, pool, words, scratch_sig, error))) {
+    return false;
+  }
+  if (sparse) {
+    /* Each retained row gets a full signature and a witness from its contributing pair. */
+    if (out64) {
+      out64->sparse = true;
+    } else {
+      out->sparse = true;
+    }
+  }
+  dense_rows->right_count = right->len;
+  if (index_right) {
+    dense_rows->right_indices = malloc(right_nonzero * sizeof(*dense_rows->right_indices));
+    if (!dense_rows->right_indices) {
+      qsop_set_error(error, "out of memory while indexing nonzero rankwidth rows");
+      return false;
+    }
+    dense_rows->right_count = nonzero_rows(right, out64 != NULL, dense_rows->right_indices);
+  }
+  if (forecast->selected == RW_SINGLE_JOIN_TWIST) {
+    qsop_error_t *twist_error = rw_single_kernel_is_auto(kernel) ? NULL : error;
+    const rw_twist_feasibility_t status =
+        rw_twist_plan_build(qsop->nvars, adj, pool, *left->signatures, left->len,
+                            *right->signatures, right->len, left_vars, right_vars, outside, words,
+                            want_twist, RW_TWIST_MAX_DIM, twist_plan, twist_error);
+    if (status == RW_TWIST_FEASIBLE &&
+        rw_twist_workspace_init(twist_workspace, twist_plan, words, value_size, twist_error)) {
+      return true;
+    }
     rw_twist_plan_free(twist_plan);
+    if (!rw_single_kernel_is_auto(kernel)) {
+      if (status == RW_TWIST_TOO_LARGE) {
+        qsop_set_error(error, "rankwidth twist single-mode join exceeds its dimension cap");
+      }
+      return false;
+    }
+  }
+  if (forecast->selected != RW_SINGLE_JOIN_TRIPARTITE) {
+    prepare_pair_join(forecast, coords);
   }
   return true;
 }
@@ -523,39 +822,85 @@ static void trace_single_join_forecast(qsop_solve_trace_t *trace, uint32_t node_
                   forecast->pairwise_ns, 0);
   qsop_trace_emit(trace, "rankwidth.single_join.predicted_twist_ns", node_id, forecast->twist_ns,
                   0);
+  qsop_trace_emit(trace, "rankwidth.single_join.predicted_tripartite_ns", node_id,
+                  forecast->tripartite_ns, 0);
   qsop_trace_emit(trace, "rankwidth.single_join.predicted_workspace_bytes", node_id,
                   forecast->selected_workspace_bytes, 0);
 }
-static bool solve_join_complex_streaming(const qsop_instance_t *qsop, const uint64_t *adj,
-                                         rw_signature_pool_t *pool, const rw_complex_table_t *left,
-                                         const rw_complex_table_t *right, rw_complex_context_t *ctx,
-                                         rw_complex_table_t *out, const uint64_t *outside,
-                                         uint64_t *scratch_sig, uint64_t *parent_assignment,
-                                         size_t words, qsop_error_t *error) {
+static void solve_tripartite_join(const rw_tripartite_join_t *join, const rw_single_shore_t *left,
+                                  const rw_single_shore_t *right, rw_complex_table_t *out,
+                                  rw_complex64_table_t *out64, uint64_t *complex_ops,
+                                  const qsop_simd_vtable_t *simd, qsop_solve_stats_t *stats,
+                                  qsop_solve_trace_t *trace, uint32_t node_id) {
+  const rw_join_plan_t *coords = &join->coords;
+  const size_t a = (size_t)1 << coords->ldim;
+  const size_t b = (size_t)1 << coords->rdim;
+  const size_t c = (size_t)1 << coords->pdim;
+  uint64_t transform_ns = 0, product_ns = 0;
+  bool timed = stats != NULL || qsop_trace_enabled(trace);
+  uint64_t ops;
+  if (out64) {
+    uint64_t vectorized_ops = 0;
+    ops = rw_tripartite_contract_f64(&join->form, left->re, left->im, right->re, right->im,
+                                     out64->re, out64->im, timed ? &transform_ns : NULL,
+                                     timed ? &product_ns : NULL, simd, &vectorized_ops);
+    if (stats) {
+      qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_vectorized_ops, vectorized_ops);
+      qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_scalar_fallback_ops,
+                             ops - vectorized_ops);
+    }
+  } else {
+    ops =
+        rw_tripartite_contract_l(&join->form, left->re, left->im, right->re, right->im, out->re,
+                                 out->im, timed ? &transform_ns : NULL, timed ? &product_ns : NULL);
+  }
+  qsop_add_saturating_u64(complex_ops, ops);
+  if (stats) {
+    stats->rankwidth_tripartite_join_events++;
+    qsop_add_saturating_u64(&stats->rankwidth_tripartite_coordinate_ns, join->coordinate_ns);
+    qsop_add_saturating_u64(&stats->rankwidth_tripartite_compile_ns, join->compile_ns);
+    qsop_add_saturating_u64(&stats->rankwidth_tripartite_transform_ns, transform_ns);
+    qsop_add_saturating_u64(&stats->rankwidth_tripartite_product_ns, product_ns);
+  }
+  qsop_trace_emit(trace, "rankwidth.single_join.coordinates", node_id, a + b, join->coordinate_ns);
+  qsop_trace_emit(trace, "rankwidth.single_join.compile", node_id, join->form.ngates,
+                  join->compile_ns);
+  qsop_trace_emit(trace, "rankwidth.single_join.transforms", node_id, a + b + c, transform_ns);
+  qsop_trace_emit(trace, "rankwidth.single_join.products", node_id, (uint64_t)1 << join->form.g,
+                  product_ns);
+}
+static bool solve_join_complex_pairwise(const qsop_instance_t *qsop, const uint64_t *adj,
+                                        rw_signature_pool_t *pool, const rw_complex_table_t *left,
+                                        const rw_complex_table_t *right, rw_complex_context_t *ctx,
+                                        rw_complex_table_t *out, const uint64_t *outside,
+                                        uint64_t *scratch_sig, uint64_t *parent_assignment,
+                                        size_t words, rw_join_plan_t *plan, bool dense,
+                                        const rw_dense_rows_t *rows, qsop_error_t *error) {
   /* r is only forwarded to rw_compute_join_transition_sign's residue_shift computation, which
    * this call site does not consume (it uses eval.sign_flip instead, computed from parity
    * alone with no mod-r reduction) -- so truncating it here cannot affect correctness even
    * when ctx->r exceeds UINT32_MAX. */
   const uint32_t r = (uint32_t)ctx->r;
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
-  rw_join_plan_t plan = {0};
-  if (!rw_join_plan_build(qsop->nvars, pool, left->signatures, left->assignments, left->len,
-                          right->signatures, right->assignments, right->len, outside, words, &plan,
-                          error)) {
-    return false;
-  }
   for (size_t i = 0; i < left->len; i++) {
     const uint64_t *left_rep = rw_complex_assignment(left, i, words);
     const long double left_re = left->re[i];
     const long double left_im = left->im[i];
-    for (size_t j = 0; j < right->len; j++) {
+    const bool left_zero = left_re == 0 && left_im == 0;
+    if (rows->skip_zero && left_zero) {
+      continue;
+    }
+    for (size_t k = 0; k < rows->right_count; k++) {
+      const size_t j = rows->right_indices ? rows->right_indices[k] : k;
+      const long double right_re = right->re[j];
+      const long double right_im = right->im[j];
+      const bool right_zero = right_re == 0 && right_im == 0;
       const uint64_t *right_rep = rw_complex_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              qsop->nvars, adj, pool, plan, i, j, outside, words, r, left->signatures[i], left_rep,
               left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
-        rw_join_plan_free(&plan);
         return false;
       }
       if (!eval.valid) {
@@ -568,12 +913,12 @@ static bool solve_join_complex_streaming(const qsop_instance_t *qsop, const uint
         qsop_bitset_or_simd(parent_assignment, right_rep, words, simd);
         if (!complex_table_signature_index(out, eval.parent_signature, parent_assignment, words,
                                            &out_index, error)) {
-          rw_join_plan_free(&plan);
           return false;
         }
       }
-      const long double right_re = right->re[j];
-      const long double right_im = right->im[j];
+      if (dense && (left_zero || right_zero)) {
+        continue;
+      }
       long double product_re = left_re * right_re - left_im * right_im;
       long double product_im = left_re * right_im + left_im * right_re;
       if (eval.sign_flip) {
@@ -585,35 +930,36 @@ static bool solve_join_complex_streaming(const qsop_instance_t *qsop, const uint
       ctx->complex_ops++;
     }
   }
-  rw_join_plan_free(&plan);
   return true;
 }
-static bool solve_join_complex64_streaming(
+static bool solve_join_complex64_pairwise(
     const qsop_instance_t *qsop, const uint64_t *adj, rw_signature_pool_t *pool,
     const rw_complex64_table_t *left, const rw_complex64_table_t *right,
     rw_complex64_context_t *ctx, rw_complex64_table_t *out, const uint64_t *outside,
-    uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words, qsop_error_t *error) {
+    uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words, rw_join_plan_t *plan,
+    bool dense, const rw_dense_rows_t *rows, qsop_error_t *error) {
   const uint32_t r = (uint32_t)ctx->r;
   const qsop_simd_vtable_t *simd = ctx->simd;
   uint64_t scalar_ops = 0;
-  rw_join_plan_t plan = {0};
-  if (!rw_join_plan_build(qsop->nvars, pool, left->signatures, left->assignments, left->len,
-                          right->signatures, right->assignments, right->len, outside, words, &plan,
-                          error)) {
-    return false;
-  }
   for (size_t i = 0; i < left->len; i++) {
     const uint64_t *left_rep = rw_complex64_assignment(left, i, words);
     const double left_re = left->re[i];
     const double left_im = left->im[i];
-    for (size_t j = 0; j < right->len; j++) {
+    const bool left_zero = left_re == 0 && left_im == 0;
+    if (rows->skip_zero && left_zero) {
+      continue;
+    }
+    for (size_t k = 0; k < rows->right_count; k++) {
+      const size_t j = rows->right_indices ? rows->right_indices[k] : k;
+      const double right_re = right->re[j];
+      const double right_im = right->im[j];
+      const bool right_zero = right_re == 0 && right_im == 0;
       const uint64_t *right_rep = rw_complex64_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              qsop->nvars, adj, pool, plan, i, j, outside, words, r, left->signatures[i], left_rep,
               left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
-        rw_join_plan_free(&plan);
         return false;
       }
       if (!eval.valid) {
@@ -626,12 +972,12 @@ static bool solve_join_complex64_streaming(
         qsop_bitset_or_simd(parent_assignment, right_rep, words, simd);
         if (!complex64_table_signature_index(out, eval.parent_signature, parent_assignment, words,
                                              &out_index, error)) {
-          rw_join_plan_free(&plan);
           return false;
         }
       }
-      const double right_re = right->re[j];
-      const double right_im = right->im[j];
+      if (dense && (left_zero || right_zero)) {
+        continue;
+      }
       double product_re = left_re * right_re - left_im * right_im;
       double product_im = left_re * right_im + left_im * right_re;
       if (eval.sign_flip) {
@@ -644,414 +990,9 @@ static bool solve_join_complex64_streaming(
       scalar_ops++;
     }
   }
-  rw_join_plan_free(&plan);
   note_rankwidth_f64_scalar_fallback(ctx, scalar_ops);
   return true;
 }
-static bool solve_join_complex_dense_reference(
-    const qsop_instance_t *qsop, const uint64_t *adj, rw_signature_pool_t *pool,
-    const rw_complex_table_t *left, const rw_complex_table_t *right, rw_complex_context_t *ctx,
-    rw_complex_table_t *out, const uint64_t *outside, uint64_t *scratch_sig,
-    uint64_t *parent_assignment, size_t words, qsop_error_t *error) {
-  if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth dense single-mode table is too large");
-    return false;
-  }
-  const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
-
-  const size_t w = words == 0 ? 1U : words;
-  uint64_t *basis_scratch = calloc(w, sizeof(*basis_scratch));
-  if (basis_scratch == NULL) {
-    qsop_set_error(error, "out of memory while allocating dense rankwidth single-mode scratch");
-    return false;
-  }
-
-  bool ok = false;
-  rw_dense_basis_t left_basis = {0};
-  rw_dense_basis_t right_basis = {0};
-  rw_join_plan_t plan = {0};
-  long double *left_dense_re = NULL;
-  long double *left_dense_im = NULL;
-  long double *right_dense_re = NULL;
-  long double *right_dense_im = NULL;
-  uint32_t *left_index = NULL;
-  uint32_t *right_index = NULL;
-
-  if (!dense_basis_from_complex_table(left, pool, qsop->nvars, &left_basis, basis_scratch, error) ||
-      !dense_basis_from_complex_table(right, pool, qsop->nvars, &right_basis, basis_scratch,
-                                      error)) {
-    goto cleanup;
-  }
-
-  size_t left_value_count = 0;
-  size_t right_value_count = 0;
-  if (!rw_dense_reference_value_count(left_basis.dim, 1U, &left_value_count, error) ||
-      !rw_dense_reference_value_count(right_basis.dim, 1U, &right_value_count, error)) {
-    goto cleanup;
-  }
-  const size_t left_signatures = (size_t)1U << left_basis.dim;
-  const size_t right_signatures = (size_t)1U << right_basis.dim;
-  uint64_t dense_pairs = 0;
-  if (!rw_dense_single_pair_count(left_signatures, right_signatures, &dense_pairs, error)) {
-    goto cleanup;
-  }
-  (void)dense_pairs;
-
-  left_dense_re = calloc(left_value_count == 0 ? 1U : left_value_count, sizeof(*left_dense_re));
-  left_dense_im = calloc(left_value_count == 0 ? 1U : left_value_count, sizeof(*left_dense_im));
-  right_dense_re = calloc(right_value_count == 0 ? 1U : right_value_count, sizeof(*right_dense_re));
-  right_dense_im = calloc(right_value_count == 0 ? 1U : right_value_count, sizeof(*right_dense_im));
-  left_index = malloc(left_signatures * sizeof(*left_index));
-  right_index = malloc(right_signatures * sizeof(*right_index));
-  if (left_dense_re == NULL || left_dense_im == NULL || right_dense_re == NULL ||
-      right_dense_im == NULL || left_index == NULL || right_index == NULL) {
-    qsop_set_error(error, "out of memory while allocating dense rankwidth single-mode tables");
-    goto cleanup;
-  }
-  memset(left_index, 0xFF, left_signatures * sizeof(*left_index));
-  memset(right_index, 0xFF, right_signatures * sizeof(*right_index));
-
-  for (size_t i = 0; i < left->len; i++) {
-    uint64_t coord = 0;
-    if (!rw_dense_basis_coord(&left_basis, rw_signature_bits(pool, left->signatures[i]),
-                              basis_scratch, &coord, error)) {
-      goto cleanup;
-    }
-    left_index[(size_t)coord] = (uint32_t)i;
-    left_dense_re[(size_t)coord] = left->re[i];
-    left_dense_im[(size_t)coord] = left->im[i];
-  }
-  for (size_t i = 0; i < right->len; i++) {
-    uint64_t coord = 0;
-    if (!rw_dense_basis_coord(&right_basis, rw_signature_bits(pool, right->signatures[i]),
-                              basis_scratch, &coord, error)) {
-      goto cleanup;
-    }
-    right_index[(size_t)coord] = (uint32_t)i;
-    right_dense_re[(size_t)coord] = right->re[i];
-    right_dense_im[(size_t)coord] = right->im[i];
-  }
-
-  if (!rw_join_plan_build(qsop->nvars, pool, left->signatures, left->assignments, left->len,
-                          right->signatures, right->assignments, right->len, outside, words, &plan,
-                          error)) {
-    goto cleanup;
-  }
-
-  const uint32_t r = (uint32_t)ctx->r;
-  for (size_t lc = 0; lc < left_signatures; lc++) {
-    const uint32_t li = left_index[lc];
-    if (li == UINT32_MAX) {
-      continue;
-    }
-    const long double left_re = left_dense_re[lc];
-    const long double left_im = left_dense_im[lc];
-    if (left_re == 0.0L && left_im == 0.0L) {
-      continue;
-    }
-    const uint64_t *left_rep = rw_complex_assignment(left, li, words);
-    for (size_t rc = 0; rc < right_signatures; rc++) {
-      const uint32_t ri = right_index[rc];
-      if (ri == UINT32_MAX) {
-        continue;
-      }
-      const long double right_re = right_dense_re[rc];
-      const long double right_im = right_dense_im[rc];
-      if (right_re == 0.0L && right_im == 0.0L) {
-        continue;
-      }
-      const uint64_t *right_rep = rw_complex_assignment(right, ri, words);
-      rw_transition_eval_t eval;
-      if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, li, ri, outside, words, r, left->signatures[li],
-              left_rep, left->assignment_weights[li], right->signatures[ri], right_rep,
-              right->assignment_weights[ri], scratch_sig, &eval, error)) {
-        goto cleanup;
-      }
-      if (!eval.valid) {
-        continue;
-      }
-
-      size_t out_index = 0;
-      if (!complex_table_find_signature(out, eval.parent_signature, &out_index)) {
-        qsop_bitset_copy(parent_assignment, left_rep, words);
-        qsop_bitset_or_simd(parent_assignment, right_rep, words, simd);
-        if (!complex_table_signature_index(out, eval.parent_signature, parent_assignment, words,
-                                           &out_index, error)) {
-          goto cleanup;
-        }
-      }
-
-      long double product_re = left_re * right_re - left_im * right_im;
-      long double product_im = left_re * right_im + left_im * right_re;
-      if (eval.sign_flip) {
-        product_re *= ctx->sign_re;
-        product_im *= ctx->sign_re;
-      }
-      out->re[out_index] += product_re;
-      out->im[out_index] += product_im;
-      ctx->complex_ops++;
-    }
-  }
-
-  ok = true;
-
-cleanup:
-  rw_join_plan_free(&plan);
-  free(left_dense_re);
-  free(left_dense_im);
-  free(right_dense_re);
-  free(right_dense_im);
-  free(left_index);
-  free(right_index);
-  rw_dense_basis_free(&left_basis);
-  rw_dense_basis_free(&right_basis);
-  free(basis_scratch);
-  return ok;
-}
-static bool solve_join_complex64_dense_reference(
-    const qsop_instance_t *qsop, const uint64_t *adj, rw_signature_pool_t *pool,
-    const rw_complex64_table_t *left, const rw_complex64_table_t *right,
-    rw_complex64_context_t *ctx, rw_complex64_table_t *out, const uint64_t *outside,
-    uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words, qsop_error_t *error) {
-  if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth dense double single-mode table is too large");
-    return false;
-  }
-  const qsop_simd_vtable_t *simd = ctx->simd;
-
-  const size_t w = words == 0 ? 1U : words;
-  uint64_t *basis_scratch = calloc(w, sizeof(*basis_scratch));
-  if (basis_scratch == NULL) {
-    qsop_set_error(error,
-                   "out of memory while allocating dense rankwidth double single-mode scratch");
-    return false;
-  }
-
-  bool ok = false;
-  rw_dense_basis_t left_basis = {0};
-  rw_dense_basis_t right_basis = {0};
-  rw_join_plan_t plan = {0};
-  double *left_dense_re = NULL;
-  double *left_dense_im = NULL;
-  double *right_dense_re = NULL;
-  double *right_dense_im = NULL;
-  uint32_t *left_index = NULL;
-  uint32_t *right_index = NULL;
-
-  if (!dense_basis_from_complex64_table(left, pool, qsop->nvars, &left_basis, basis_scratch,
-                                        error) ||
-      !dense_basis_from_complex64_table(right, pool, qsop->nvars, &right_basis, basis_scratch,
-                                        error)) {
-    goto cleanup;
-  }
-
-  size_t left_value_count = 0;
-  size_t right_value_count = 0;
-  if (!rw_dense_reference_value_count(left_basis.dim, 1U, &left_value_count, error) ||
-      !rw_dense_reference_value_count(right_basis.dim, 1U, &right_value_count, error)) {
-    goto cleanup;
-  }
-  const size_t left_signatures = (size_t)1U << left_basis.dim;
-  const size_t right_signatures = (size_t)1U << right_basis.dim;
-  uint64_t dense_pairs = 0;
-  if (!rw_dense_single_pair_count(left_signatures, right_signatures, &dense_pairs, error)) {
-    goto cleanup;
-  }
-  (void)dense_pairs;
-
-  left_dense_re = calloc(left_value_count == 0 ? 1U : left_value_count, sizeof(*left_dense_re));
-  left_dense_im = calloc(left_value_count == 0 ? 1U : left_value_count, sizeof(*left_dense_im));
-  right_dense_re = calloc(right_value_count == 0 ? 1U : right_value_count, sizeof(*right_dense_re));
-  right_dense_im = calloc(right_value_count == 0 ? 1U : right_value_count, sizeof(*right_dense_im));
-  left_index = malloc(left_signatures * sizeof(*left_index));
-  right_index = malloc(right_signatures * sizeof(*right_index));
-  if (left_dense_re == NULL || left_dense_im == NULL || right_dense_re == NULL ||
-      right_dense_im == NULL || left_index == NULL || right_index == NULL) {
-    qsop_set_error(error,
-                   "out of memory while allocating dense rankwidth double single-mode tables");
-    goto cleanup;
-  }
-  memset(left_index, 0xFF, left_signatures * sizeof(*left_index));
-  memset(right_index, 0xFF, right_signatures * sizeof(*right_index));
-
-  for (size_t i = 0; i < left->len; i++) {
-    uint64_t coord = 0;
-    if (!rw_dense_basis_coord(&left_basis, rw_signature_bits(pool, left->signatures[i]),
-                              basis_scratch, &coord, error)) {
-      goto cleanup;
-    }
-    left_index[(size_t)coord] = (uint32_t)i;
-    left_dense_re[(size_t)coord] = left->re[i];
-    left_dense_im[(size_t)coord] = left->im[i];
-  }
-  for (size_t i = 0; i < right->len; i++) {
-    uint64_t coord = 0;
-    if (!rw_dense_basis_coord(&right_basis, rw_signature_bits(pool, right->signatures[i]),
-                              basis_scratch, &coord, error)) {
-      goto cleanup;
-    }
-    right_index[(size_t)coord] = (uint32_t)i;
-    right_dense_re[(size_t)coord] = right->re[i];
-    right_dense_im[(size_t)coord] = right->im[i];
-  }
-
-  if (!rw_join_plan_build(qsop->nvars, pool, left->signatures, left->assignments, left->len,
-                          right->signatures, right->assignments, right->len, outside, words, &plan,
-                          error)) {
-    goto cleanup;
-  }
-
-  const uint32_t r = (uint32_t)ctx->r;
-  uint64_t scalar_ops = 0;
-  for (size_t lc = 0; lc < left_signatures; lc++) {
-    const uint32_t li = left_index[lc];
-    if (li == UINT32_MAX) {
-      continue;
-    }
-    const double left_re = left_dense_re[lc];
-    const double left_im = left_dense_im[lc];
-    if (left_re == 0.0 && left_im == 0.0) {
-      continue;
-    }
-    const uint64_t *left_rep = rw_complex64_assignment(left, li, words);
-    for (size_t rc = 0; rc < right_signatures; rc++) {
-      const uint32_t ri = right_index[rc];
-      if (ri == UINT32_MAX) {
-        continue;
-      }
-      const double right_re = right_dense_re[rc];
-      const double right_im = right_dense_im[rc];
-      if (right_re == 0.0 && right_im == 0.0) {
-        continue;
-      }
-      const uint64_t *right_rep = rw_complex64_assignment(right, ri, words);
-      rw_transition_eval_t eval;
-      if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, li, ri, outside, words, r, left->signatures[li],
-              left_rep, left->assignment_weights[li], right->signatures[ri], right_rep,
-              right->assignment_weights[ri], scratch_sig, &eval, error)) {
-        goto cleanup;
-      }
-      if (!eval.valid) {
-        continue;
-      }
-
-      size_t out_index = 0;
-      if (!complex64_table_find_signature(out, eval.parent_signature, &out_index)) {
-        qsop_bitset_copy(parent_assignment, left_rep, words);
-        qsop_bitset_or_simd(parent_assignment, right_rep, words, simd);
-        if (!complex64_table_signature_index(out, eval.parent_signature, parent_assignment, words,
-                                             &out_index, error)) {
-          goto cleanup;
-        }
-      }
-
-      double product_re = left_re * right_re - left_im * right_im;
-      double product_im = left_re * right_im + left_im * right_re;
-      if (eval.sign_flip) {
-        product_re *= ctx->sign_re;
-        product_im *= ctx->sign_re;
-      }
-      out->re[out_index] += product_re;
-      out->im[out_index] += product_im;
-      ctx->complex_ops++;
-      scalar_ops++;
-    }
-  }
-
-  /* Dense coordinates make the right-side inputs contiguous, but parent signatures
-   * are still scattered, so the current contiguous f64 SIMD vtable cannot accumulate
-   * this join without a separate scatter/gather kernel. */
-  note_rankwidth_f64_scalar_fallback(ctx, scalar_ops);
-  ok = true;
-
-cleanup:
-  rw_join_plan_free(&plan);
-  free(left_dense_re);
-  free(left_dense_im);
-  free(right_dense_re);
-  free(right_dense_im);
-  free(left_index);
-  free(right_index);
-  rw_dense_basis_free(&left_basis);
-  rw_dense_basis_free(&right_basis);
-  free(basis_scratch);
-  return ok;
-}
-/* Shared twist-join scaffolding: the dense bins, the occupancy/back-pointer bookkeeping and
- * the reachability scratch are identical for both precisions, only the value arrays differ. */
-typedef struct rw_twist_workspace {
-  size_t n_p;       /* 2^p parent coordinates */
-  size_t n_pc;      /* 2^{p+c} table cells */
-  size_t occ_words; /* bitset words covering n_p */
-  uint32_t *first_left;
-  uint32_t *first_right;
-  uint32_t *pair_left;
-  uint32_t *pair_right;
-  uint64_t *occ_left;
-  uint64_t *occ_right;
-  uint32_t *left_coords;  /* occupied left coordinates, in first-seen order */
-  uint32_t *right_coords; /* occupied right coordinates, in first-seen order */
-  size_t left_coords_len;
-  size_t right_coords_len;
-  uint64_t *reach_work;   /* 2 * n_p, allocated only for the modular tier */
-  uint64_t *reach_counts; /* n_p, allocated only for the modular tier */
-  uint64_t *basis_scratch;
-  uint64_t *masked;
-} rw_twist_workspace_t;
-
-static void rw_twist_workspace_free(rw_twist_workspace_t *ws) {
-  if (ws == NULL) {
-    return;
-  }
-  free(ws->first_left);
-  free(ws->first_right);
-  free(ws->pair_left);
-  free(ws->pair_right);
-  free(ws->occ_left);
-  free(ws->occ_right);
-  free(ws->left_coords);
-  free(ws->right_coords);
-  free(ws->reach_work);
-  free(ws->reach_counts);
-  free(ws->basis_scratch);
-  free(ws->masked);
-  *ws = (rw_twist_workspace_t){0};
-}
-
-static bool rw_twist_workspace_init(rw_twist_workspace_t *ws, const rw_twist_plan_t *plan,
-                                    size_t words, qsop_error_t *error) {
-  *ws = (rw_twist_workspace_t){0};
-  const size_t w = words == 0 ? 1U : words;
-  ws->n_p = (size_t)1 << plan->p;
-  ws->n_pc = (size_t)1 << (plan->p + plan->c);
-  ws->occ_words = qsop_bitset_words((uint32_t)ws->n_p);
-  ws->first_left = malloc(ws->n_p * sizeof(*ws->first_left));
-  ws->first_right = malloc(ws->n_p * sizeof(*ws->first_right));
-  ws->pair_left = malloc(ws->n_p * sizeof(*ws->pair_left));
-  ws->pair_right = malloc(ws->n_p * sizeof(*ws->pair_right));
-  ws->occ_left = calloc(ws->occ_words, sizeof(*ws->occ_left));
-  ws->occ_right = calloc(ws->occ_words, sizeof(*ws->occ_right));
-  ws->left_coords = malloc(ws->n_p * sizeof(*ws->left_coords));
-  ws->right_coords = malloc(ws->n_p * sizeof(*ws->right_coords));
-  ws->basis_scratch = calloc(w, sizeof(*ws->basis_scratch));
-  ws->masked = calloc(w, sizeof(*ws->masked));
-  if (ws->first_left == NULL || ws->first_right == NULL || ws->pair_left == NULL ||
-      ws->pair_right == NULL || ws->occ_left == NULL || ws->occ_right == NULL ||
-      ws->left_coords == NULL || ws->right_coords == NULL || ws->basis_scratch == NULL ||
-      ws->masked == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth twist join workspace");
-    rw_twist_workspace_free(ws);
-    return false;
-  }
-  memset(ws->first_left, 0xFF, ws->n_p * sizeof(*ws->first_left));
-  memset(ws->first_right, 0xFF, ws->n_p * sizeof(*ws->first_right));
-  memset(ws->pair_left, 0xFF, ws->n_p * sizeof(*ws->pair_left));
-  memset(ws->pair_right, 0xFF, ws->n_p * sizeof(*ws->pair_right));
-  return true;
-}
-
 /* Record the first row landing on a coordinate, so the scatter-back has a witness pair from
  * which to rebuild the parent signature and its representative assignment. */
 static void rw_twist_note_occupancy(rw_twist_workspace_t *ws, bool left, size_t coord, size_t row) {
@@ -1082,19 +1023,13 @@ static bool rw_twist_mark_reachable(rw_twist_workspace_t *ws, uint32_t p, qsop_e
    * dominated by the join's own transforms, and it gives the witness scan below a termination
    * target: without one, that scan degenerates badly when one side is dense and the other
    * sparse (every coordinate would sweep most of the dense list before matching). */
-  ws->reach_work = malloc(2U * ws->n_p * sizeof(*ws->reach_work));
-  ws->reach_counts = malloc(ws->n_p * sizeof(*ws->reach_counts));
-  if (ws->reach_work == NULL || ws->reach_counts == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth twist reachability scratch");
-    return false;
-  }
-  if (!rw_twist_reach_counts(ws->occ_left, ws->occ_right, p, ws->reach_work, ws->reach_counts,
-                             error)) {
+  uint64_t *reach_counts = ws->reach_work + 2U * ws->n_p;
+  if (!rw_twist_reach_counts(ws->occ_left, ws->occ_right, p, ws->reach_work, reach_counts, error)) {
     return false;
   }
   size_t reachable = 0;
   for (size_t w = 0; w < ws->n_p; w++) {
-    if (ws->reach_counts[w] != 0) {
+    if (reach_counts[w] != 0) {
       reachable++;
     }
   }
@@ -1122,8 +1057,7 @@ static bool rw_twist_mark_reachable(rw_twist_workspace_t *ws, uint32_t p, qsop_e
   return true;
 }
 
-/* Operation count charged to the certified error bound: every butterfly (add/sub pair), the
- * pointwise products, the final scaling, and the binning passes. */
+/* Work reported in join_pairs includes butterflies, products, scaling and binning. */
 static uint64_t rw_twist_op_count(const rw_twist_plan_t *plan, size_t left_len, size_t right_len) {
   const size_t n_pc = (size_t)1 << (plan->p + plan->c);
   const size_t n_p = (size_t)1 << plan->p;
@@ -1142,14 +1076,13 @@ static uint64_t rw_twist_op_count(const rw_twist_plan_t *plan, size_t left_len, 
  * axis of Gamma to diagonalize the sign kernel, Walsh-Hadamard the parent axis of both to
  * diagonalize the XOR convolution, contract, and invert -- O(2^{p+c}(p+c) + |U| + |V|)
  * instead of the |U|*|V| pairwise scan. */
-static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_pool_t *pool,
+static bool solve_join_complex_twist(rw_twist_workspace_t *ws, rw_signature_pool_t *pool,
                                      const rw_complex_table_t *left,
                                      const rw_complex_table_t *right, rw_complex_context_t *ctx,
                                      rw_complex_table_t *out, const uint64_t *outside,
                                      const uint64_t *right_vars, const rw_twist_plan_t *plan,
                                      uint64_t *scratch_sig, uint64_t *parent_assignment,
                                      size_t words, qsop_error_t *error) {
-  (void)qsop;
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
     qsop_set_error(error, "rankwidth twist single-mode table is too large");
     return false;
@@ -1158,51 +1091,41 @@ static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_p
   const uint32_t p = plan->p;
   const uint32_t c = plan->c;
 
-  bool ok = false;
-  rw_twist_workspace_t ws;
-  if (!rw_twist_workspace_init(&ws, plan, words, error)) {
-    return false;
-  }
-  long double *phi_re = calloc(ws.n_pc, sizeof(*phi_re));
-  long double *phi_im = calloc(ws.n_pc, sizeof(*phi_im));
-  long double *gam_re = calloc(ws.n_pc, sizeof(*gam_re));
-  long double *gam_im = calloc(ws.n_pc, sizeof(*gam_im));
-  long double *acc_re = calloc(ws.n_p, sizeof(*acc_re));
-  long double *acc_im = calloc(ws.n_p, sizeof(*acc_im));
-  if (phi_re == NULL || phi_im == NULL || gam_re == NULL || gam_im == NULL || acc_re == NULL ||
-      acc_im == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth twist join tables");
-    goto cleanup;
-  }
+  long double *phi_re = ws->planes;
+  long double *phi_im = phi_re + ws->n_pc;
+  long double *gam_re = phi_im + ws->n_pc;
+  long double *gam_im = gam_re + ws->n_pc;
+  long double *acc_re = gam_im + ws->n_pc;
+  long double *acc_im = acc_re + ws->n_p;
 
   for (size_t i = 0; i < left->len; i++) {
     const uint64_t *bits = rw_signature_bits(pool, left->signatures[i]);
-    qsop_bitset_copy(ws.masked, bits, words);
-    qsop_bitset_and(ws.masked, outside, words);
+    qsop_bitset_copy(ws->masked, bits, words);
+    qsop_bitset_and(ws->masked, outside, words);
     uint64_t w1 = 0;
-    if (!rw_dense_basis_coord(&plan->parent_basis, ws.masked, ws.basis_scratch, &w1, error)) {
-      goto cleanup;
+    if (!rw_dense_basis_coord(&plan->parent_basis, ws->masked, ws->basis_scratch, &w1, error)) {
+      return false;
     }
     uint64_t s = 0;
     if (c > 0) {
-      qsop_bitset_copy(ws.masked, bits, words);
-      qsop_bitset_and(ws.masked, right_vars, words);
-      if (!rw_dense_basis_coord(&plan->cross_basis, ws.masked, ws.basis_scratch, &s, error)) {
-        goto cleanup;
+      qsop_bitset_copy(ws->masked, bits, words);
+      qsop_bitset_and(ws->masked, right_vars, words);
+      if (!rw_dense_basis_coord(&plan->cross_basis, ws->masked, ws->basis_scratch, &s, error)) {
+        return false;
       }
     }
     const size_t index = ((size_t)w1 << c) | (size_t)s;
     phi_re[index] += left->re[i];
     phi_im[index] += left->im[i];
-    rw_twist_note_occupancy(&ws, true, (size_t)w1, i);
+    rw_twist_note_occupancy(ws, true, (size_t)w1, i);
   }
   for (size_t j = 0; j < right->len; j++) {
     const uint64_t *bits = rw_signature_bits(pool, right->signatures[j]);
-    qsop_bitset_copy(ws.masked, bits, words);
-    qsop_bitset_and(ws.masked, outside, words);
+    qsop_bitset_copy(ws->masked, bits, words);
+    qsop_bitset_and(ws->masked, outside, words);
     uint64_t w2 = 0;
-    if (!rw_dense_basis_coord(&plan->parent_basis, ws.masked, ws.basis_scratch, &w2, error)) {
-      goto cleanup;
+    if (!rw_dense_basis_coord(&plan->parent_basis, ws->masked, ws->basis_scratch, &w2, error)) {
+      return false;
     }
     size_t t = 0;
     for (uint32_t jb = 0; jb < c; jb++) {
@@ -1213,7 +1136,7 @@ static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_p
     const size_t index = ((size_t)w2 << c) | t;
     gam_re[index] += right->re[j];
     gam_im[index] += right->im[j];
-    rw_twist_note_occupancy(&ws, false, (size_t)w2, j);
+    rw_twist_note_occupancy(ws, false, (size_t)w2, j);
   }
 
   if (c > 0) {
@@ -1221,7 +1144,7 @@ static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_p
   }
   rw_twist_wht_rows_l(phi_re, phi_im, p, c);
   rw_twist_wht_rows_l(gam_re, gam_im, p, c);
-  for (size_t wcoord = 0; wcoord < ws.n_p; wcoord++) {
+  for (size_t wcoord = 0; wcoord < ws->n_p; wcoord++) {
     long double sum_re = 0.0L;
     long double sum_im = 0.0L;
     for (size_t t = 0; t < ((size_t)1 << c); t++) {
@@ -1235,27 +1158,27 @@ static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_p
   rw_twist_wht_rows_l(acc_re, acc_im, p, 0U);
   {
     const long double scale = ldexpl(1.0L, -(int)p);
-    for (size_t wcoord = 0; wcoord < ws.n_p; wcoord++) {
+    for (size_t wcoord = 0; wcoord < ws->n_p; wcoord++) {
       acc_re[wcoord] *= scale;
       acc_im[wcoord] *= scale;
     }
   }
 
-  if (!rw_twist_mark_reachable(&ws, p, error)) {
-    goto cleanup;
+  if (!rw_twist_mark_reachable(ws, p, error)) {
+    return false;
   }
-  for (size_t wcoord = 0; wcoord < ws.n_p; wcoord++) {
-    if (ws.pair_left[wcoord] == UINT32_MAX) {
+  for (size_t wcoord = 0; wcoord < ws->n_p; wcoord++) {
+    if (ws->pair_left[wcoord] == UINT32_MAX) {
       continue;
     }
-    const size_t i = ws.pair_left[wcoord];
-    const size_t j = ws.pair_right[wcoord];
+    const size_t i = ws->pair_left[wcoord];
+    const size_t j = ws->pair_right[wcoord];
     qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, left->signatures[i]), words);
     qsop_bitset_xor_simd(scratch_sig, rw_signature_bits(pool, right->signatures[j]), words, simd);
     qsop_bitset_and_simd(scratch_sig, outside, words, simd);
     uint32_t parent_signature = 0;
     if (!rw_signature_pool_intern(pool, scratch_sig, &parent_signature, error)) {
-      goto cleanup;
+      return false;
     }
     size_t out_index = 0;
     if (!complex_table_find_signature(out, parent_signature, &out_index)) {
@@ -1263,7 +1186,7 @@ static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_p
       qsop_bitset_or_simd(parent_assignment, rw_complex_assignment(right, j, words), words, simd);
       if (!complex_table_signature_index(out, parent_signature, parent_assignment, words,
                                          &out_index, error)) {
-        goto cleanup;
+        return false;
       }
     }
     out->re[out_index] += acc_re[wcoord];
@@ -1272,27 +1195,16 @@ static bool solve_join_complex_twist(const qsop_instance_t *qsop, rw_signature_p
 
   ctx->complex_ops =
       qsop_saturating_add_u64(ctx->complex_ops, rw_twist_op_count(plan, left->len, right->len));
-  ok = true;
-
-cleanup:
-  free(phi_re);
-  free(phi_im);
-  free(gam_re);
-  free(gam_im);
-  free(acc_re);
-  free(acc_im);
-  rw_twist_workspace_free(&ws);
-  return ok;
+  return true;
 }
 /* f64 twin of solve_join_complex_twist. The Walsh-Hadamard butterflies are scalar (the
  * contiguous f64 SIMD vtable has no transform entry), so the transform work is reported as a
  * scalar fallback. */
 static bool solve_join_complex64_twist(
-    const qsop_instance_t *qsop, rw_signature_pool_t *pool, const rw_complex64_table_t *left,
+    rw_twist_workspace_t *ws, rw_signature_pool_t *pool, const rw_complex64_table_t *left,
     const rw_complex64_table_t *right, rw_complex64_context_t *ctx, rw_complex64_table_t *out,
     const uint64_t *outside, const uint64_t *right_vars, const rw_twist_plan_t *plan,
     uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words, qsop_error_t *error) {
-  (void)qsop;
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
     qsop_set_error(error, "rankwidth twist single-mode table is too large");
     return false;
@@ -1301,51 +1213,41 @@ static bool solve_join_complex64_twist(
   const uint32_t p = plan->p;
   const uint32_t c = plan->c;
 
-  bool ok = false;
-  rw_twist_workspace_t ws;
-  if (!rw_twist_workspace_init(&ws, plan, words, error)) {
-    return false;
-  }
-  double *phi_re = calloc(ws.n_pc, sizeof(*phi_re));
-  double *phi_im = calloc(ws.n_pc, sizeof(*phi_im));
-  double *gam_re = calloc(ws.n_pc, sizeof(*gam_re));
-  double *gam_im = calloc(ws.n_pc, sizeof(*gam_im));
-  double *acc_re = calloc(ws.n_p, sizeof(*acc_re));
-  double *acc_im = calloc(ws.n_p, sizeof(*acc_im));
-  if (phi_re == NULL || phi_im == NULL || gam_re == NULL || gam_im == NULL || acc_re == NULL ||
-      acc_im == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth twist join tables");
-    goto cleanup;
-  }
+  double *phi_re = ws->planes;
+  double *phi_im = phi_re + ws->n_pc;
+  double *gam_re = phi_im + ws->n_pc;
+  double *gam_im = gam_re + ws->n_pc;
+  double *acc_re = gam_im + ws->n_pc;
+  double *acc_im = acc_re + ws->n_p;
 
   for (size_t i = 0; i < left->len; i++) {
     const uint64_t *bits = rw_signature_bits(pool, left->signatures[i]);
-    qsop_bitset_copy(ws.masked, bits, words);
-    qsop_bitset_and(ws.masked, outside, words);
+    qsop_bitset_copy(ws->masked, bits, words);
+    qsop_bitset_and(ws->masked, outside, words);
     uint64_t w1 = 0;
-    if (!rw_dense_basis_coord(&plan->parent_basis, ws.masked, ws.basis_scratch, &w1, error)) {
-      goto cleanup;
+    if (!rw_dense_basis_coord(&plan->parent_basis, ws->masked, ws->basis_scratch, &w1, error)) {
+      return false;
     }
     uint64_t s = 0;
     if (c > 0) {
-      qsop_bitset_copy(ws.masked, bits, words);
-      qsop_bitset_and(ws.masked, right_vars, words);
-      if (!rw_dense_basis_coord(&plan->cross_basis, ws.masked, ws.basis_scratch, &s, error)) {
-        goto cleanup;
+      qsop_bitset_copy(ws->masked, bits, words);
+      qsop_bitset_and(ws->masked, right_vars, words);
+      if (!rw_dense_basis_coord(&plan->cross_basis, ws->masked, ws->basis_scratch, &s, error)) {
+        return false;
       }
     }
     const size_t index = ((size_t)w1 << c) | (size_t)s;
     phi_re[index] += left->re[i];
     phi_im[index] += left->im[i];
-    rw_twist_note_occupancy(&ws, true, (size_t)w1, i);
+    rw_twist_note_occupancy(ws, true, (size_t)w1, i);
   }
   for (size_t j = 0; j < right->len; j++) {
     const uint64_t *bits = rw_signature_bits(pool, right->signatures[j]);
-    qsop_bitset_copy(ws.masked, bits, words);
-    qsop_bitset_and(ws.masked, outside, words);
+    qsop_bitset_copy(ws->masked, bits, words);
+    qsop_bitset_and(ws->masked, outside, words);
     uint64_t w2 = 0;
-    if (!rw_dense_basis_coord(&plan->parent_basis, ws.masked, ws.basis_scratch, &w2, error)) {
-      goto cleanup;
+    if (!rw_dense_basis_coord(&plan->parent_basis, ws->masked, ws->basis_scratch, &w2, error)) {
+      return false;
     }
     size_t t = 0;
     for (uint32_t jb = 0; jb < c; jb++) {
@@ -1356,7 +1258,7 @@ static bool solve_join_complex64_twist(
     const size_t index = ((size_t)w2 << c) | t;
     gam_re[index] += right->re[j];
     gam_im[index] += right->im[j];
-    rw_twist_note_occupancy(&ws, false, (size_t)w2, j);
+    rw_twist_note_occupancy(ws, false, (size_t)w2, j);
   }
 
   if (c > 0) {
@@ -1364,7 +1266,7 @@ static bool solve_join_complex64_twist(
   }
   rw_twist_wht_rows_f64(phi_re, phi_im, p, c);
   rw_twist_wht_rows_f64(gam_re, gam_im, p, c);
-  for (size_t wcoord = 0; wcoord < ws.n_p; wcoord++) {
+  for (size_t wcoord = 0; wcoord < ws->n_p; wcoord++) {
     double sum_re = 0.0;
     double sum_im = 0.0;
     for (size_t t = 0; t < ((size_t)1 << c); t++) {
@@ -1378,27 +1280,27 @@ static bool solve_join_complex64_twist(
   rw_twist_wht_rows_f64(acc_re, acc_im, p, 0U);
   {
     const double scale = ldexpl(1.0L, -(int)p);
-    for (size_t wcoord = 0; wcoord < ws.n_p; wcoord++) {
+    for (size_t wcoord = 0; wcoord < ws->n_p; wcoord++) {
       acc_re[wcoord] *= scale;
       acc_im[wcoord] *= scale;
     }
   }
 
-  if (!rw_twist_mark_reachable(&ws, p, error)) {
-    goto cleanup;
+  if (!rw_twist_mark_reachable(ws, p, error)) {
+    return false;
   }
-  for (size_t wcoord = 0; wcoord < ws.n_p; wcoord++) {
-    if (ws.pair_left[wcoord] == UINT32_MAX) {
+  for (size_t wcoord = 0; wcoord < ws->n_p; wcoord++) {
+    if (ws->pair_left[wcoord] == UINT32_MAX) {
       continue;
     }
-    const size_t i = ws.pair_left[wcoord];
-    const size_t j = ws.pair_right[wcoord];
+    const size_t i = ws->pair_left[wcoord];
+    const size_t j = ws->pair_right[wcoord];
     qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, left->signatures[i]), words);
     qsop_bitset_xor_simd(scratch_sig, rw_signature_bits(pool, right->signatures[j]), words, simd);
     qsop_bitset_and_simd(scratch_sig, outside, words, simd);
     uint32_t parent_signature = 0;
     if (!rw_signature_pool_intern(pool, scratch_sig, &parent_signature, error)) {
-      goto cleanup;
+      return false;
     }
     size_t out_index = 0;
     if (!complex64_table_find_signature(out, parent_signature, &out_index)) {
@@ -1406,7 +1308,7 @@ static bool solve_join_complex64_twist(
       qsop_bitset_or_simd(parent_assignment, rw_complex64_assignment(right, j, words), words, simd);
       if (!complex64_table_signature_index(out, parent_signature, parent_assignment, words,
                                            &out_index, error)) {
-        goto cleanup;
+        return false;
       }
     }
     out->re[out_index] += acc_re[wcoord];
@@ -1418,23 +1320,13 @@ static bool solve_join_complex64_twist(
     ctx->complex_ops = qsop_saturating_add_u64(ctx->complex_ops, ops);
     note_rankwidth_f64_scalar_fallback(ctx, ops);
   }
-  ok = true;
-
-cleanup:
-  free(phi_re);
-  free(phi_im);
-  free(gam_re);
-  free(gam_im);
-  free(acc_re);
-  free(acc_im);
-  rw_twist_workspace_free(&ws);
-  return ok;
+  return true;
 }
 static bool rw_complex_transition_csr_build(
     const qsop_instance_t *qsop, const uint64_t *adj, rw_signature_pool_t *pool,
     const rw_complex_table_t *left, const rw_complex_table_t *right, rw_complex_table_t *out,
     const uint64_t *outside, uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words,
-    rw_complex_transition_csr_t *csr, qsop_error_t *error) {
+    rw_complex_transition_csr_t *csr, rw_join_plan_t *plan, qsop_error_t *error) {
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
     qsop_set_error(error, "rankwidth single-mode materialized join table is too large");
     return false;
@@ -1446,13 +1338,6 @@ static bool rw_complex_transition_csr_build(
     qsop_set_error(error, "out of memory while building rankwidth single-mode transition counts");
     return false;
   }
-  rw_join_plan_t plan = {0};
-  if (!rw_join_plan_build(qsop->nvars, pool, left->signatures, left->assignments, left->len,
-                          right->signatures, right->assignments, right->len, outside, words, &plan,
-                          error)) {
-    free(counts);
-    return false;
-  }
 
   uint64_t total = 0;
   for (uint32_t i = 0; i < (uint32_t)left->len; i++) {
@@ -1461,10 +1346,9 @@ static bool rw_complex_transition_csr_build(
       const uint64_t *right_rep = rw_complex_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              qsop->nvars, adj, pool, plan, i, j, outside, words, r, left->signatures[i], left_rep,
               left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
-        rw_join_plan_free(&plan);
         free(counts);
         return false;
       }
@@ -1476,7 +1360,6 @@ static bool rw_complex_transition_csr_build(
       size_t out_index = 0;
       if (!complex_table_signature_index(out, eval.parent_signature, parent_assignment, words,
                                          &out_index, error)) {
-        rw_join_plan_free(&plan);
         free(counts);
         return false;
       }
@@ -1484,7 +1367,6 @@ static bool rw_complex_transition_csr_build(
       counts[i]++;
       total++;
       if (total > UINT32_MAX) {
-        rw_join_plan_free(&plan);
         free(counts);
         qsop_set_error(error, "rankwidth single-mode materialized join has too many transitions");
         return false;
@@ -1495,7 +1377,6 @@ static bool rw_complex_transition_csr_build(
   uint32_t *offsets = malloc((left->len + 1U) * sizeof(*offsets));
   rw_complex_transition32_t *items = total == 0 ? NULL : malloc((size_t)total * sizeof(*items));
   if (offsets == NULL || (total != 0 && items == NULL)) {
-    rw_join_plan_free(&plan);
     free(counts);
     free(offsets);
     free(items);
@@ -1514,10 +1395,9 @@ static bool rw_complex_transition_csr_build(
       const uint64_t *right_rep = rw_complex_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              qsop->nvars, adj, pool, plan, i, j, outside, words, r, left->signatures[i], left_rep,
               left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
-        rw_join_plan_free(&plan);
         free(counts);
         free(offsets);
         free(items);
@@ -1528,7 +1408,6 @@ static bool rw_complex_transition_csr_build(
       }
       size_t parent_index = 0;
       if (!complex_table_find_signature(out, eval.parent_signature, &parent_index)) {
-        rw_join_plan_free(&plan);
         free(counts);
         free(offsets);
         free(items);
@@ -1544,7 +1423,6 @@ static bool rw_complex_transition_csr_build(
     }
   }
 
-  rw_join_plan_free(&plan);
   free(counts);
   *csr = (rw_complex_transition_csr_t){
       .left_count = (uint32_t)left->len,
@@ -1580,7 +1458,7 @@ static bool rw_complex64_transition_csr_build(
     const qsop_instance_t *qsop, const uint64_t *adj, rw_signature_pool_t *pool,
     const rw_complex64_table_t *left, const rw_complex64_table_t *right, rw_complex64_table_t *out,
     const uint64_t *outside, uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words,
-    rw_complex_transition_csr_t *csr, qsop_error_t *error) {
+    rw_complex_transition_csr_t *csr, rw_join_plan_t *plan, qsop_error_t *error) {
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
     qsop_set_error(error, "rankwidth double single-mode materialized join table is too large");
     return false;
@@ -1593,13 +1471,6 @@ static bool rw_complex64_transition_csr_build(
                    "out of memory while building rankwidth double single-mode transition counts");
     return false;
   }
-  rw_join_plan_t plan = {0};
-  if (!rw_join_plan_build(qsop->nvars, pool, left->signatures, left->assignments, left->len,
-                          right->signatures, right->assignments, right->len, outside, words, &plan,
-                          error)) {
-    free(counts);
-    return false;
-  }
 
   uint64_t total = 0;
   for (uint32_t i = 0; i < (uint32_t)left->len; i++) {
@@ -1608,10 +1479,9 @@ static bool rw_complex64_transition_csr_build(
       const uint64_t *right_rep = rw_complex64_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              qsop->nvars, adj, pool, plan, i, j, outside, words, r, left->signatures[i], left_rep,
               left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
-        rw_join_plan_free(&plan);
         free(counts);
         return false;
       }
@@ -1623,7 +1493,6 @@ static bool rw_complex64_transition_csr_build(
       size_t out_index = 0;
       if (!complex64_table_signature_index(out, eval.parent_signature, parent_assignment, words,
                                            &out_index, error)) {
-        rw_join_plan_free(&plan);
         free(counts);
         return false;
       }
@@ -1631,7 +1500,6 @@ static bool rw_complex64_transition_csr_build(
       counts[i]++;
       total++;
       if (total > UINT32_MAX) {
-        rw_join_plan_free(&plan);
         free(counts);
         qsop_set_error(error,
                        "rankwidth double single-mode materialized join has too many transitions");
@@ -1643,7 +1511,6 @@ static bool rw_complex64_transition_csr_build(
   uint32_t *offsets = malloc((left->len + 1U) * sizeof(*offsets));
   rw_complex_transition32_t *items = total == 0 ? NULL : malloc((size_t)total * sizeof(*items));
   if (offsets == NULL || (total != 0 && items == NULL)) {
-    rw_join_plan_free(&plan);
     free(counts);
     free(offsets);
     free(items);
@@ -1662,7 +1529,6 @@ static bool rw_complex64_transition_csr_build(
    * item. */
   uint32_t *back = malloc((left->len == 0 ? 1U : left->len) * sizeof(*back));
   if (back == NULL) {
-    rw_join_plan_free(&plan);
     free(counts);
     free(offsets);
     free(items);
@@ -1680,10 +1546,9 @@ static bool rw_complex64_transition_csr_build(
       const uint64_t *right_rep = rw_complex64_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              qsop->nvars, adj, pool, plan, i, j, outside, words, r, left->signatures[i], left_rep,
               left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
-        rw_join_plan_free(&plan);
         free(counts);
         free(offsets);
         free(items);
@@ -1695,7 +1560,6 @@ static bool rw_complex64_transition_csr_build(
       }
       size_t parent_index = 0;
       if (!complex64_table_find_signature(out, eval.parent_signature, &parent_index)) {
-        rw_join_plan_free(&plan);
         free(counts);
         free(offsets);
         free(items);
@@ -1713,7 +1577,6 @@ static bool rw_complex64_transition_csr_build(
     }
   }
 
-  rw_join_plan_free(&plan);
   free(counts);
   free(back);
   *csr = (rw_complex_transition_csr_t){
@@ -1806,42 +1669,70 @@ static void rw_execute_complex64_transition_csr(const rw_complex_transition_csr_
   free(product_re);
   free(product_im);
 }
-void rw_solve_single_mode_no_edges(const qsop_instance_t *qsop, uint32_t target_mode,
-                                   long double *out_re, long double *out_im,
-                                   uint64_t *complex_ops) {
-  long double acc_re = 1.0L;
-  long double acc_im = 0.0L;
-  for (uint32_t v = 0; v < qsop->nvars; v++) {
-    long double term_re = 0.0L;
-    long double term_im = 0.0L;
-    qsop_root_of_unity_l(qsop->r, target_mode, qsop->unary[v] % qsop->r, &term_re, &term_im);
-    term_re += 1.0L;
-    const long double new_re = acc_re * term_re - acc_im * term_im;
-    const long double new_im = acc_re * term_im + acc_im * term_re;
-    acc_re = new_re;
-    acc_im = new_im;
-    (*complex_ops)++;
+static void single_mode_no_edges(const qsop_instance_t *qsop, uint32_t mode, bool f64,
+                                 int *scale_exp2, long double *out_re, long double *out_im,
+                                 long double *out_error) {
+  const long double eps = f64 ? DBL_EPSILON : LDBL_EPSILON;
+  long double complex value = 1;
+  rw_complex_bound_t bound = {.norm = 1};
+  int exponent = 0;
+  for (uint32_t v = 0;; v++) {
+    const bool constant = v == qsop->nvars;
+    const uint64_t k = constant ? qsop->constant : qsop->unary[v];
+    const uint64_t phase_index = mode && k ? qsop_mod_mul_u64(mode, k, qsop->r) : 0;
+    const bool half_turn = (qsop->r & 1U) == 0 && phase_index == qsop->r / 2U;
+    if (!constant) {
+      if (phase_index == 0) {
+        exponent++;
+        continue;
+      }
+      if (half_turn) {
+        *out_re = *out_im = 0;
+        *scale_exp2 = 0;
+        if (out_error != NULL) {
+          *out_error = 0;
+        }
+        return;
+      }
+    }
+    long double re, im;
+    if (phase_index == 0 || half_turn) {
+      re = half_turn ? -1 : 1;
+      im = 0;
+    } else if (f64) {
+      const uint64_t residue = k % qsop->r;
+      double c, s;
+      qsop_root_of_unity_f64(qsop->r, mode, residue, &c, &s);
+      re = c;
+      im = s;
+    } else {
+      qsop_root_of_unity_l(qsop->r, mode, k % qsop->r, &re, &im);
+    }
+    const long double complex phase = re + im * I;
+    const long double error = qsop_phase_error(qsop->r, mode, k, re, im, eps);
+    if (constant) {
+      value *= phase;
+      *out_re = creall(value);
+      *out_im = cimagl(value);
+      *scale_exp2 = exponent;
+      if (out_error != NULL) {
+        *out_error = complex_root_error(bound, error, exponent);
+      }
+      return;
+    }
+    const long double complex factor = f64 ? 1.0 + (double complex)phase : 1.0L + phase;
+    const rw_complex_bound_t unary = {.norm = fabsl(creall(factor)) + fabsl(cimagl(factor)),
+                                      .error = error};
+    bound.error = complex_join_error(bound, unary, 1, 1, RW_SINGLE_JOIN_STREAMING, NULL, NULL, eps);
+    value = f64 ? (double complex)value * (double complex)factor : value * factor;
+    re = creall(value);
+    im = cimagl(value);
+    const long double peak = fmaxl(fabsl(re), fabsl(im));
+    const int shift = peak ? ilogbl(peak) : 0;
+    scale_complex_bound(&bound, fabsl(re) + fabsl(im), 1, shift, f64 ? DBL_MIN : LDBL_MIN);
+    value = ldexpl(re, -shift) + ldexpl(im, -shift) * I;
+    exponent += shift;
   }
-  *out_re = acc_re;
-  *out_im = acc_im;
-}
-void rw_solve_single_mode_no_edges_f64(const qsop_instance_t *qsop, uint32_t target_mode,
-                                       double *out_re, double *out_im, uint64_t *complex_ops) {
-  double acc_re = 1.0;
-  double acc_im = 0.0;
-  for (uint32_t v = 0; v < qsop->nvars; v++) {
-    double term_re = 0.0;
-    double term_im = 0.0;
-    qsop_root_of_unity_f64(qsop->r, target_mode, qsop->unary[v] % qsop->r, &term_re, &term_im);
-    term_re += 1.0;
-    const double new_re = acc_re * term_re - acc_im * term_im;
-    const double new_im = acc_re * term_im + acc_im * term_re;
-    acc_re = new_re;
-    acc_im = new_im;
-    (*complex_ops)++;
-  }
-  *out_re = acc_re;
-  *out_im = acc_im;
 }
 bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
                                const qsop_rankwidth_decomposition_t *decomposition,
@@ -1864,17 +1755,10 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
   }
 
   if (qsop->nedges == 0) {
-    long double re = 0.0L;
-    long double im = 0.0L;
-    rw_solve_single_mode_no_edges(qsop, target_mode, &re, &im, &ctx.complex_ops);
-    long double c_re = 0.0L;
-    long double c_im = 0.0L;
-    qsop_root_of_unity_l(qsop->r, target_mode, qsop->constant % qsop->r, &c_re, &c_im);
-    *out_re = re * c_re - im * c_im;
-    *out_im = re * c_im + im * c_re;
-    *out_scale_exp2 = 0;
-    if (out_numeric_error_bound != NULL) {
-      *out_numeric_error_bound = qsop_single_mode_error_bound_l(ctx.complex_ops);
+    single_mode_no_edges(qsop, target_mode, false, out_scale_exp2, out_re, out_im,
+                         out_numeric_error_bound);
+    if (stats != NULL) {
+      stats->join_pairs = qsop->nvars;
     }
     return true;
   }
@@ -1908,6 +1792,7 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
   uint64_t *leaf_signature = scratch + 5U * w;
 
   uint64_t signature_entries = 0;
+  uint64_t live_rows = 0;
   uint64_t max_signature_entries = 0;
   uint64_t transition_bytes = 0;
   uint64_t dense_join_events = 0;
@@ -1937,44 +1822,66 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
         ok = false;
       } else {
         rw_twist_plan_t twist_plan = {0};
+        rw_twist_workspace_t twist_workspace;
+        rw_tripartite_join_t tripartite = {0};
+        rw_dense_rows_t dense_rows = {0};
         rw_single_join_forecast_t forecast = {0};
+        const rw_single_shore_t left = {left_len,
+                                        &tables[node->left].signatures,
+                                        &tables[node->left].assignments,
+                                        &tables[node->left].assignment_weights,
+                                        tables[node->left].re,
+                                        tables[node->left].im,
+                                        tables[node->left].sparse};
+        const rw_single_shore_t right = {right_len,
+                                         &tables[node->right].signatures,
+                                         &tables[node->right].assignments,
+                                         &tables[node->right].assignment_weights,
+                                         tables[node->right].re,
+                                         tables[node->right].im,
+                                         tables[node->right].sparse};
         const bool selected_ok = select_single_join(
-            qsop, adj, &pool, tables[node->left].signatures, left_len,
-            tables[node->right].signatures, right_len, node_vars_const(decomposition, node->left),
-            node_vars_const(decomposition, node->right), outside, decomposition->words,
-            (target_mode % 2U) != 0U, sizeof(long double), kernel, max_pairs, memory_budget_bytes,
-            &forecast, &twist_plan, error);
+            qsop, adj, &pool, &left, &right, &tables[node_id], NULL, scratch_sig,
+            node_vars_const(decomposition, node->left), node_vars_const(decomposition, node->right),
+            outside, decomposition->words, (target_mode % 2U) != 0U,
+            QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE, kernel, max_pairs, memory_budget_bytes,
+            rw_single_live_bytes(signature_entries, live_rows, decomposition->words,
+                                 sizeof(long double)),
+            node_id, stats != NULL || qsop_trace_enabled(trace), trace, &forecast, &twist_plan,
+            &tripartite, &twist_workspace, &dense_rows, error);
+      dispatch_join:
         if (!selected_ok) {
           ok = false;
-        } else {
-          trace_single_join_forecast(trace, node_id, &forecast);
-        }
-        if (!selected_ok) {
-          ok = false;
+        } else if (forecast.selected == RW_SINGLE_JOIN_TRIPARTITE) {
+          solve_tripartite_join(&tripartite, &left, &right, &tables[node_id], NULL,
+                                &ctx.complex_ops, NULL, stats, trace, node_id);
+          ok = true;
+          qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_tripartite", node_id,
+                                  tables[node_id].len, join_start);
         } else if (forecast.selected == RW_SINGLE_JOIN_TWIST) {
-          ok = solve_join_complex_twist(
-              qsop, &pool, &tables[node->left], &tables[node->right], &ctx, &tables[node_id],
-              outside, node_vars_const(decomposition, node->right), &twist_plan, scratch_sig,
-              parent_assignment, decomposition->words, error);
+          ok = solve_join_complex_twist(&twist_workspace, &pool, &tables[node->left],
+                                        &tables[node->right], &ctx, &tables[node_id], outside,
+                                        node_vars_const(decomposition, node->right), &twist_plan,
+                                        scratch_sig, parent_assignment, decomposition->words,
+                                        rw_single_kernel_is_auto(kernel) ? NULL : error);
+          rw_twist_workspace_free(&twist_workspace);
           if (ok) {
             twist_join_events++;
             qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_twist", node_id,
                                     tables[node_id].len, join_start);
-          }
-        } else if (forecast.selected == RW_SINGLE_JOIN_DENSE) {
-          ok = solve_join_complex_dense_reference(
-              qsop, adj, &pool, &tables[node->left], &tables[node->right], &ctx, &tables[node_id],
-              outside, scratch_sig, parent_assignment, decomposition->words, error);
-          if (ok) {
-            dense_join_events++;
-            qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_dense", node_id,
-                                    tables[node_id].len, join_start);
+          } else if (rw_single_kernel_is_auto(kernel)) {
+            /* The children are intact. Drop any parent rows written with twist scratch live. */
+            rw_complex_table_free(&tables[node_id]);
+            rw_twist_plan_free(&twist_plan);
+            prepare_pair_join(&forecast, &tripartite.coords);
+            goto dispatch_join;
           }
         } else if (forecast.selected == RW_SINGLE_JOIN_MATERIALIZED) {
           rw_complex_transition_csr_t csr = {0};
-          ok = rw_complex_transition_csr_build(
-              qsop, adj, &pool, &tables[node->left], &tables[node->right], &tables[node_id],
-              outside, scratch_sig, parent_assignment, decomposition->words, &csr, error);
+          ok = rw_complex_transition_csr_build(qsop, adj, &pool, &tables[node->left],
+                                               &tables[node->right], &tables[node_id], outside,
+                                               scratch_sig, parent_assignment, decomposition->words,
+                                               &csr, &tripartite.coords, error);
           if (ok) {
             transition_bytes += rw_complex_transition_csr_bytes(&csr);
             materialized_join_events++;
@@ -1985,22 +1892,39 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
           }
           rw_complex_transition_csr_free(&csr);
         } else {
-          ok = solve_join_complex_streaming(
-              qsop, adj, &pool, &tables[node->left], &tables[node->right], &ctx, &tables[node_id],
-              outside, scratch_sig, parent_assignment, decomposition->words, error);
-          if (ok) {
+          const bool dense = forecast.selected == RW_SINGLE_JOIN_DENSE;
+          ok = (dense && forecast.dense_pairs == 0) ||
+               solve_join_complex_pairwise(qsop, adj, &pool, &tables[node->left],
+                                           &tables[node->right], &ctx, &tables[node_id], outside,
+                                           scratch_sig, parent_assignment, decomposition->words,
+                                           &tripartite.coords, dense, &dense_rows, error);
+          if (ok && dense) {
+            dense_join_events++;
+            qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_dense", node_id,
+                                    tables[node_id].len, join_start);
+          } else if (ok) {
             streaming_join_events++;
           }
         }
+        if (selected_ok) {
+          trace_single_join_forecast(trace, node_id, &forecast);
+        }
         if (ok) {
+          tables[node_id].bound.error = complex_join_error(
+              tables[node->left].bound, tables[node->right].bound, left_len, right_len,
+              forecast.selected, &twist_plan, &tripartite.form, LDBL_EPSILON);
           qsop_trace_emit(trace, "rankwidth.single_join.parent_entries_realized", node_id,
                           tables[node_id].len, 0);
         }
+        rw_tripartite_free(&tripartite.form);
+        rw_join_plan_free(&tripartite.coords);
         rw_twist_plan_free(&twist_plan);
+        free(dense_rows.right_indices);
       }
       qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join", node_id, tables[node_id].len,
                               join_start);
       if (ok) {
+        live_rows -= left_len + right_len;
         rw_complex_table_free(&tables[node->left]);
         if (node->right != node->left) {
           rw_complex_table_free(&tables[node->right]);
@@ -2016,14 +1940,19 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
       rw_signature_pool_free(&pool);
       return false;
     }
+    /* Child tables are traversed by row. Only the table being built needs a hash index. */
+    free(tables[node_id].signature_slots);
+    tables[node_id].signature_slots = NULL;
     complex_table_renormalize(&tables[node_id], &ctx);
     signature_entries += tables[node_id].len;
+    live_rows += tables[node_id].len;
     if (tables[node_id].len > max_signature_entries) {
       max_signature_entries = tables[node_id].len;
     }
   }
 
   const rw_complex_table_t *root_table = &tables[decomposition->root];
+  assert(root_table->assignment_weights || root_table->len <= 1U);
   long double root_re = 0.0L;
   long double root_im = 0.0L;
   size_t root_index = 0;
@@ -2060,7 +1989,10 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
     }
   }
   if (out_numeric_error_bound != NULL) {
-    *out_numeric_error_bound = qsop_single_mode_error_bound_l(ctx.complex_ops);
+    *out_numeric_error_bound = complex_root_error(
+        root_table->bound,
+        qsop_phase_error(qsop->r, target_mode, qsop->constant % qsop->r, c_re, c_im, LDBL_EPSILON),
+        ctx.scale_exp2);
   }
 
   for (uint32_t t = 0; t < decomposition->nnodes; t++) {
@@ -2088,25 +2020,13 @@ bool rw_solve_single_mode_once_f64(
   };
 
   if (qsop->nedges == 0) {
-    double re = 0.0;
-    double im = 0.0;
-    rw_solve_single_mode_no_edges_f64(qsop, target_mode, &re, &im, &ctx.complex_ops);
-    double c_re = 0.0;
-    double c_im = 0.0;
-    qsop_root_of_unity_f64(qsop->r, target_mode, qsop->constant % qsop->r, &c_re, &c_im);
-    /* The edge-free product is 2^nvars in the worst case; long double is enough headroom for the
-     * few thousand independent variables this branch can see, and the exponent stays 0. */
-    *out_re = (long double)re * (long double)c_re - (long double)im * (long double)c_im;
-    *out_im = (long double)re * (long double)c_im + (long double)im * (long double)c_re;
-    *out_scale_exp2 = 0;
+    single_mode_no_edges(qsop, target_mode, true, out_scale_exp2, out_re, out_im,
+                         out_numeric_error_bound);
     if (stats != NULL) {
       stats->rankwidth_single_complex_kernel = 2U;
-      stats->join_pairs = ctx.complex_ops;
+      stats->join_pairs = qsop->nvars;
       record_rankwidth_f64_simd_kernel(stats, simd);
-      qsop_add_saturating_u64(&stats->simd_scalar_fallback_ops, ctx.complex_ops);
-    }
-    if (out_numeric_error_bound != NULL) {
-      *out_numeric_error_bound = qsop_single_mode_error_bound_f64(ctx.complex_ops);
+      qsop_add_saturating_u64(&stats->simd_scalar_fallback_ops, qsop->nvars);
     }
     return true;
   }
@@ -2141,6 +2061,7 @@ bool rw_solve_single_mode_once_f64(
   uint64_t *leaf_signature = scratch + 5U * w;
 
   uint64_t signature_entries = 0;
+  uint64_t live_rows = 0;
   uint64_t max_signature_entries = 0;
   uint64_t transition_bytes = 0;
   uint64_t dense_join_events = 0;
@@ -2171,44 +2092,66 @@ bool rw_solve_single_mode_once_f64(
         ok = false;
       } else {
         rw_twist_plan_t twist_plan = {0};
+        rw_twist_workspace_t twist_workspace;
+        rw_tripartite_join_t tripartite = {0};
+        rw_dense_rows_t dense_rows = {0};
         rw_single_join_forecast_t forecast = {0};
+        const rw_single_shore_t left = {left_len,
+                                        &tables[node->left].signatures,
+                                        &tables[node->left].assignments,
+                                        &tables[node->left].assignment_weights,
+                                        tables[node->left].re,
+                                        tables[node->left].im,
+                                        tables[node->left].sparse};
+        const rw_single_shore_t right = {right_len,
+                                         &tables[node->right].signatures,
+                                         &tables[node->right].assignments,
+                                         &tables[node->right].assignment_weights,
+                                         tables[node->right].re,
+                                         tables[node->right].im,
+                                         tables[node->right].sparse};
         const bool selected_ok = select_single_join(
-            qsop, adj, &pool, tables[node->left].signatures, left_len,
-            tables[node->right].signatures, right_len, node_vars_const(decomposition, node->left),
-            node_vars_const(decomposition, node->right), outside, decomposition->words,
-            (target_mode % 2U) != 0U, sizeof(double), kernel, max_pairs, memory_budget_bytes,
-            &forecast, &twist_plan, error);
+            qsop, adj, &pool, &left, &right, NULL, &tables[node_id], scratch_sig,
+            node_vars_const(decomposition, node->left), node_vars_const(decomposition, node->right),
+            outside, decomposition->words, (target_mode % 2U) != 0U,
+            QSOP_RANKWIDTH_SINGLE_PRECISION_F64, kernel, max_pairs, memory_budget_bytes,
+            rw_single_live_bytes(signature_entries, live_rows, decomposition->words,
+                                 sizeof(double)),
+            node_id, stats != NULL || qsop_trace_enabled(trace), trace, &forecast, &twist_plan,
+            &tripartite, &twist_workspace, &dense_rows, error);
+      dispatch_join:
         if (!selected_ok) {
           ok = false;
-        } else {
-          trace_single_join_forecast(trace, node_id, &forecast);
-        }
-        if (!selected_ok) {
-          ok = false;
+        } else if (forecast.selected == RW_SINGLE_JOIN_TRIPARTITE) {
+          solve_tripartite_join(&tripartite, &left, &right, NULL, &tables[node_id],
+                                &ctx.complex_ops, ctx.simd, stats, trace, node_id);
+          ok = true;
+          qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_tripartite", node_id,
+                                  tables[node_id].len, join_start);
         } else if (forecast.selected == RW_SINGLE_JOIN_TWIST) {
-          ok = solve_join_complex64_twist(
-              qsop, &pool, &tables[node->left], &tables[node->right], &ctx, &tables[node_id],
-              outside, node_vars_const(decomposition, node->right), &twist_plan, scratch_sig,
-              parent_assignment, decomposition->words, error);
+          ok = solve_join_complex64_twist(&twist_workspace, &pool, &tables[node->left],
+                                          &tables[node->right], &ctx, &tables[node_id], outside,
+                                          node_vars_const(decomposition, node->right), &twist_plan,
+                                          scratch_sig, parent_assignment, decomposition->words,
+                                          rw_single_kernel_is_auto(kernel) ? NULL : error);
+          rw_twist_workspace_free(&twist_workspace);
           if (ok) {
             twist_join_events++;
             qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_twist_f64", node_id,
                                     tables[node_id].len, join_start);
-          }
-        } else if (forecast.selected == RW_SINGLE_JOIN_DENSE) {
-          ok = solve_join_complex64_dense_reference(
-              qsop, adj, &pool, &tables[node->left], &tables[node->right], &ctx, &tables[node_id],
-              outside, scratch_sig, parent_assignment, decomposition->words, error);
-          if (ok) {
-            dense_join_events++;
-            qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_dense_f64", node_id,
-                                    tables[node_id].len, join_start);
+          } else if (rw_single_kernel_is_auto(kernel)) {
+            /* The children are intact. Drop any parent rows written with twist scratch live. */
+            rw_complex64_table_free(&tables[node_id]);
+            rw_twist_plan_free(&twist_plan);
+            prepare_pair_join(&forecast, &tripartite.coords);
+            goto dispatch_join;
           }
         } else if (forecast.selected == RW_SINGLE_JOIN_MATERIALIZED) {
           rw_complex_transition_csr_t csr = {0};
           ok = rw_complex64_transition_csr_build(
               qsop, adj, &pool, &tables[node->left], &tables[node->right], &tables[node_id],
-              outside, scratch_sig, parent_assignment, decomposition->words, &csr, error);
+              outside, scratch_sig, parent_assignment, decomposition->words, &csr,
+              &tripartite.coords, error);
           if (ok) {
             transition_bytes += rw_complex_transition_csr_bytes(&csr);
             materialized_join_events++;
@@ -2219,22 +2162,39 @@ bool rw_solve_single_mode_once_f64(
           }
           rw_complex_transition_csr_free(&csr);
         } else {
-          ok = solve_join_complex64_streaming(
-              qsop, adj, &pool, &tables[node->left], &tables[node->right], &ctx, &tables[node_id],
-              outside, scratch_sig, parent_assignment, decomposition->words, error);
-          if (ok) {
+          const bool dense = forecast.selected == RW_SINGLE_JOIN_DENSE;
+          ok = (dense && forecast.dense_pairs == 0) ||
+               solve_join_complex64_pairwise(qsop, adj, &pool, &tables[node->left],
+                                             &tables[node->right], &ctx, &tables[node_id], outside,
+                                             scratch_sig, parent_assignment, decomposition->words,
+                                             &tripartite.coords, dense, &dense_rows, error);
+          if (ok && dense) {
+            dense_join_events++;
+            qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_dense_f64", node_id,
+                                    tables[node_id].len, join_start);
+          } else if (ok) {
             streaming_join_events++;
           }
         }
+        if (selected_ok) {
+          trace_single_join_forecast(trace, node_id, &forecast);
+        }
         if (ok) {
+          tables[node_id].bound.error = complex_join_error(
+              tables[node->left].bound, tables[node->right].bound, left_len, right_len,
+              forecast.selected, &twist_plan, &tripartite.form, DBL_EPSILON);
           qsop_trace_emit(trace, "rankwidth.single_join.parent_entries_realized", node_id,
                           tables[node_id].len, 0);
         }
+        rw_tripartite_free(&tripartite.form);
+        rw_join_plan_free(&tripartite.coords);
         rw_twist_plan_free(&twist_plan);
+        free(dense_rows.right_indices);
       }
       qsop_trace_emit_elapsed(trace, "rankwidth.single_mode_join_f64", node_id, tables[node_id].len,
                               join_start);
       if (ok) {
+        live_rows -= left_len + right_len;
         rw_complex64_table_free(&tables[node->left]);
         if (node->right != node->left) {
           rw_complex64_table_free(&tables[node->right]);
@@ -2250,16 +2210,20 @@ bool rw_solve_single_mode_once_f64(
       rw_signature_pool_free(&pool);
       return false;
     }
+    free(tables[node_id].signature_slots);
+    tables[node_id].signature_slots = NULL;
     /* Every table below the current node has a peak in [1,2), so a join can only reach 2^2 times
      * the number of pairs it accumulates before this pulls the exponent back out. */
     complex64_table_renormalize(&tables[node_id], &ctx);
     signature_entries += tables[node_id].len;
+    live_rows += tables[node_id].len;
     if (tables[node_id].len > max_signature_entries) {
       max_signature_entries = tables[node_id].len;
     }
   }
 
   const rw_complex64_table_t *root_table = &tables[decomposition->root];
+  assert(root_table->assignment_weights || root_table->len <= 1U);
   double root_re = 0.0;
   double root_im = 0.0;
   size_t root_index = 0;
@@ -2298,7 +2262,10 @@ bool rw_solve_single_mode_once_f64(
     }
   }
   if (out_numeric_error_bound != NULL) {
-    *out_numeric_error_bound = qsop_single_mode_error_bound_f64(ctx.complex_ops);
+    *out_numeric_error_bound = complex_root_error(
+        root_table->bound,
+        qsop_phase_error(qsop->r, target_mode, qsop->constant % qsop->r, c_re, c_im, DBL_EPSILON),
+        ctx.scale_exp2);
   }
 
   for (uint32_t t = 0; t < decomposition->nnodes; t++) {

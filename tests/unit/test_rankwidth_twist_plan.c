@@ -461,8 +461,9 @@ static int test_too_large(void) {
 
 static int test_cost_policy(void) {
   const rw_single_join_forecast_t small =
-      rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 32U, 32U, 32U, 5U, 5U, 5U, 1U, 1U,
-                              sizeof(double), RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, 0U);
+      rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 32U, 32U, 32U, 5U, 5U, 5U, 1U, 64U,
+                              true, QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+                              RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, UINT64_MAX, UINT64_MAX);
   if (!small.feasible || small.selected == RW_SINGLE_JOIN_TWIST) {
     fputs("cost policy: AUTO selected twist below the planning threshold\n", stderr);
     return 1;
@@ -470,34 +471,89 @@ static int test_cost_policy(void) {
 
   const rw_single_join_forecast_t bounded =
       rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 256U, 256U, 256U, 8U, 8U, 8U, 1U,
-                              1U, sizeof(double), RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, 0U);
+                              64U, true, QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+                              RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, UINT64_MAX, UINT64_MAX);
   if (!bounded.feasible || bounded.selected != RW_SINGLE_JOIN_TWIST ||
       bounded.twist_ns >= bounded.pairwise_ns) {
     fputs("cost policy: AUTO missed the calibrated bounded-crossing win\n", stderr);
     return 1;
   }
 
-  const rw_single_join_forecast_t full_crossing =
-      rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 1024U, 1024U, 1024U, 10U, 10U, 10U,
-                              10U, 1U, sizeof(double), UINT64_C(4194304), 0U);
+  const rw_single_join_forecast_t full_crossing = rw_single_join_forecast(
+      QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 1024U, 1024U, 1024U, 10U, 10U, 10U, 10U, 64U, true,
+      QSOP_RANKWIDTH_SINGLE_PRECISION_F64, UINT64_C(4194304), UINT64_MAX, UINT64_MAX);
   if (!full_crossing.feasible || full_crossing.selected != RW_SINGLE_JOIN_TWIST) {
     fputs("cost policy: AUTO missed the calibrated full-crossing win\n", stderr);
     return 1;
   }
 
+  /* The two 1024-entry complex inputs already occupy live table storage. */
+  rw_single_join_forecast_t triangle = full_crossing;
+  rw_consider_tripartite(&triangle, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 10, 10, 10, 15,
+                         UINT64_C(65536));
+  if (triangle.selected != RW_SINGLE_JOIN_TRIPARTITE || triangle.selected_ns >= triangle.twist_ns ||
+      triangle.selected_ns >= triangle.pairwise_ns) {
+    fputs("cost policy: AUTO missed the EPR-triangle win\n", stderr);
+    return 1;
+  }
+  rw_single_join_forecast_t limited = full_crossing;
+  rw_consider_tripartite(&limited, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 10, 10, 10, 15, 1024);
+  if (limited.selected != full_crossing.selected ||
+      limited.selected_ns != full_crossing.selected_ns) {
+    fputs("cost policy: tripartite exceeded its workspace budget\n", stderr);
+    return 1;
+  }
+
+  /* The transform at this root is small, but its two bases alone need 278528 bytes. */
   const rw_single_join_forecast_t capped =
-      rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 256U, 256U, 256U, 8U, 8U, 8U, 1U,
-                              1U, sizeof(double), RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, 1024U);
-  if (!capped.feasible || capped.selected == RW_SINGLE_JOIN_TWIST) {
-    fputs("cost policy: AUTO ignored the twist workspace budget\n", stderr);
+      rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 64U, 64U, 1U, 6U, 6U, 0U, 6U,
+                              1024U, true, QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+                              RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, 278527U, UINT64_MAX);
+  if (!capped.feasible || capped.selected == RW_SINGLE_JOIN_TWIST ||
+      capped.twist_workspace_bytes <= 278528U) {
+    fputs("cost policy: AUTO ignored the twist plan's bases\n", stderr);
     return 1;
   }
 
   const rw_single_join_forecast_t pairwise =
       rw_single_join_forecast(QSOP_RANKWIDTH_SINGLE_KERNEL_PAIRWISE, 256U, 256U, 256U, 8U, 8U, 8U,
-                              1U, 1U, sizeof(double), RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, 0U);
+                              1U, 64U, true, QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+                              RW_MATERIALIZE_JOIN_MAX_PAIRS_DEFAULT, UINT64_MAX, UINT64_MAX);
   if (!pairwise.feasible || pairwise.selected == RW_SINGLE_JOIN_TWIST) {
     fputs("cost policy: pairwise selected twist\n", stderr);
+    return 1;
+  }
+  return 0;
+}
+
+/* A parent of rank 23 is too wide for a dense join. Only the child generators
+ * need signatures or witnesses for its profile. */
+static int test_wide_profile(void) {
+  uint32_t lsigs[1 << 12] = {0}, rsigs[1 << 11] = {0};
+  uint64_t lassign[1 << 12] = {0}, rows[24] = {0};
+  uint64_t outside = 0;
+  for (uint32_t i = 0; i < 23; i++) {
+    rows[i + 1] = UINT64_C(1) << (23 + i);
+    outside |= rows[i + 1];
+    if (i < 12) {
+      lsigs[1U << i] = i + 1;
+      lassign[1U << i] = UINT64_C(1) << i;
+    } else {
+      rsigs[1U << (i - 12)] = i + 1;
+    }
+  }
+  rw_signature_pool_t pool = {.bits = rows, .words = 1};
+  rw_join_plan_t plan = {0};
+  if (!rw_single_join_geometry(&pool, lsigs, lassign, 1U << 12, false, rsigs, 1U << 11, false,
+                               &outside, &plan) ||
+      !plan.active || plan.pdim != 23) {
+    return 1;
+  }
+  const rw_tripartite_profile_t profile =
+      rw_tripartite_profile(plan.ldim, plan.rdim, plan.pdim, plan.pleft, plan.pright, plan.brow);
+  if (profile.r_c != 23 || profile.p_ac != 12 || profile.p_bc != 11 ||
+      !rw_join_plan_pair_arrays(&plan, NULL) || plan.active) {
+    fputs("rank-23 profile or extrinsic fallback failed\n", stderr);
     return 1;
   }
   return 0;
@@ -511,6 +567,7 @@ int main(void) {
   rc |= test_twisted_pipeline(&state);
   rc |= test_reach_counts(&state);
   rc |= test_too_large();
+  rc |= test_wide_profile();
   rc |= test_cost_policy();
   if (rc == 0) {
     printf("rankwidth twist plan unit tests passed\n");

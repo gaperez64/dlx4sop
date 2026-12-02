@@ -106,46 +106,23 @@ static bool scalar_magic_coefficients(const qsop_qpf_scalar_t *unit, uint64_t ro
     }
     return true;
   }
-  if (unit->backend == QSOP_QPF_SCALAR_CYCLOTOMIC) {
-    qsop_qpf_scalar_t one = {0};
-    qsop_qpf_scalar_t w = {0};
-    qsop_qpf_scalar_t minus_one_minus_i = {0};
-    qsop_qpf_scalar_t minus_i = {0};
-    if (!qsop_qpf_scalar_cyclotomic(&one, unit->order, 0U, error) ||
-        !qsop_qpf_scalar_cyclotomic(&w, unit->order,
-                                    (uint32_t)(root_exponent % unit->order), error) ||
-        !qsop_qpf_scalar_cyclotomic(&minus_one_minus_i, unit->order, 0U, error) ||
-        !qsop_qpf_scalar_cyclotomic(&minus_i, unit->order, unit->order / 4U, error) ||
-        !qsop_qpf_scalar_negate(&one, error) || !qsop_qpf_scalar_add(&w, &one, error) ||
-        !qsop_qpf_scalar_negate(&minus_one_minus_i, error) ||
-        !qsop_qpf_scalar_negate(&minus_i, error) ||
-        !qsop_qpf_scalar_add(&minus_one_minus_i, &minus_i, error) ||
-        !qsop_qpf_scalar_mul(&w, &minus_one_minus_i, error) ||
-        !qsop_qpf_scalar_divide_pow2(&w, 1U, error)) {
-      return false;
-    }
-    *beta = w;
-    if (!qsop_qpf_scalar_cyclotomic(alpha, unit->order, 0U, error)) {
-      return false;
-    }
-    qsop_qpf_scalar_t minus_beta = *beta;
-    return qsop_qpf_scalar_negate(&minus_beta, error) &&
-           qsop_qpf_scalar_add(alpha, &minus_beta, error);
+  /* beta = (w-1)(-1-i)/2, alpha = 1-beta. */
+  qsop_qpf_scalar_t minus_one = *alpha, factor = *alpha;
+  if (!qsop_qpf_scalar_negate(&minus_one, error) ||
+      !qsop_qpf_scalar_mul_root(&factor, unit->order / 4U, error) ||
+      !qsop_qpf_scalar_negate(&factor, error) || !qsop_qpf_scalar_add(&factor, &minus_one, error) ||
+      !qsop_qpf_scalar_mul_root(beta, root_exponent, error) ||
+      !qsop_qpf_scalar_add(beta, &minus_one, error) || !qsop_qpf_scalar_mul(beta, &factor, error)) {
+    return false;
   }
-
-  const long double angle = 2.0L * acosl(-1.0L) *
-                            (long double)(root_exponent % unit->order) /
-                            (long double)unit->order;
-  const long double w_re = cosl(angle);
-  const long double w_im = sinl(angle);
-  /* (w-1)/(i-1) = (w-1)(-1-i)/2. */
-  beta->re = ((w_re - 1.0L) * -1.0L + w_im) / 2.0L;
-  beta->im = (-(w_re - 1.0L) - w_im) / 2.0L;
-  beta->numeric_error_bound = 12.0L * LDBL_EPSILON;
-  alpha->re = 1.0L - beta->re;
-  alpha->im = -beta->im;
-  alpha->numeric_error_bound = beta->numeric_error_bound + 2.0L * LDBL_EPSILON;
-  return true;
+  if (unit->backend == QSOP_QPF_SCALAR_COMPLEX) {
+    beta->scale_exp2--;
+  } else if (!qsop_qpf_scalar_divide_pow2(beta, 1U, error)) {
+    return false;
+  }
+  qsop_qpf_scalar_t minus_beta = *beta;
+  return qsop_qpf_scalar_negate(&minus_beta, error) &&
+         qsop_qpf_scalar_add(alpha, &minus_beta, error);
 }
 
 static qsop_qpf_scalar_t scalar_integer_like(const qsop_qpf_scalar_t *unit, uint64_t value) {
@@ -180,9 +157,7 @@ static bool scalar_inverse_sqrt_two(const qsop_qpf_scalar_t *unit, qsop_qpf_scal
     return qsop_qpf_scalar_mul(out, &half, error);
   }
   if (out->backend == QSOP_QPF_SCALAR_COMPLEX) {
-    out->re /= 2.0L;
-    out->im /= 2.0L;
-    out->numeric_error_bound += 2.0L * LDBL_EPSILON;
+    out->scale_exp2--;
     return true;
   }
   return qsop_qpf_scalar_divide_pow2(out, 1U, error);
@@ -744,7 +719,7 @@ bool qsop_solve_qpf_single_mode(const qsop_instance_t *qsop, uint32_t target_mod
     out->re = total.re;
     out->im = total.im;
     out->scale_exp2 = total.scale_exp2;
-    out->numeric_error_bound = total.numeric_error_bound;
+    out->numeric_error_bound = qsop_scale_radius(total.numeric_error_bound, total.scale_exp2);
     if (stats != NULL) {
       stats->qpf_decompositions = 1;
       stats->qpf_terms = terms.len;

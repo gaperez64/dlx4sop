@@ -81,6 +81,10 @@ def main() -> int:
             )
     else:
         raise AssertionError(f"branch reported unknown bitset kernel {bitset_kernel!r}")
+    if int(branch["rankwidth_tripartite_simd_scalar_fallback_ops"]) <= 0:
+        raise AssertionError("branch did not report delegated tripartite scalar work")
+    if bitset_kernel == "scalar" and int(branch["rankwidth_tripartite_simd_vectorized_ops"]) != 0:
+        raise AssertionError("scalar branch reported tripartite vector work")
     for key in ("rankwidth_table_forecast", "rankwidth_join_pair_forecast", "join_pairs"):
         if int(branch.get(key, "0")) <= 0:
             raise AssertionError(f"branch did not report {key}")

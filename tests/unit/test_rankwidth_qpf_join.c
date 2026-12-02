@@ -40,7 +40,43 @@ static uint32_t cross_parity(const qsop_instance_t *qsop, const uint64_t *adj,
   return parity;
 }
 
+static bool qpf_raw_radius(void) {
+  uint64_t unary[64] = {0};
+  qsop_instance_t qsop = {.r = 8, .nvars = 64, .constant = 2, .unary = unary};
+  qsop_rankwidth_decomposition_t *dec = NULL;
+  qsop_error_t error = {0};
+  qsop_amplitude_t amps[2] = {0};
+  bool ok =
+      qsop_rankwidth_decomposition_generate(&qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED, &dec, &error);
+  for (qsop.constant = 1; ok && qsop.constant <= 2; qsop.constant++) {
+    ok = qsop_solve_qpf_single_mode(&qsop, 1, 4096, &amps[0], NULL, &error) &&
+         qsop_solve_rankwidth_single_mode(&qsop, dec, 1, 1, &amps[1], NULL, NULL, &error);
+    for (size_t i = 0; ok && i < 2; i++) {
+      const long double re = ldexpl(amps[i].re, amps[i].scale_exp2);
+      const long double im = ldexpl(amps[i].im, amps[i].scale_exp2);
+      if (qsop.constant == 2) {
+        ok = re == 0 && im == 0x1p64L && amps[i].numeric_error_bound == 0;
+      } else {
+        /* Both components equal sqrt(2^127). Divide |x^2-2^127| by an upper
+         * bound on x+sqrt(2^127) to resolve error below one ulp of x. */
+        const long double dr = fabsl(fmal(re, re, -0x1p127L)) / 0x1p65L;
+        const long double di = fabsl(fmal(im, im, -0x1p127L)) / 0x1p65L;
+        ok = re > 0 && re <= 0x1p64L && im > 0 && im <= 0x1p64L &&
+             fmaxl(dr, di) <= amps[i].numeric_error_bound;
+      }
+    }
+  }
+  qsop_rankwidth_decomposition_free(dec);
+  if (!ok) {
+    fprintf(stderr, "QPF raw radius: %s\n", error.message);
+  }
+  return ok;
+}
+
 int main(void) {
+  if (!qpf_raw_radius()) {
+    return 1;
+  }
   qsop_instance_t qsop = {.r = 8U, .nvars = 12U, .norm_h = 0U, .constant = 0U};
   qsop.unary = calloc(qsop.nvars, sizeof(*qsop.unary));
   const uint32_t max_edges = qsop.nvars * (qsop.nvars - 1U) / 2U;
@@ -149,21 +185,26 @@ int main(void) {
     rw_linear_section_free(&section);
   }
 
+  int odd_mode_sum = 0;
+  for (unsigned bits = 0; bits < (1U << qsop.nvars); bits++) {
+    unsigned parity = 0;
+    for (uint32_t edge = 0; edge < qsop.nedges; edge++) {
+      parity ^= (bits >> qsop.edge_u[edge]) & (bits >> qsop.edge_v[edge]) & 1U;
+    }
+    odd_mode_sum += parity ? -1 : 1;
+  }
   for (uint32_t mode = 0; mode < 8U; mode++) {
-    qsop_amplitude_t expected = {0};
     qsop_amplitude_t actual = {0};
     qsop_solve_stats_t hybrid_stats = {0};
     bool handled = false;
-    if (!qsop_solve_rankwidth_single_mode(&qsop, decomposition, qsop.nvars, mode, &expected,
-                                          NULL, NULL, &error) ||
-        !rw_qpf_hybrid_single_mode(&qsop, decomposition, adj, mode, 4096U, &handled, &actual,
+    if (!rw_qpf_hybrid_single_mode(&qsop, decomposition, adj, mode, 4096U, &handled, &actual,
                                    &hybrid_stats, &error) ||
         !handled) {
       fprintf(stderr, "hybrid solve mode %u: %s\n", mode, error.message);
       return 1;
     }
-    const long double expected_re = ldexpl(expected.re, expected.scale_exp2);
-    const long double expected_im = ldexpl(expected.im, expected.scale_exp2);
+    const long double expected_re = mode & 1U ? odd_mode_sum : (1 << qsop.nvars);
+    const long double expected_im = 0;
     const long double actual_re = ldexpl(actual.re, actual.scale_exp2);
     const long double actual_im = ldexpl(actual.im, actual.scale_exp2);
     if (fabsl(expected_re - actual_re) > 1e-12L || fabsl(expected_im - actual_im) > 1e-12L) {

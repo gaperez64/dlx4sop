@@ -1,17 +1,78 @@
 #ifndef DLX4SOP_QSOP_INTERNAL_H
 #define DLX4SOP_QSOP_INTERNAL_H
 
+/* Shared internal helpers duplicated verbatim (or near-verbatim) across the solver backends and
+ * core translation units. Inline helpers give each including TU its own copy
+ * of the code, same as before, but from one source location instead of N hand-kept ones. */
+
 #include "dlx4sop/qsop.h"
+#include "dlx4sop/residue.h"
 
 #include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 
+struct qsop_qpf_scalar;
+void qsop_qpf_scalar_set_zero(struct qsop_qpf_scalar *scalar);
+
+/* Round a positive radius outward on underflow or overflow. */
+static inline long double qsop_scale_radius(long double radius, int exp) {
+  const long double scaled = ldexpl(radius, exp);
+  if (exp > 0 && scaled == LDBL_MAX && radius > ldexpl(LDBL_MAX, -exp)) {
+    return INFINITY; /* Overflow can round toward zero. */
+  }
+  if (exp < 0 && radius > 0 && scaled < LDBL_MIN &&
+      (scaled == 0 || (exp != INT_MIN && ldexpl(scaled, -exp) < radius))) {
+    return nextafterl(scaled, INFINITY);
+  }
+  return scaled;
+}
+
+static inline long double qsop_radius_add(long double a, long double b) {
+  return a && b ? nextafterl(a + b, INFINITY) : a + b;
+}
+
+/* With the larger addend first, s-a is exact (FastTwoSum). One outward ulp
+ * also covers rounding the residual in a directed rounding mode. */
+static inline long double qsop_rounded_sum(long double a, long double b, long double *radius) {
+  const long double s = a + b;
+  const long double residual = fabsl(a) >= fabsl(b) ? b - (s - a) : a - (s - b);
+  if (residual != 0) {
+    *radius = qsop_radius_add(*radius, nextafterl(fabsl(residual), INFINITY));
+  }
+  return s;
+}
+
+static inline long double qsop_scale_component(long double x, int shift, long double *radius) {
+  const long double y = ldexpl(x, shift);
+  if (x && shift < 0 && fabsl(y) <= LDBL_MIN && (shift == INT_MIN || ldexpl(y, -shift) != x)) {
+    *radius = qsop_radius_add(*radius, LDBL_TRUE_MIN);
+  }
+  return y;
+}
+
 /* Reject headers above max_vars before allocating the per-variable arrays. */
 bool qsop_parse_file_bounded(FILE *file, const char *path, uint32_t max_vars, qsop_instance_t **out,
                              qsop_error_t *error);
+
+/* On work exhaustion, returns true with a partial order and sets *exhausted. */
+bool qsop_min_fill_order_bounded(const qsop_instance_t *qsop, uint64_t work_limit,
+                                 uint64_t deadline, uint32_t *order, bool *exhausted,
+                                 qsop_error_t *error);
+
+uint64_t qsop_monotonic_ns(void);
+
+/* Zero disables the deadline. Clock failure expires a bounded attempt. */
+static inline bool qsop_deadline_expired(uint64_t deadline) {
+  return deadline != 0U && qsop_monotonic_ns() >= deadline;
+}
+
+struct qsop_simd_vtable;
+uint32_t qsop_gf2_rank_bitsets_until(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
+                                     const struct qsop_simd_vtable *simd, uint64_t deadline);
 
 static inline void qsop_set_error(qsop_error_t *error, const char *fmt, ...) {
   if (error == NULL) {
@@ -70,21 +131,58 @@ static inline void qsop_root_of_unity_f64(uint64_t r, uint32_t target_mode, uint
   *im = sin(angle);
 }
 
-/* Conservative worst-case bound on floating-point error accumulated by the single-mode complex
- * DP, following standard backward-error analysis: each complex multiply-accumulate or complex
- * add counted in complex_ops contributes at most a small constant multiple of the type's unit
- * roundoff to the (unnormalized) result's error. Not tight by design -- validated empirically
- * against exact histogram reconstruction in the differential tests. Shared between treewidth's
- * and rankwidth's single-mode solvers, which use the identical derivation. */
-static inline long double qsop_single_mode_error_bound_l(uint64_t complex_ops) {
-  static const long double ops_per_step =
-      8.0L; /* complex multiply: 4 mul + 2 add/sub, plus margin */
-  return (long double)complex_ops * ops_per_step * LDBL_EPSILON;
-}
-
-static inline long double qsop_single_mode_error_bound_f64(uint64_t complex_ops) {
-  static const long double ops_per_step = 8.0L;
-  return (long double)complex_ops * ops_per_step * DBL_EPSILON;
+/* Certify the phase actually used by the DP. Exact modular reduction gives the
+ * nearest quarter turn and a residual angle |x| <= pi/4, even at large modes. */
+static inline long double qsop_phase_error(uint64_t r, uint32_t mode, uint64_t k, long double re,
+                                           long double im, long double eps) {
+  if ((!mode || !k) && re == 1 && im == 0) {
+    return 0;
+  }
+  const __uint128_t quarters = (__uint128_t)4 * qsop_mod_mul_u64(mode, k, r);
+  unsigned q = (unsigned)(quarters / r);
+  uint64_t rem = (uint64_t)(quarters % r);
+  const bool negative = rem > r / 2;
+  if (negative) {
+    q++;
+    rem = r - rem;
+  }
+  if (q & 1U) {
+    const long double tmp = re;
+    re = im;
+    im = -tmp;
+  }
+  if (q & 2U) {
+    re = -re;
+    im = -im;
+  }
+  long double c = 1, s = 0, truncation = 0;
+  if (rem) {
+    const long double x = (negative ? -0.25L : 0.25L) * QSOP_TWO_PI_L * (long double)rem / r;
+    /* Taylor's remainder after degree 32 is <= 1/33! < 1e-36.
+     * Each term sees <= 64 rounded products/divisions, then <= 32 adds.
+     * Sum of absolute terms < e, and the reduced angle costs <= 5 unit
+     * roundoffs. 256 eps bounds both components, including early exit. */
+    long double term = 1;
+    for (unsigned j = 1; j <= 32; j++) {
+      term *= x / j;
+      long double signed_term = j & 2U ? -term : term;
+      if (j & 1U) {
+        s += signed_term;
+      } else {
+        c += signed_term;
+      }
+      if (fabsl(term) <= LDBL_EPSILON) {
+        break;
+      }
+    }
+    truncation = 1e-36L + 256 * LDBL_EPSILON;
+  }
+  const long double delta = fabsl(re - c) + fabsl(im - s);
+  if (!rem && !delta) {
+    return 0; /* Exact quarter turns also make the leaf add and root product exact. */
+  }
+  const long double error = delta + truncation + 8 * eps * (1 + fabsl(re) + fabsl(im));
+  return isfinite(error) ? error * (1 + 8 * LDBL_EPSILON) : INFINITY;
 }
 
 #endif

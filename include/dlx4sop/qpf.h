@@ -31,7 +31,7 @@ typedef struct qsop_qpf_scalar {
   uint64_t value;
   long double re;
   long double im;
-  long double numeric_error_bound;
+  long double numeric_error_bound; /* Absolute complex 1-norm error in mantissa units. */
   int32_t scale_exp2;
   /* Exact element of Z[zeta_order][1/2], reduced in the power basis modulo Phi_order. */
   uint32_t cyclotomic_degree;

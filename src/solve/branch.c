@@ -3041,18 +3041,6 @@ bool qsop_solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,
  * before the residual branching step.
  * --------------------------------------------------------------------------- */
 
-static void branch_root_of_unity(uint64_t r, uint32_t target_mode, uint64_t k, long double *re,
-                                 long double *im) {
-  /* Duplicated per this file's convention -- tw_root_of_unity/rw_root_of_unity are
-   * independently defined in treewidth.c/rankwidth.c too, rather than shared. */
-  static const long double branch_two_pi =
-      6.283185307179586476925286766559005768394338798750211641949889L;
-  const long double angle =
-      branch_two_pi * (long double)target_mode * (long double)k / (long double)r;
-  *re = cosl(angle);
-  *im = sinl(angle);
-}
-
 /* re/im are long double, not double: components delegated to treewidth/rankwidth
  * come back as qsop_amplitude_t (long double), with raw (pre-normalization)
  * magnitudes on the order of 2**(norm_h/2) -- routinely far beyond a double's
@@ -3069,37 +3057,45 @@ typedef struct branch_c64 {
   long double re;
   long double im;
   int exp;
+  bool used_tripartite;
+  long double radius; /* In mantissa units, so a doubling scales center and radius together. */
 } branch_c64_t;
 
-/* Long double keeps 64 mantissa bits, so a summand more than that many binary orders below the
- * other cannot change it. Aligning further would just flush it to zero anyway. */
-#define BRANCH_C64_ALIGN_LIMIT 72
-
 static inline branch_c64_t c64_zero(void) {
-  return (branch_c64_t){0.0L, 0.0L, 0};
+  return (branch_c64_t){0};
 }
 
 static inline branch_c64_t c64_one(void) {
-  return (branch_c64_t){1.0L, 0.0L, 0};
+  return (branch_c64_t){.re = 1};
 }
 
 static inline bool c64_is_zero(branch_c64_t v) {
-  return v.re == 0.0L && v.im == 0.0L;
+  return v.re == 0 && v.im == 0 && v.radius == 0;
 }
 
 static inline branch_c64_t c64_normalize(branch_c64_t v) {
-  const long double re = fabsl(v.re);
-  const long double im = fabsl(v.im);
-  const long double peak = re > im ? re : im;
-  if (peak == 0.0L || !isfinite(peak)) {
+  const long double peak = fmaxl(fabsl(v.re), fabsl(v.im));
+  if (peak == 0 || !isfinite(peak)) {
     return v;
   }
   const int e = ilogbl(peak);
-  if (e == 0) {
-    return v;
+  if (e != 0) {
+    v.radius = qsop_scale_radius(v.radius, -e);
+    v.re = qsop_scale_component(v.re, -e, &v.radius);
+    v.im = qsop_scale_component(v.im, -e, &v.radius);
+    v.exp += e;
   }
-  const long double scale = ldexpl(1.0L, -e);
-  return (branch_c64_t){v.re * scale, v.im * scale, v.exp + e};
+  return v;
+}
+
+static branch_c64_t c64_from_amplitude(const qsop_amplitude_t *a, bool used_tripartite) {
+  return c64_normalize((branch_c64_t){a->re, a->im, a->scale_exp2, used_tripartite,
+                                      qsop_scale_radius(a->numeric_error_bound, -a->scale_exp2)});
+}
+
+/* Round the nonnegative bound calculation outward, including subnormal roundoff. */
+static inline long double c64_round_radius(long double radius) {
+  return isfinite(radius) ? radius * (1 + 16 * LDBL_EPSILON) + 8 * LDBL_MIN : INFINITY;
 }
 
 static inline branch_c64_t c64_add(branch_c64_t a, branch_c64_t b) {
@@ -3109,43 +3105,47 @@ static inline branch_c64_t c64_add(branch_c64_t a, branch_c64_t b) {
   if (c64_is_zero(b)) {
     return a;
   }
-  if (a.exp - b.exp > BRANCH_C64_ALIGN_LIMIT) {
-    return a;
-  }
-  if (b.exp - a.exp > BRANCH_C64_ALIGN_LIMIT) {
-    return b;
-  }
   const int e = a.exp > b.exp ? a.exp : b.exp;
-  const long double sa = ldexpl(1.0L, a.exp - e);
-  const long double sb = ldexpl(1.0L, b.exp - e);
-  return c64_normalize((branch_c64_t){a.re * sa + b.re * sb, a.im * sa + b.im * sb, e});
+  const int ea = a.exp - e;
+  const int eb = b.exp - e;
+  long double radius =
+      qsop_radius_add(qsop_scale_radius(a.radius, ea), qsop_scale_radius(b.radius, eb));
+  const long double ar = qsop_scale_component(a.re, ea, &radius);
+  const long double ai = qsop_scale_component(a.im, ea, &radius);
+  const long double br = qsop_scale_component(b.re, eb, &radius);
+  const long double bi = qsop_scale_component(b.im, eb, &radius);
+  const long double re = qsop_rounded_sum(ar, br, &radius);
+  const long double im = qsop_rounded_sum(ai, bi, &radius);
+  return c64_normalize((branch_c64_t){re, im, e, a.used_tripartite || b.used_tripartite, radius});
 }
 
 static inline branch_c64_t c64_mul(branch_c64_t a, branch_c64_t b) {
-  return c64_normalize(
-      (branch_c64_t){a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re, a.exp + b.exp});
-}
-
-/* For a unit-modulus v -- which every omega^k phase is -- the conjugate is the exact inverse, so
- * this divides a residual's constant phase back out without a single rounding step beyond the
- * multiply itself. */
-static inline branch_c64_t c64_conj(branch_c64_t v) {
-  return (branch_c64_t){v.re, -v.im, v.exp};
-}
-
-static inline void c64_accum_error(uint64_t ops, long double *err) {
-  if (err != NULL) {
-    *err += (long double)ops * 8.0L * LDBL_EPSILON;
+  if (c64_is_zero(a) || c64_is_zero(b)) {
+    return c64_zero();
   }
+  /* Centers are normalized before multiplication, so their squared norms fit. */
+  const long double na = sqrtl(a.re * a.re + a.im * a.im);
+  const long double nb = sqrtl(b.re * b.re + b.im * b.im);
+  const long double radius =
+      a.radius * (nb + b.radius) + na * b.radius + 8 * LDBL_EPSILON * na * nb;
+  return c64_normalize((branch_c64_t){a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re,
+                                      a.exp + b.exp, a.used_tripartite || b.used_tripartite,
+                                      c64_round_radius(radius)});
+}
+
+static inline branch_c64_t c64_conj(branch_c64_t v) {
+  v.im = -v.im;
+  return v;
 }
 
 typedef struct branch_phase_cache {
   uint64_t r;
   uint32_t target_mode;
   uint64_t *keys;
-  double *re;
-  double *im;
-  uint8_t *used;
+  struct {
+    double re, im;
+    long double radius;
+  } *values;
   size_t cap;
   size_t len;
 } branch_phase_cache_t;
@@ -3153,7 +3153,6 @@ typedef struct branch_phase_cache {
 typedef struct branch_amp_cache_entry {
   residual_cache_key_t key;
   branch_c64_t amp;
-  long double numeric_error_bound;
   uint64_t search_nodes;
   size_t next;
 } branch_amp_cache_entry_t;
@@ -3196,6 +3195,7 @@ typedef struct branch_single_mode_state {
   qsop_branch_single_fallback_t fallback;
   qsop_branch_single_precision_t precision;
   qsop_branch_single_kernel_t kernel;
+  bool legacy_rankwidth;
   const qsop_simd_vtable_t *simd;
   uint64_t max_search_nodes;
   uint32_t max_fallback_vars;
@@ -3235,7 +3235,6 @@ typedef struct branch_single_mode_state {
   uint32_t depth;
   branch_delegate_miss_t last_delegate_miss;
   bool conditioning_diagnosed;
-  long double numeric_error_bound;
 
   qsop_solve_stats_t *stats;
   qsop_solve_trace_t *trace;
@@ -3688,14 +3687,10 @@ static bool branch_phase_cache_init(branch_phase_cache_t *cache, uint64_t r, uin
   }
   cache->cap = (size_t)1U << lg_cap;
   cache->keys = calloc(cache->cap, sizeof(*cache->keys));
-  cache->re = calloc(cache->cap, sizeof(*cache->re));
-  cache->im = calloc(cache->cap, sizeof(*cache->im));
-  cache->used = calloc(cache->cap, sizeof(*cache->used));
-  if (cache->keys == NULL || cache->re == NULL || cache->im == NULL || cache->used == NULL) {
+  cache->values = calloc(cache->cap, sizeof(*cache->values));
+  if (cache->keys == NULL || cache->values == NULL) {
     free(cache->keys);
-    free(cache->re);
-    free(cache->im);
-    free(cache->used);
+    free(cache->values);
     *cache = (branch_phase_cache_t){0};
     qsop_set_error(error, "out of memory while allocating branch single-Fourier phase cache");
     return false;
@@ -3708,34 +3703,20 @@ static void branch_phase_cache_free(branch_phase_cache_t *cache) {
     return;
   }
   free(cache->keys);
-  free(cache->re);
-  free(cache->im);
-  free(cache->used);
+  free(cache->values);
   *cache = (branch_phase_cache_t){0};
-}
-
-static uint64_t mul_mod_u64_u32(uint64_t a, uint32_t b, uint64_t mod) {
-  if (mod == 0) {
-    return 0;
-  }
-#if defined(__SIZEOF_INT128__)
-  return (uint64_t)(((__uint128_t)(a % mod) * (__uint128_t)b) % (__uint128_t)mod);
-#else
-  const long double product = fmodl((long double)(a % mod) * (long double)b, (long double)mod);
-  return (uint64_t)product;
-#endif
 }
 
 static branch_c64_t branch_quarter_phase(uint32_t target_mode, uint32_t multiplier) {
   switch ((target_mode * multiplier) & 3U) {
   case 0:
-    return (branch_c64_t){1.0, 0.0, 0};
+    return c64_one();
   case 1:
-    return (branch_c64_t){0.0, 1.0, 0};
+    return (branch_c64_t){.im = 1};
   case 2:
-    return (branch_c64_t){-1.0, 0.0, 0};
+    return (branch_c64_t){.re = -1};
   default:
-    return (branch_c64_t){0.0, -1.0, 0};
+    return (branch_c64_t){.im = -1};
   }
 }
 
@@ -3745,7 +3726,7 @@ static branch_c64_t branch_phase_compute(uint64_t r, uint32_t target_mode, uint6
     return c64_one();
   }
   if ((r & 1U) == 0 && residue == r / 2U) {
-    return (target_mode & 1U) != 0 ? (branch_c64_t){-1.0, 0.0, 0} : c64_one();
+    return (target_mode & 1U) != 0 ? (branch_c64_t){.re = -1} : c64_one();
   }
   if ((r & 3U) == 0) {
     if (residue == r / 4U) {
@@ -3756,10 +3737,11 @@ static branch_c64_t branch_phase_compute(uint64_t r, uint32_t target_mode, uint6
     }
   }
 
-  static const double two_pi = 6.2831853071795864769252867665590057683943387987502;
-  const uint64_t k = mul_mod_u64_u32(residue, target_mode, r);
-  const double angle = two_pi * (double)k / (double)r;
-  return (branch_c64_t){cos(angle), sin(angle), 0};
+  const uint64_t k = qsop_mod_mul_u64(residue, target_mode, r);
+  const double angle = (double)QSOP_TWO_PI_L * (double)k / (double)r;
+  branch_c64_t value = {.re = cos(angle), .im = sin(angle)};
+  value.radius = qsop_phase_error(r, target_mode, residue, value.re, value.im, DBL_EPSILON);
+  return value;
 }
 
 static branch_c64_t branch_phase_lookup(branch_phase_cache_t *cache, uint64_t residue) {
@@ -3775,9 +3757,11 @@ static branch_c64_t branch_phase_lookup(branch_phase_cache_t *cache, uint64_t re
     return branch_phase_compute(cache->r, cache->target_mode, residue);
   }
   size_t idx = (size_t)(branch_hash_u64(residue) & (uint64_t)(cache->cap - 1U));
-  while (cache->used[idx] != 0) {
+  while (cache->keys[idx] != 0) {
     if (cache->keys[idx] == residue) {
-      return (branch_c64_t){cache->re[idx], cache->im[idx], 0};
+      return (branch_c64_t){.re = cache->values[idx].re,
+                            .im = cache->values[idx].im,
+                            .radius = cache->values[idx].radius};
     }
     idx = (idx + 1U) & (cache->cap - 1U);
   }
@@ -3785,13 +3769,10 @@ static branch_c64_t branch_phase_lookup(branch_phase_cache_t *cache, uint64_t re
   if (cache->len * 10U >= cache->cap * 7U) {
     return value;
   }
-  cache->used[idx] = 1U;
   cache->keys[idx] = residue;
-  /* The cache itself stores double-precision phases (magnitude always 1, so this
-   * narrowing never risks overflow) -- only the amplitude-carrying branch_c64_t
-   * values need long double range. */
-  cache->re[idx] = (double)value.re;
-  cache->im[idx] = (double)value.im;
+  cache->values[idx].re = (double)value.re;
+  cache->values[idx].im = (double)value.im;
+  cache->values[idx].radius = value.radius;
   cache->len++;
   return value;
 }
@@ -3882,14 +3863,9 @@ static bool branch_amp_cache_find(const branch_amp_cache_t *cache, const qsop_re
 }
 
 static bool branch_amp_cache_store(branch_amp_cache_t *cache, const qsop_residual_t *residual,
-                                   branch_c64_t amp, long double numeric_error_bound,
-                                   uint64_t search_nodes, qsop_error_t *error) {
-  if (qsop_residual_active_vars(residual) < cache->min_vars) {
-    return true;
-  }
+                                   branch_c64_t amp, uint64_t search_nodes, qsop_error_t *error) {
   branch_amp_cache_entry_t entry = {
       .amp = amp,
-      .numeric_error_bound = numeric_error_bound,
       .search_nodes = search_nodes,
       .next = SIZE_MAX,
   };
@@ -3947,6 +3923,22 @@ static void merge_single_mode_stats(qsop_solve_stats_t *stats,
                           delegated->rankwidth_streaming_join_events);
   qsop_add_saturating_u64(&stats->rankwidth_twist_join_events,
                           delegated->rankwidth_twist_join_events);
+  qsop_add_saturating_u64(&stats->rankwidth_predicted_tripartite_join_events,
+                          delegated->rankwidth_predicted_tripartite_join_events);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_join_events,
+                          delegated->rankwidth_tripartite_join_events);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_coordinate_ns,
+                          delegated->rankwidth_tripartite_coordinate_ns);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_compile_ns,
+                          delegated->rankwidth_tripartite_compile_ns);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_transform_ns,
+                          delegated->rankwidth_tripartite_transform_ns);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_product_ns,
+                          delegated->rankwidth_tripartite_product_ns);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_vectorized_ops,
+                          delegated->rankwidth_tripartite_simd_vectorized_ops);
+  qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_scalar_fallback_ops,
+                          delegated->rankwidth_tripartite_simd_scalar_fallback_ops);
   qsop_add_saturating_u64(&stats->rankwidth_predicted_solve_ns,
                           delegated->rankwidth_predicted_solve_ns);
   qsop_add_saturating_u64(&stats->rankwidth_predicted_pairwise_join_events,
@@ -4067,9 +4059,10 @@ static uint64_t branch_treewidth_delegate_peak_bytes(uint32_t width) {
 
 static bool branch_single_mode_delegate_component(
     const qsop_instance_t *sub, uint32_t max_vars, uint32_t target_mode,
-    const qsop_branch_single_mode_options_t *options, bool fail_on_refusal, bool *out_delegated,
-    qsop_amplitude_t *out, qsop_solve_stats_t *io_stats, branch_delegate_miss_t *out_miss,
-    qsop_error_t *error) {
+    const qsop_branch_single_mode_options_t *options,
+    qsop_rankwidth_single_kernel_t rankwidth_kernel, bool fail_on_refusal, bool *out_delegated,
+    qsop_amplitude_t *out, bool *used_tripartite, qsop_solve_stats_t *io_stats,
+    branch_delegate_miss_t *out_miss, qsop_error_t *error) {
   if (out_delegated != NULL) {
     *out_delegated = false;
   }
@@ -4077,9 +4070,13 @@ static bool branch_single_mode_delegate_component(
     *out_miss = BRANCH_DELEGATE_MISS_NONE;
   }
   *out = (qsop_amplitude_t){0};
+  *used_tripartite = false;
 
   if (sub->nvars == 0) {
-    branch_root_of_unity(sub->r, target_mode, sub->constant % sub->r, &out->re, &out->im);
+    const uint64_t k = sub->constant % sub->r;
+    qsop_root_of_unity_l(sub->r, target_mode, k, &out->re, &out->im);
+    out->numeric_error_bound =
+        qsop_phase_error(sub->r, target_mode, k, out->re, out->im, LDBL_EPSILON);
     if (out_delegated != NULL) {
       *out_delegated = true;
     }
@@ -4167,7 +4164,7 @@ static bool branch_single_mode_delegate_component(
       branch_qpf_applicability(sub, &policy, 0, false, target_mode, qpf_budget);
   const uint64_t qpf_est = branch_qpf_estimate_ns(&policy, qpf.applicable, qpf.term_sum);
   const qsop_rankwidth_decomposition_options_t rankwidth_options = {
-      .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO,
+      .kernel = rankwidth_kernel,
       .precision = options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE
                        ? QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE
                        : QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
@@ -4248,7 +4245,7 @@ static bool branch_single_mode_delegate_component(
   bool used_qpf = false;
   qsop_solve_stats_t delegated = {0};
   const qsop_rankwidth_single_mode_options_t rankwidth_solve_options = {
-      .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO,
+      .kernel = rankwidth_kernel,
       .memory_budget_bytes = mem_budget_bytes,
       .qpf_max_terms = qpf_budget,
       .simd = options->simd,
@@ -4353,6 +4350,7 @@ static bool branch_single_mode_delegate_component(
     free(stats_order);
   }
   if (ok) {
+    *used_tripartite = delegated.rankwidth_tripartite_join_events != 0;
     if (used_qpf || delegated.treewidth_delegations != 0 || delegated.rankwidth_delegations != 0) {
       if (out_delegated != NULL) {
         *out_delegated = true;
@@ -4487,22 +4485,16 @@ static bool branch_edge_free_single_mode(const qsop_residual_t *residual,
     if (!qsop_residual_var_active(residual, v)) {
       continue;
     }
-    const uint64_t unary = qsop_residual_unary(residual, v) % r;
-    branch_c64_t factor = c64_zero();
-    if (unary == 0) {
-      factor = (branch_c64_t){1.0L, 0.0L, 1}; /* 2 = 1 * 2^1 */
-    } else if ((r & 1U) == 0 && unary == r / 2U && (state->target_mode & 1U) != 0) {
-      *out = c64_zero();
-      qsop_add_saturating_u64(&state->leaves, assignment_count(qsop_residual_active_vars(residual)));
-      qsop_trace_emit_elapsed(state->trace, "branch.single.edge_free", state->depth,
-                              qsop_residual_active_vars(residual), edge_free_start);
-      return true;
+    const uint64_t unary = qsop_residual_unary(residual, v);
+    const uint64_t phase = qsop_mod_mul_u64(state->target_mode, unary, r);
+    if (phase == 0) {
+      z.exp++;
+    } else if ((r & 1U) == 0 && phase == r / 2U) {
+      z = c64_zero();
+      break;
     } else {
-      const branch_c64_t phase = branch_phase_lookup(&state->phase_cache, unary);
-      factor = c64_normalize((branch_c64_t){1.0L + phase.re, phase.im, phase.exp});
+      z = c64_mul(z, c64_add(c64_one(), branch_phase_lookup(&state->phase_cache, unary % r)));
     }
-    z = c64_mul(z, factor);
-    c64_accum_error(1, &state->numeric_error_bound);
   }
   *out = z;
   qsop_add_saturating_u64(&state->leaves, assignment_count(qsop_residual_active_vars(residual)));
@@ -4523,7 +4515,18 @@ static bool branch_solve_component_single_mode(const qsop_instance_t *sub,
   frame.vars_at_last_delegate_probe = 0U;
   frame.edges_at_last_delegate_probe = 0U;
   state->depth++;
-  const bool ok = branch_sum_rec_single_mode(component_residual, state, false, frame, out, error);
+  const uint64_t nodes = state->nodes, conditioning_nodes = state->conditioning_nodes;
+  const bool conditioning_diagnosed = state->conditioning_diagnosed;
+  bool ok = branch_sum_rec_single_mode(component_residual, state, false, frame, out, error);
+  if (ok && out->used_tripartite && !c64_is_zero(*out) && hypotl(out->re, out->im) <= out->radius) {
+    /* Give the original routes the component's full search budget. */
+    state->nodes = nodes;
+    state->conditioning_nodes = conditioning_nodes;
+    state->conditioning_diagnosed = conditioning_diagnosed;
+    state->legacy_rankwidth = true;
+    ok = branch_sum_rec_single_mode(component_residual, state, false, frame, out, error);
+    state->legacy_rankwidth = false;
+  }
   state->depth--;
   qsop_residual_free(component_residual);
   return ok;
@@ -4558,6 +4561,7 @@ static bool branch_sum_components_single_mode(qsop_residual_t *residual,
   }
 
   branch_c64_t acc = branch_phase_lookup(&state->phase_cache, qsop_residual_constant(residual));
+  uint32_t remaining = qsop_residual_active_vars(residual);
   for (uint32_t c = 0; c < ncomponents; c++) {
     qsop_instance_t sub = {0};
     branch_c64_t part = c64_zero();
@@ -4568,13 +4572,11 @@ static bool branch_sum_components_single_mode(qsop_residual_t *residual,
       return false;
     }
     acc = c64_mul(acc, part);
-    c64_accum_error(1, &state->numeric_error_bound);
+    remaining -= sub.nvars;
     free_subinstance(&sub);
-    /* The amplitude is the product over components, so one exactly-zero factor -- which the
-     * propagation conflict rule produces often -- decides the whole node. Amplitudes are never
-     * rounded to zero (c64_normalize leaves a zero alone and never underflows a nonzero), so this
-     * only fires on an exact algebraic zero. */
-    if (c64_is_zero(acc)) {
+    if (acc.re == 0 && acc.im == 0) {
+      /* Each assignment to the remaining variables contributes a unit phase. */
+      acc.radius = qsop_scale_radius(acc.radius, remaining > INT_MAX ? INT_MAX : (int)remaining);
       break;
     }
   }
@@ -4620,9 +4622,7 @@ static bool branch_try_qpf_terminal_single_mode(qsop_residual_t *residual,
   }
   const branch_c64_t phase =
       branch_phase_lookup(&state->phase_cache, qsop_residual_constant(residual));
-  *out = c64_mul(phase, c64_normalize((branch_c64_t){
-                            amplitude.re, amplitude.im, amplitude.scale_exp2}));
-  state->numeric_error_bound += amplitude.numeric_error_bound;
+  *out = c64_mul(phase, c64_from_amplitude(&amplitude, false));
   if (state->stats != NULL) {
     state->stats->qpf_decompositions += qpf_stats.qpf_decompositions;
     state->stats->qpf_terms += qpf_stats.qpf_terms;
@@ -4678,9 +4678,13 @@ static bool branch_try_single_mode_delegate(qsop_residual_t *residual,
   const bool fail_on_refusal =
       state->fallback == QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY &&
       !state->diagnose_conditioning;
+  const qsop_rankwidth_single_kernel_t rankwidth_kernel =
+      state->legacy_rankwidth ? RW_SINGLE_KERNEL_LEGACY_AUTO : QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO;
+  bool used_tripartite;
   const bool ok = branch_single_mode_delegate_component(
-      &sub, state->max_vars, state->target_mode, &delegate_options, fail_on_refusal, out_delegated,
-      &delegated_amp, state->stats, &state->last_delegate_miss, error);
+      &sub, state->max_vars, state->target_mode, &delegate_options, rankwidth_kernel,
+      fail_on_refusal, out_delegated, &delegated_amp, &used_tripartite, state->stats,
+      &state->last_delegate_miss, error);
   if (state->stats != NULL) {
     state->stats->branch_last_delegate_miss = (uint32_t)state->last_delegate_miss;
   }
@@ -4689,13 +4693,9 @@ static bool branch_try_single_mode_delegate(qsop_residual_t *residual,
     return ok;
   }
 
-  branch_c64_t amp =
-      c64_normalize((branch_c64_t){delegated_amp.re, delegated_amp.im, delegated_amp.scale_exp2});
   const branch_c64_t constant =
       branch_phase_lookup(&state->phase_cache, qsop_residual_constant(residual));
-  *out = c64_mul(constant, amp);
-  state->numeric_error_bound += delegated_amp.numeric_error_bound;
-  c64_accum_error(2, &state->numeric_error_bound);
+  *out = c64_mul(constant, c64_from_amplitude(&delegated_amp, used_tripartite));
   return true;
 }
 
@@ -4707,7 +4707,7 @@ static bool branch_single_mode_cache_lookup(branch_single_mode_state_t *state,
   }
   const branch_amp_cache_entry_t *entry = NULL;
   branch_amp_cache_find(&state->amp_cache, residual, &entry);
-  if (entry == NULL) {
+  if (entry == NULL || (state->legacy_rankwidth && entry->amp.used_tripartite)) {
     state->cache_misses++;
     return false;
   }
@@ -4715,12 +4715,10 @@ static bool branch_single_mode_cache_lookup(branch_single_mode_state_t *state,
   if (entry->search_nodes > 1U) {
     qsop_add_saturating_u64(&state->cache_avoided_nodes, entry->search_nodes - 1U);
   }
-  state->numeric_error_bound += entry->numeric_error_bound;
   /* Entries are stored constant-free (see residual_cache_key_t); re-apply this residual's own
    * constant as the unit-modulus phase omega^constant that it is. */
   *out = c64_mul(entry->amp,
                  branch_phase_lookup(&state->phase_cache, qsop_residual_constant(residual)));
-  c64_accum_error(1, &state->numeric_error_bound);
   return true;
 }
 
@@ -4872,7 +4870,6 @@ static bool branch_solve_cutset_node(qsop_residual_t *residual,
   }
   if (ok) {
     *out = c64_add(child_amp[0], child_amp[1]);
-    c64_accum_error(1, &state->numeric_error_bound);
   }
   branch_cutset_candidate_free(&candidate);
   return ok;
@@ -4893,7 +4890,6 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
   }
 
   const uint64_t subtree_start_nodes = state->nodes;
-  const long double subtree_start_error = state->numeric_error_bound;
   bool ok = true;
   if (qsop_residual_active_vars(residual) == 0) {
     state->leaves++;
@@ -4994,7 +4990,6 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
             }
             if (ok) {
               *out = c64_add(amp0, amp1);
-              c64_accum_error(1, &state->numeric_error_bound);
             }
           }
         }
@@ -5006,24 +5001,18 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
   }
 
   const uint64_t subtree_nodes = state->nodes - subtree_start_nodes + 1U;
-  const long double subtree_error = state->numeric_error_bound - subtree_start_error;
-  /* Store the constant-free amplitude: *out carries this residual's omega^constant, and the key
-   * does not. Dividing it out is one multiply by the conjugate phase, charged to the entry's own
-   * error bound rather than the caller's, since *out itself is returned untouched. */
-  const branch_c64_t cached = c64_mul(
-      *out, c64_conj(branch_phase_lookup(&state->phase_cache, qsop_residual_constant(residual))));
-  long double cached_error = subtree_error;
-  c64_accum_error(1, &cached_error);
-  if (qsop_residual_active_vars(residual) <= state->max_fallback_vars) {
-    if (!branch_amp_cache_store(&state->amp_cache, residual, cached, cached_error, subtree_nodes,
-                                error)) {
+  if (qsop_residual_active_vars(residual) >= state->amp_cache.min_vars &&
+      qsop_residual_active_vars(residual) <= state->max_fallback_vars) {
+    /* The cache key omits the constant. Rotate its phase out of the stored amplitude. */
+    const branch_c64_t phase =
+        branch_phase_lookup(&state->phase_cache, qsop_residual_constant(residual));
+    if (!branch_amp_cache_store(&state->amp_cache, residual, c64_mul(*out, c64_conj(phase)),
+                                subtree_nodes, error)) {
       return false;
     }
-    if (qsop_residual_active_vars(residual) >= state->amp_cache.min_vars) {
-      state->cache_stores++;
-      qsop_trace_emit(state->trace, "branch.single.cache_store", state->depth,
-                      (uint64_t)state->amp_cache.len, 0);
-    }
+    state->cache_stores++;
+    qsop_trace_emit(state->trace, "branch.single.cache_store", state->depth,
+                    (uint64_t)state->amp_cache.len, 0);
   }
   return true;
 }
@@ -5147,7 +5136,7 @@ static bool branch_solve_single_mode_residual(const qsop_instance_t *qsop, uint3
     out->re = amp.re;
     out->im = amp.im;
     out->scale_exp2 = amp.exp;
-    out->numeric_error_bound = state.numeric_error_bound;
+    out->numeric_error_bound = qsop_scale_radius(amp.radius, amp.exp);
   } else if (stats != NULL && stats->termination_reason == QSOP_SOLVE_TERMINATION_NONE) {
     branch_single_mode_set_failure(&state, residual, QSOP_SOLVE_TERMINATION_OTHER_ERROR, 0U);
   }
