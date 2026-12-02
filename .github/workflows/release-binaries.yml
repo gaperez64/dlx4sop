@@ -24,7 +24,7 @@ jobs:
           - os: ubuntu-24.04
             target: linux-x86_64
             simd: auto
-          - os: macos-14
+          - os: macos-15
             target: macos-arm64
             simd: neon
 
