@@ -9,6 +9,7 @@ layout stats appear in --format stats output.
 Usage: python3 tests/test_rankwidth_join_strategy.py <sop-solve>
 """
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -575,7 +576,7 @@ def check_edge_free_certificates(sop_solve):
                 assert Decimal(fields["amplitude_re"]) == 1 << (n - norm // 2), fields
                 assert Decimal(fields["amplitude_im"]) == Decimal(fields["numeric_error_bound"]) == 0
                 continue
-            scale = Decimal(1 << (norm // 2))
+            scale = Decimal(2) ** (norm // 2)
             if norm % 2:
                 scale *= Decimal(2).sqrt()
             # Compare in raw sum units, where the certificate is expressed.
@@ -642,8 +643,12 @@ def check_dense_nonzero_pair_limit(sop_solve):
 
 
 def check_dense_high_parent_rank(sop_solve):
+    # Stats use LDBL_DECIMAL_DIG regardless of the solver's precision.
+    digits = int(os.environ.get("DLX4SOP_TEST_LDBL_DECIMAL_DIG", "17"))
     # Each path contributes four. Rank 16 must fit in the same budget as main.
     for k, budget in ((16, ["--rankwidth-memory-budget-bytes", "65536"]), (33, [])):
+        exact = Decimal(4 ** k)
+        rounded = Decimal(f"{exact:.{digits}g}")
         qsop = f"p qsop-sign 4 {4 * k} {3 * k}\nn 0\ncst 0\n"
         for i in range(k):
             a, c = 2 * i, 2 * k + 2 * i
@@ -658,7 +663,7 @@ def check_dense_high_parent_rank(sop_solve):
             fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
             assert int(fields["rankwidth_dense_join_events"]) == 4 * k - 1, fields
             assert int(fields["rankwidth_cutrank_width"]) == k, fields
-            assert Decimal(fields["amplitude_re"]) == 4 ** k, fields
+            assert Decimal(fields["amplitude_re"]) in (exact, rounded), fields
             assert Decimal(fields["amplitude_im"]) == 0, fields
 
 

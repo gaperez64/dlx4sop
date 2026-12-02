@@ -719,6 +719,7 @@ if python3.found()
       sop_solve.full_path(),
     ],
     depends: sop_solve,
+    env: ['DLX4SOP_TEST_LDBL_DECIMAL_DIG=' + cc.get_define('LDBL_DECIMAL_DIG', prefix: '#include <float.h>')],
     timeout: 120,
   )
   test(

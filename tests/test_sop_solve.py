@@ -491,7 +491,7 @@ def run_count_table_amplitude_above_long_double_range(exe: pathlib.Path) -> None
         ctx.prec = 100
         exact = 1 / Decimal(2).sqrt()
         distance = ((re - exact)**2 + (im - exact)**2).sqrt()
-        assert distance < Decimal("1e-12") and distance * (1 << n) <= radius, fields
+        assert distance < Decimal("1e-12") and distance * Decimal(2) ** n <= radius, fields
         if "DLX4SOP_TEST_LDBL_MAX_EXP" in os.environ:
             assert radius.is_finite(), fields
 
