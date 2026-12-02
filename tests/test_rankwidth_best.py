@@ -36,9 +36,9 @@ def run_solver(exe: pathlib.Path, qsop_text: str, generator: str,
 
 
 def run_single_best(exe: pathlib.Path, qsop_text: str, kernel: str,
-                    search: str, budget: int = 0) -> subprocess.CompletedProcess:
+                    search: str, budget: int = 0, *, max_vars: int = 64) -> subprocess.CompletedProcess:
     args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
-            "--max-vars", "64", "--rankwidth-generate", "best",
+            "--max-vars", str(max_vars), "--rankwidth-generate", "best",
             "--rankwidth-single-kernel", kernel, "--rankwidth-best-search", search,
             "--rankwidth-memory-budget-bytes", str(budget), "--format", "stats", "-"]
     return subprocess.run(args, input=qsop_text, capture_output=True, text=True)
@@ -163,14 +163,17 @@ def test_single_best_budget(exe: pathlib.Path) -> None:
 
 
 def test_tripartite_best_uses_elimination_tree(exe: pathlib.Path) -> None:
-    # Four interleaved paths have expensive input-order cuts and cheap elimination-tree cuts.
-    edges = [f"e {i} {i + 4}" for i in range(60)]
-    graph = "\n".join(["p qsop-sign 8 64 60", "n 0", "cst 0", *edges]) + "\n"
-    result = run_single_best(exe, graph, "tripartite", "progressive")
+    # Interleaved paths give the sparse attempt about 250 ms and keep the packed candidates
+    # outside the budget. The sparse tree still has width 1.
+    n, paths = 384, 13
+    edges = [f"e {i} {i + paths}" for i in range(n - paths)]
+    graph = "\n".join([f"p qsop-sign 8 {n} {len(edges)}", "n 0", "cst 0", *edges]) + "\n"
+    result = run_single_best(exe, graph, "tripartite", "progressive", max_vars=n)
     assert result.returncode == 0, result.stderr
     stats = parse_stats(result.stdout)
-    assert int(stats["rankwidth_cutrank_width"]) == 1
-    assert int(stats["rankwidth_tripartite_join_events"]) == 63
+    assert int(stats["rankwidth_planner_candidates"]) == 3, stats
+    assert int(stats["rankwidth_cutrank_width"]) == 1, stats
+    assert int(stats["rankwidth_tripartite_join_events"]) == n - 1
 
 
 def test_tripartite_best_keeps_min_fill_cut(exe: pathlib.Path) -> None:

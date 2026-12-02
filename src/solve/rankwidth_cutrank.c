@@ -43,8 +43,8 @@ bool rw_refuse_large_modulus(const qsop_instance_t *qsop, qsop_error_t *error) {
   }
   return true;
 }
-static uint64_t *adjacency_bitsets(const qsop_instance_t *qsop, size_t words, uint64_t deadline,
-                                   qsop_error_t *error) {
+uint64_t *rw_adjacency_bitsets_until(const qsop_instance_t *qsop, size_t words, uint64_t deadline,
+                                     qsop_error_t *error) {
   uint64_t *adj = calloc((qsop->nvars == 0 ? 1U : qsop->nvars) * words, sizeof(*adj));
   if (adj == NULL) {
     qsop_set_error(error, "out of memory while allocating rankwidth adjacency bitsets");
@@ -61,11 +61,11 @@ static uint64_t *adjacency_bitsets(const qsop_instance_t *qsop, size_t words, ui
   return adj;
 }
 uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error) {
-  return adjacency_bitsets(qsop, words, 0U, error);
+  return rw_adjacency_bitsets_until(qsop, words, 0U, error);
 }
-static uint32_t cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
-                                 const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
-                                 uint64_t deadline, qsop_error_t *error) {
+uint32_t rw_cut_rank_bitsets_until(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
+                                   const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
+                                   uint64_t deadline, qsop_error_t *error) {
   uint64_t *rows = calloc((nvars == 0 ? 1U : nvars) * words, sizeof(*rows));
   if (rows == NULL) {
     qsop_set_error(error, "out of memory while computing rankwidth cut rank");
@@ -95,7 +95,7 @@ static uint32_t cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint
 uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
                              const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
                              qsop_error_t *error) {
-  return cut_rank_bitsets(nvars, adj, left, right, words, stats, 0U, error);
+  return rw_cut_rank_bitsets_until(nvars, adj, left, right, words, stats, 0U, error);
 }
 uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposition,
                                 const uint64_t *adj, qsop_solve_stats_t *stats,
@@ -304,7 +304,7 @@ bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
     goto cache;
   }
 
-  uint64_t *adj = adjacency_bitsets(qsop, decomposition->words, deadline, error);
+  uint64_t *adj = rw_adjacency_bitsets_until(qsop, decomposition->words, deadline, error);
   if (adj == NULL) {
     return false;
   }
@@ -339,8 +339,8 @@ bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
       const uint64_t *left = node_vars_const(decomposition, node_id);
       qsop_bitset_copy(right, all, decomposition->words);
       qsop_bitset_and_not(right, left, decomposition->words);
-      cut_rank = cut_rank_bitsets(decomposition->nvars, adj, left, right, decomposition->words,
-                                  NULL, deadline, error);
+      cut_rank = rw_cut_rank_bitsets_until(decomposition->nvars, adj, left, right,
+                                           decomposition->words, NULL, deadline, error);
       if (cut_rank == UINT32_MAX) {
         ok = false;
         break;
@@ -368,7 +368,7 @@ bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
       const uint64_t right_count = rw_binary_signature_bound(cut_ranks[node->right]);
       const uint64_t pairs = qsop_saturating_mul_u64(left_count, right_count);
       score.join_pair_forecast = qsop_saturating_add_u64(score.join_pair_forecast, pairs);
-      const uint32_t crossing_rank = cut_rank_bitsets(
+      const uint32_t crossing_rank = rw_cut_rank_bitsets_until(
           decomposition->nvars, adj, node_vars_const(decomposition, node->left),
           node_vars_const(decomposition, node->right), decomposition->words, NULL, deadline, error);
       if (crossing_rank == UINT32_MAX) {

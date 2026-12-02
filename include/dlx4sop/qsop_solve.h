@@ -332,7 +332,7 @@ typedef struct qsop_rankwidth_single_mode_options {
  * rankwidth delegation. */
 typedef enum qsop_branch_rw_source {
   QSOP_BRANCH_RW_SOURCE_NONE,           /* never attempt rankwidth delegation */
-  QSOP_BRANCH_RW_SOURCE_AUTO,           /* CLI default: derive from treewidth elimination tree */
+  QSOP_BRANCH_RW_SOURCE_AUTO,           /* CLI default: elimination tree and affordable BEST */
   QSOP_BRANCH_RW_SOURCE_NATIVE,         /* use min-fill-cut (original behavior) */
   QSOP_BRANCH_RW_SOURCE_FROM_TREEWIDTH, /* derive from treewidth elimination tree */
   QSOP_BRANCH_RW_SOURCE_BOTH,           /* try both; keep better forecast */
@@ -538,13 +538,13 @@ typedef struct qsop_branch_policy {
   uint64_t C_rw_table;           /* ns per rw table entry (default 80) */
   uint64_t C_rw_join;            /* ns per rw join pair (default 40) */
   uint64_t C_rw_sig;             /* ns per rw signature (default 2000) */
-  /* ns per treewidth DP table entry touched, summed over all elimination steps (default 4). */
+  /* ns per treewidth DP entry across the elimination order (count 4, single-Fourier 16). */
   uint64_t C_tw_table;
   /* The cost of *deciding*, not of solving. Answering "would rankwidth beat treewidth?" means
    * generating a rank decomposition and measuring the cut rank at every node of it -- O(nvars^2 *
    * words) of bitset work. On a large component that dwarfs the treewidth solve it is trying to
    * improve on: a 14k-variable, width-16 instance spent over 100s probing a 3s treewidth solve.
-   * This is the ns per (nvars * nvars * ceil(nvars/64)) unit (default 2). */
+   * Nanoseconds per nvars^2 * ceil(nvars/64) unit (count 2, single-Fourier 8). */
   uint64_t C_rw_probe;
   double rw_min_speedup;         /* select rw only when rw_est * speedup < tw_est (default 1.1) */
   uint64_t rw_memory_penalty_ns; /* extra cost added to rw estimate for memory risk (default 0) */
@@ -577,12 +577,9 @@ bool qsop_solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,
                        const qsop_branch_solve_options_t *options, qsop_result_t **out,
                        qsop_solve_stats_t *stats, qsop_error_t *error);
 
-/* True when the branch backend's shared cost model makes treewidth the clear choice over rankwidth
- * for a single-Fourier component of the given prefix cut-rank / DP work; used by the CLI auto
- * dispatch to decide whether the whole-instance direct treewidth path is safe to take (else the
- * branch recursion probes rankwidth and the cost model decides). Natural-order prefix cut-rank is
- * not a lower bound on generated decompositions, so it only distinguishes rank zero from a graph
- * whose generated width may optimistically be one. */
+/* Compare single-Fourier treewidth work with the cost of a rank-width probe and a
+ * lower bound on join work. A nonzero prefix cut-rank prices one minimum-cost join per
+ * internal node. The CLI can take the direct treewidth path when this returns true. */
 bool qsop_branch_single_treewidth_clearly_preferred(uint32_t prefix_cut_rank, uint32_t nvars,
                                                     uint64_t treewidth_dp_work,
                                                     const qsop_branch_policy_t *policy);
@@ -659,7 +656,8 @@ typedef struct qsop_branch_single_mode_options {
    * instead of being branched on. Zero selects the built-in caps; any other value is used
    * verbatim, so a cap of 1 forces the residual recursion for everything wider than a path --
    * which is how the differential guards reach the recursion and its cache at all, since a small
-   * random component otherwise always delegates on the first probe. */
+   * random component otherwise always delegates on the first probe. In single-Fourier AUTO,
+   * a zero rankwidth cap can admit wider candidates through time and live-memory forecasts. */
   uint32_t treewidth_delegate_max_width;
   uint32_t rankwidth_delegate_max_width;
 

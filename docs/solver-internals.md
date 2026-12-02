@@ -85,8 +85,8 @@ For each connected residual, dispatch proceeds as follows:
 1. Apply enabled exact reductions and consult the residual cache.
 2. Evaluate variable-free and edge-free terminals.
 3. Split disconnected support graphs and combine component results.
-4. Compute QPF applicability, the treewidth estimate, and an optimistic
-   rank-width estimate that includes probe cost.
+4. Compute QPF applicability and forecast the treewidth and rank-width costs.
+   The first rank-width estimate includes the cost of the probe.
 5. Generate a rank decomposition only if the shared route chooser says the
    optimistic rank-width estimate wins. Call the same chooser again with the
    measured rank-width forecast.
@@ -105,10 +105,11 @@ resource controls.
 | Delegate | Count-table or all-modes path | Single-Fourier path |
 | --- | --- | --- |
 | treewidth | min-fill width at most 14, plus a width-18 root fast path through 2500 variables | min-fill width at most 26, DP work at most `4.0e9`, and forecast memory at most 12 GiB |
-| rank-width | generated cut-rank at most 12 | generated cut-rank at most 12 |
+| rank-width | generated cut-rank at most 12 | AUTO checks live memory and work on wider cuts. Other sources use a cut-rank limit of 12 |
 
-The single-Fourier CLI fast path sends a root of width 25 or less straight to
-treewidth. Width 26 enters the branch path. Treewidth follows the
+The single-Fourier CLI fast path takes treewidth on a root of width 25 or
+less if the forecast rules out a rank-width probe. Width 26 enters the branch
+path. Treewidth follows the
 elimination-order convention, so a width-`w` factor may contain `w + 1`
 variables. The memory forecast is `2^w * 128 bytes`. The 128-byte factor is a
 calibrated peak estimate that includes live join data. The solver rejects an
@@ -144,6 +145,7 @@ Define:
 - `Q` as the QPF stabilizer-term sum for the requested modes.
 - `P_rw = C_rw_probe * nvars^2 * ceil(nvars / 64)` as rank-decomposition probe
   cost.
+- `P_best` as the measured time spent on the optional BEST search.
 
 The estimates are
 
@@ -158,17 +160,24 @@ rw_est_count = rw_fixed_overhead_ns + rw_memory_penalty_ns
              + C_rw_sig   * S_rw
              + P_rw
 
-rw_est_single_after_probe = rw_fixed_overhead_ns + T_single
+rw_est_single = rw_fixed_overhead_ns + rw_memory_penalty_ns
+              + T_single + P_rw + P_best
 
 rank-width wins iff rw_est * rw_min_speedup < min(tw_est, qpf_est)
 ```
 
-Before the probe, the estimate includes `P_rw` and leaves out unknown join
-work. It assumes the best feasible cut-rank: zero when the natural-order prefix
-cut-rank is zero, and one otherwise. The prefix value is not a lower bound;
-another order can compress it. After the probe, the count path uses measured
-structure and the single-Fourier path uses the full join profile. The second
-comparison omits the probe cost because it has already been paid.
+Before the probe, the count path assumes the lowest possible cut-rank and
+leaves out join work. It uses the measured structure after the probe and drops
+the cost already paid. Single-Fourier budgets one minimum-cost join per internal
+node before probing and prices the selected join mix once it has a decomposition.
+AUTO starts with the elimination tree. It tries more BEST candidates when the
+cheapest available route leaves enough time to generate and score them. The
+planning budget sets a deadline, and the score for a replacement includes the
+time spent searching. If rank-width hits a resource limit, the dispatcher tries
+the remaining delegates or the configured residual fallback.
+Cuts above 12 must fit the rank-width memory forecast and cost at most the
+forecast for the default treewidth work budget. Delegate-only solves keep the
+cut-rank limit of 12 when treewidth and QPF are unavailable.
 
 The default policy is:
 
@@ -176,25 +185,23 @@ The default policy is:
 | --- | ---: |
 | `tw_fixed_overhead_ns` | 10000 |
 | `rw_fixed_overhead_ns` | 20000 |
-| `C_tw_table` | 4 |
+| `C_tw_table` | 4 on the count path, 16 on the single-Fourier path |
 | `C_rw_table` | 80 |
 | `C_rw_join` | 40 |
 | `C_rw_sig` | 2000 |
-| `C_rw_probe` | 2 |
+| `C_rw_probe` | 2 on the count path, 8 on the single-Fourier path |
 | `C_qpf_term_ns` | 250000 |
 | `qpf_fixed_overhead_ns` | 20000 |
 | `rw_min_speedup` | 1.1 |
 | `rw_memory_penalty_ns` | 0 |
 
 The fixed overheads, speedup threshold, and memory penalty have
-`--branch-tw-*` or `--branch-rw-*` flags. The five `C_*` values are private
-constants in [`branch.c`](../src/solve/branch.c).
+`--branch-tw-*` or `--branch-rw-*` flags. The default rates are private constants in [`branch.c`](../src/solve/branch.c).
 
-The CLI default `--branch-rw-source auto` derives a rank decomposition from the
-treewidth elimination tree. `from-treewidth` selects the same source explicitly,
-`native` uses `min-fill-cut`, `both` compares sources where supported, and
-`none` disables rank-width probing. The zero-initialized library API defaults
-to `none`.
+The CLI defaults to `--branch-rw-source auto`. To use only the elimination
+tree, set `from-treewidth`. The `native` source uses `min-fill-cut` and
+`both` compares sources where supported. The zero-initialized library API
+defaults to `none`, which disables rank-width probing.
 
 Treewidth preflight uses plain min-fill. The solve builds a
 `min-fill-max-degree` order only when needed, then checks width and memory
