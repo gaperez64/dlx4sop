@@ -106,6 +106,29 @@ The default build is a debug build with assertions enabled. Use
 checks at least 75 percent line coverage over production `src` files through
 `scripts/check-coverage.sh`.
 
+### Fuzzing
+
+The parser fuzzer checks that canonical QSOP text survives a round trip. The
+solver fuzzer compares treewidth and rank-width amplitudes with exact counts on
+small inputs. To give each target three minutes with the test fixtures, run
+
+```sh
+(
+  set -e
+  CC=clang meson setup build-fuzz -Dbuild_fuzzers=true -Db_sanitize=address,undefined -Db_lundef=false
+  meson compile -C build-fuzz -j 4 fuzz-qsop-parse fuzz-qsop-solve
+  mkdir -p build-fuzz/corpus
+  cp tests/golden/*.qsop build-fuzz/corpus/
+  for target in parse solve; do
+    UBSAN_OPTIONS=halt_on_error=1 build-fuzz/fuzz-qsop-$target -max_total_time=180 build-fuzz/corpus
+  done
+)
+```
+
+With GCC, configure `build-replay` with `-Dbuild_fuzzers=true`, then run
+`meson test -C build-replay --suite fuzz` to replay the fixtures through both targets.
+Run `meson setup --reconfigure build-replay` after adding, renaming or removing a fixture.
+
 ## Verification and benchmarks
 
 The [Lean 4 formalization](docs/lean/README.md) covers correctness and operation

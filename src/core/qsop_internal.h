@@ -1,10 +1,6 @@
 #ifndef DLX4SOP_QSOP_INTERNAL_H
 #define DLX4SOP_QSOP_INTERNAL_H
 
-/* Shared internal helpers duplicated verbatim (or near-verbatim) across the solver backends and
- * core translation units. Everything here is static inline: each including TU gets its own copy
- * of the code, same as before, but from one source location instead of N hand-kept ones. */
-
 #include "dlx4sop/qsop.h"
 
 #include <float.h>
@@ -12,6 +8,10 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+
+/* Reject headers above max_vars before allocating the per-variable arrays. */
+bool qsop_parse_file_bounded(FILE *file, const char *path, uint32_t max_vars, qsop_instance_t **out,
+                             qsop_error_t *error);
 
 static inline void qsop_set_error(qsop_error_t *error, const char *fmt, ...) {
   if (error == NULL) {

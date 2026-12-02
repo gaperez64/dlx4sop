@@ -1,0 +1,98 @@
+name: Weekly checks
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CC: clang-18
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz-qsop-parse, fuzz-qsop-solve]
+    steps:
+      - uses: actions/checkout@v7
+      - &install
+        name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build clang-18 libclang-rt-18-dev
+      - name: Build and fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          ASAN_OPTIONS: abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:abort_on_error=1
+        run: |
+          meson setup build -Dbuild_fuzzers=true -Db_sanitize=address,undefined -Db_lundef=false
+          meson compile -C build -j 4 "$TARGET"
+          mkdir -p build/corpus build/crashes
+          find tests -type f -name '*.qsop' -exec cp --parents -t build/corpus {} +
+          "build/$TARGET" -max_total_time=180 -timeout=10 -artifact_prefix=build/crashes/ build/corpus
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ${{ matrix.target }}-crashes
+          path: build/crashes/
+          if-no-files-found: ignore
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - *install
+      - name: Test with ASan and UBSan
+        env:
+          CC: gcc
+          ASAN_OPTIONS: halt_on_error=1:log_path=${{ runner.temp }}/sanitizer
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:log_path=${{ runner.temp }}/sanitizer
+        run: |
+          meson setup build -Dbuild_fuzzers=true -Db_sanitize=address,undefined -Db_lundef=false
+          meson compile -C build -j 4
+          meson test -C build --print-errorlogs --timeout-multiplier 3
+      - name: Check sanitizer reports from test subprocesses
+        if: ${{ !cancelled() }}
+        run: |
+          if compgen -G "$RUNNER_TEMP/sanitizer.*" > /dev/null; then
+            cat "$RUNNER_TEMP"/sanitizer.*
+            exit 1
+          fi
+
+  clang-tidy:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - *install
+      - name: Apply clang-tidy fixes and format
+        run: |
+          sudo apt-get install -y clang-tidy-18 clang-format-18
+          meson setup build -Dbuild_fuzzers=true
+          ninja -C build -j 4 version.h
+          find src include tests -name '*.c' -exec clang-tidy-18 --fix --quiet -p build {} +
+          find src include tests \( -name '*.c' -o -name '*.h' \) -exec clang-format-18 -i {} +
+      - name: Summarize remaining warnings
+        run: |
+          find src include tests -name '*.c' -exec clang-tidy-18 --quiet -p build {} + > build/tidy.log
+          echo '### Remaining clang-tidy warnings' >> "$GITHUB_STEP_SUMMARY"
+          sort -u build/tidy.log | awk '/: warning: / {print "    " $0; n++} END {if (!n) print "No warnings."}' >> "$GITHUB_STEP_SUMMARY"
+      - uses: peter-evans/create-pull-request@v8
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        with:
+          branch: automation/weekly-clang-tidy
+          title: Apply weekly clang-tidy and formatting fixes
+          commit-message: Apply weekly clang-tidy and formatting fixes
+          body: Automatic fixes from clang-tidy and clang-format.
+          add-paths: |
+            src
+            include
+            tests
