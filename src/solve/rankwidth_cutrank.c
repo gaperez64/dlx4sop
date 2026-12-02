@@ -43,21 +43,29 @@ bool rw_refuse_large_modulus(const qsop_instance_t *qsop, qsop_error_t *error) {
   }
   return true;
 }
-uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error) {
+static uint64_t *adjacency_bitsets(const qsop_instance_t *qsop, size_t words, uint64_t deadline,
+                                   qsop_error_t *error) {
   uint64_t *adj = calloc((qsop->nvars == 0 ? 1U : qsop->nvars) * words, sizeof(*adj));
   if (adj == NULL) {
     qsop_set_error(error, "out of memory while allocating rankwidth adjacency bitsets");
     return NULL;
   }
   for (uint32_t e = 0; e < qsop->nedges; e++) {
+    if (e % 256U == 0U && qsop_deadline_expired(deadline)) {
+      free(adj);
+      return NULL;
+    }
     qsop_bitset_set(qsop_bitset_row(adj, words, qsop->edge_u[e]), qsop->edge_v[e]);
     qsop_bitset_set(qsop_bitset_row(adj, words, qsop->edge_v[e]), qsop->edge_u[e]);
   }
   return adj;
 }
-uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
-                             const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
-                             qsop_error_t *error) {
+uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error) {
+  return adjacency_bitsets(qsop, words, 0U, error);
+}
+static uint32_t cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
+                                 const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
+                                 uint64_t deadline, qsop_error_t *error) {
   uint64_t *rows = calloc((nvars == 0 ? 1U : nvars) * words, sizeof(*rows));
   if (rows == NULL) {
     qsop_set_error(error, "out of memory while computing rankwidth cut rank");
@@ -66,6 +74,10 @@ uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
   uint32_t nrows = 0;
   for (uint32_t v = 0; v < nvars; v++) {
+    if (v % 64U == 0U && qsop_deadline_expired(deadline)) {
+      free(rows);
+      return UINT32_MAX;
+    }
     if (qsop_bitset_get(left, v)) {
       const uint64_t *source = qsop_bitset_const_row(adj, words, v);
       uint64_t *target = qsop_bitset_row(rows, words, nrows++);
@@ -74,9 +86,16 @@ uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t
     }
   }
   note_rankwidth_bitset_ops(stats, simd, words, nrows);
-  const uint32_t rank = qsop_gf2_rank_bitsets_simd(rows, nrows, nvars, words, simd);
+  const uint32_t rank =
+      deadline == 0U ? qsop_gf2_rank_bitsets_simd(rows, nrows, nvars, words, simd)
+                     : qsop_gf2_rank_bitsets_until(rows, nrows, nvars, words, simd, deadline);
   free(rows);
   return rank;
+}
+uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
+                             const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
+                             qsop_error_t *error) {
+  return cut_rank_bitsets(nvars, adj, left, right, words, stats, 0U, error);
 }
 uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposition,
                                 const uint64_t *adj, qsop_solve_stats_t *stats,
@@ -162,9 +181,10 @@ normalize_single_decomposition_options(const qsop_rankwidth_decomposition_option
 /* A basis of exterior cut rows gives independent linear functionals on the parent
  * signature space. Reading the child rows at these vertices gives P,Q in an
  * invertible parent coordinate system, so the profile agrees with the realized DP. */
-bool rw_structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_t words,
-                                      const uint64_t *shores[3], const uint32_t ranks[3], bool even,
-                                      rw_tripartite_profile_t *profile, qsop_error_t *error) {
+static bool structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_t words,
+                                          const uint64_t *shores[3], const uint32_t ranks[3],
+                                          bool even, rw_tripartite_profile_t *profile,
+                                          uint64_t deadline, qsop_error_t *error) {
   /* With no known rank, stop at the first row beyond the profile limit. */
   const uint32_t max_rows = RW_SIGNATURE_INDEX_BITS + 1U;
   uint32_t gen[3][RW_SIGNATURE_INDEX_BITS + 1U];
@@ -184,6 +204,10 @@ bool rw_structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_
     }
     uint32_t pivots[RW_SIGNATURE_INDEX_BITS + 1U], rank = 0;
     for (uint32_t v = 0; v < nvars && rank < limit; v++) {
+      if (v % 64U == 0U && qsop_deadline_expired(deadline)) {
+        free(rows);
+        return false;
+      }
       if (!qsop_bitset_get(shores[s], v)) {
         continue;
       }
@@ -225,16 +249,26 @@ bool rw_structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_
   return true;
 }
 
-bool rw_decomposition_single_score(const qsop_instance_t *qsop,
-                                   qsop_rankwidth_decomposition_t *decomposition,
-                                   const qsop_rankwidth_decomposition_options_t *options,
-                                   rw_decomposition_score_t *out, qsop_error_t *error) {
+bool rw_structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_t words,
+                                      const uint64_t *shores[3], const uint32_t ranks[3], bool even,
+                                      rw_tripartite_profile_t *profile, qsop_error_t *error) {
+  return structural_tripartite_profile(adj, nvars, words, shores, ranks, even, profile, 0U, error);
+}
+
+bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
+                                         qsop_rankwidth_decomposition_t *decomposition,
+                                         const qsop_rankwidth_decomposition_options_t *options,
+                                         rw_decomposition_score_t *out, uint64_t deadline,
+                                         qsop_error_t *error) {
   if (qsop == NULL || decomposition == NULL || out == NULL) {
     qsop_set_error(error, "internal error: null single-mode decomposition score argument");
     return false;
   }
   if (decomposition->nvars != qsop->nvars) {
     qsop_set_error(error, "rankwidth decomposition variable count does not match QSOP");
+    return false;
+  }
+  if (qsop_deadline_expired(deadline)) {
     return false;
   }
   const qsop_rankwidth_decomposition_options_t o = normalize_single_decomposition_options(options);
@@ -257,6 +291,7 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
   }
 
   const size_t value_size = rw_single_value_size(o.precision);
+  uint64_t join_ns = 0U;
   if (qsop->nvars == 0U || qsop->nedges == 0U) {
     /* The edge-free product never allocates a DP table. */
     *out = (rw_decomposition_score_t){
@@ -269,12 +304,15 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
     goto cache;
   }
 
-  uint64_t *adj = rw_adjacency_bitsets(qsop, decomposition->words, error);
+  uint64_t *adj = adjacency_bitsets(qsop, decomposition->words, deadline, error);
+  if (adj == NULL) {
+    return false;
+  }
   uint64_t *all = calloc(decomposition->words == 0U ? 1U : decomposition->words, sizeof(*all));
   uint64_t *right = calloc(decomposition->words == 0U ? 1U : decomposition->words, sizeof(*right));
   uint32_t *cut_ranks =
       calloc(decomposition->nnodes == 0U ? 1U : decomposition->nnodes, sizeof(*cut_ranks));
-  if (adj == NULL || all == NULL || right == NULL || cut_ranks == NULL) {
+  if (all == NULL || right == NULL || cut_ranks == NULL) {
     free(adj);
     free(all);
     free(right);
@@ -290,6 +328,10 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
   uint64_t pool_rows = 0U, live_rows = 0U;
   bool ok = true;
   for (uint32_t i = 0; i < decomposition->postorder_len; i++) {
+    if (qsop_deadline_expired(deadline)) {
+      ok = false;
+      break;
+    }
     const uint32_t node_id = decomposition->postorder[i];
     const rw_node_t *node = &decomposition->nodes[node_id];
     uint32_t cut_rank = 0U;
@@ -297,8 +339,8 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
       const uint64_t *left = node_vars_const(decomposition, node_id);
       qsop_bitset_copy(right, all, decomposition->words);
       qsop_bitset_and_not(right, left, decomposition->words);
-      cut_rank = rw_cut_rank_bitsets(decomposition->nvars, adj, left, right, decomposition->words,
-                                     NULL, error);
+      cut_rank = cut_rank_bitsets(decomposition->nvars, adj, left, right, decomposition->words,
+                                  NULL, deadline, error);
       if (cut_rank == UINT32_MAX) {
         ok = false;
         break;
@@ -326,9 +368,9 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
       const uint64_t right_count = rw_binary_signature_bound(cut_ranks[node->right]);
       const uint64_t pairs = qsop_saturating_mul_u64(left_count, right_count);
       score.join_pair_forecast = qsop_saturating_add_u64(score.join_pair_forecast, pairs);
-      const uint32_t crossing_rank = rw_cut_rank_bitsets(
+      const uint32_t crossing_rank = cut_rank_bitsets(
           decomposition->nvars, adj, node_vars_const(decomposition, node->left),
-          node_vars_const(decomposition, node->right), decomposition->words, NULL, error);
+          node_vars_const(decomposition, node->right), decomposition->words, NULL, deadline, error);
       if (crossing_rank == UINT32_MAX) {
         ok = false;
         break;
@@ -350,13 +392,15 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
         const uint64_t *shores[] = {node_vars_const(decomposition, node->left),
                                     node_vars_const(decomposition, node->right), right};
         rw_tripartite_profile_t profile;
-        const bool force = o.kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
-        if (rw_structural_tripartite_profile(adj, qsop->nvars, decomposition->words, shores, dims,
-                                             o.even_target_mode, &profile, force ? error : NULL)) {
+        const bool require_profile =
+            deadline != 0U || o.kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
+        if (structural_tripartite_profile(adj, qsop->nvars, decomposition->words, shores, dims,
+                                          o.even_target_mode, &profile, deadline,
+                                          require_profile ? error : NULL)) {
           const uint32_t product_dim = profile.p_ab + profile.p_ac + profile.p_bc + profile.g;
           rw_consider_tripartite(&join, o.kernel, dims[0], dims[1], dims[2], product_dim,
                                  workspace_limit);
-        } else if (force) {
+        } else if (require_profile) {
           ok = false;
           break;
         }
@@ -367,6 +411,7 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
       } else if (score.single_feasible) {
         score.single_predicted_ns =
             qsop_saturating_add_u64(score.single_predicted_ns, join.selected_ns);
+        join_ns = qsop_saturating_add_u64(join_ns, join.selected_ns);
       }
       live = qsop_saturating_add_u64(live, join.selected_workspace_bytes);
       if (live_rows != UINT64_MAX) {
@@ -392,7 +437,7 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
   free(all);
   free(right);
   free(cut_ranks);
-  if (!ok) {
+  if (!ok || qsop_deadline_expired(deadline)) {
     return false;
   }
   *out = score;
@@ -409,11 +454,18 @@ cache:
   decomposition->cached_single_even_target_mode = o.even_target_mode;
   decomposition->cached_single_memory_budget_bytes = o.memory_budget_bytes;
   decomposition->cached_single_predicted_ns = out->single_predicted_ns;
+  decomposition->cached_single_predicted_join_ns = out->single_feasible ? join_ns : UINT64_MAX;
   decomposition->cached_single_peak_bytes = out->single_peak_bytes;
   decomposition->cached_single_pairwise_joins = out->single_pairwise_joins;
   decomposition->cached_single_twist_joins = out->single_twist_joins;
   decomposition->cached_single_tripartite_joins = out->single_tripartite_joins;
   return true;
+}
+bool rw_decomposition_single_score(const qsop_instance_t *qsop,
+                                   qsop_rankwidth_decomposition_t *decomposition,
+                                   const qsop_rankwidth_decomposition_options_t *options,
+                                   rw_decomposition_score_t *out, qsop_error_t *error) {
+  return rw_decomposition_single_score_until(qsop, decomposition, options, out, 0U, error);
 }
 bool qsop_rankwidth_decomposition_width(const qsop_instance_t *qsop,
                                         qsop_rankwidth_decomposition_t *decomposition,

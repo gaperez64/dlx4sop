@@ -1,6 +1,7 @@
 #include "dlx4sop/bitset.h"
 
 #include "dlx4sop/simd.h"
+#include "qsop_internal.h"
 
 #include <string.h>
 
@@ -186,10 +187,14 @@ uint64_t qsop_bitset_fingerprint(const uint64_t *bits, size_t words) {
   return fingerprint;
 }
 
-uint32_t qsop_gf2_rank_bitsets_simd(uint64_t *rows, uint32_t nrows, uint32_t ncols,
-                                    size_t words, const qsop_simd_vtable_t *simd) {
+static inline uint32_t gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t ncols,
+                                        size_t words, const qsop_simd_vtable_t *simd,
+                                        uint64_t deadline) {
   uint32_t rank = 0;
   for (uint32_t col = 0; col < ncols && rank < nrows; col++) {
+    if (col % 16U == 0U && qsop_deadline_expired(deadline)) {
+      return UINT32_MAX;
+    }
     /* The column bit is fixed across all rows this iteration: hoist its word + mask out of
        the per-row loops and index rows directly (rows + r*words) instead of recomputing. */
     const size_t col_word = (size_t)(col / 64U);
@@ -220,6 +225,16 @@ uint32_t qsop_gf2_rank_bitsets_simd(uint64_t *rows, uint32_t nrows, uint32_t nco
     rank++;
   }
   return rank;
+}
+
+uint32_t qsop_gf2_rank_bitsets_until(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
+                                     const qsop_simd_vtable_t *simd, uint64_t deadline) {
+  return gf2_rank_bitsets(rows, nrows, ncols, words, simd, deadline);
+}
+
+uint32_t qsop_gf2_rank_bitsets_simd(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
+                                    const qsop_simd_vtable_t *simd) {
+  return gf2_rank_bitsets(rows, nrows, ncols, words, simd, 0U);
 }
 
 uint32_t qsop_gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words) {

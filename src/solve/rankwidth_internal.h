@@ -84,6 +84,7 @@ struct qsop_rankwidth_decomposition {
   bool cached_single_even_target_mode;
   uint64_t cached_single_memory_budget_bytes;
   uint64_t cached_single_predicted_ns;
+  uint64_t cached_single_predicted_join_ns;
   uint64_t cached_single_peak_bytes;
   uint64_t cached_single_pairwise_joins;
   uint64_t cached_single_twist_joins;
@@ -383,6 +384,11 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
                                    qsop_rankwidth_decomposition_t *decomposition,
                                    const qsop_rankwidth_decomposition_options_t *options,
                                    rw_decomposition_score_t *out, qsop_error_t *error);
+bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
+                                         qsop_rankwidth_decomposition_t *decomposition,
+                                         const qsop_rankwidth_decomposition_options_t *options,
+                                         rw_decomposition_score_t *out, uint64_t deadline,
+                                         qsop_error_t *error);
 
 static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t precision) {
   return precision == QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE ? sizeof(long double)

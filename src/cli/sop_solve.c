@@ -1,4 +1,5 @@
 #include "../core/qsop_internal.h"
+#include "../solve/rankwidth_internal.h"
 #include "../solve/trace.h"
 #include "cli_common.h"
 #include "dlx4sop/min_fill.h"
@@ -74,7 +75,8 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--rankwidth-dump PATH",
       "--rankwidth-dump-only PATH\n"
       "    Save the tree and exit before solving so you can reuse it with\n"
-      "    --rankwidth-decomposition PATH.",
+      "    --rankwidth-decomposition PATH. For single-Fourier generation,\n"
+      "    --trace csv also reports the width and join forecast.",
       "--rankwidth-mode count-table|fourier",
       "--treewidth-order min-fill|min-degree|min-fill-max-degree",
       "--qpf-max-terms N",
@@ -2428,6 +2430,19 @@ int main(int argc, char **argv) {
       if (rankwidth_dump_path != NULL) {
         ok = dump_rankwidth_decomposition(rankwidth_dump_path, single_mode_decomposition);
         if (!ok || rankwidth_dump_only) {
+          if (ok && single_mode_decomposition->single_score_cached) {
+            const qsop_rankwidth_decomposition_t *d = single_mode_decomposition;
+            qsop_trace_emit(trace_ptr, "rankwidth.cutrank_width_probe", 0, d->cached_cutrank_width,
+                            0);
+            qsop_trace_emit(trace_ptr, "rankwidth.single_predicted_join_ns", 0,
+                            d->cached_single_predicted_join_ns, 0);
+            qsop_trace_emit(trace_ptr, "rankwidth.single_predicted_peak_bytes", 0,
+                            d->cached_single_peak_bytes, 0);
+            qsop_trace_emit(trace_ptr, "rankwidth.planner_candidates", 0, d->planner_candidates, 0);
+            qsop_trace_emit(trace_ptr, "rankwidth.planner_budget_ns", 0, d->planner_budget_ns, 0);
+            qsop_trace_emit(trace_ptr, "rankwidth.planner_budget_exhaustions", 0,
+                            d->planner_budget_exhaustions, 0);
+          }
           qsop_rankwidth_decomposition_free(single_mode_decomposition);
           qsop_free(qsop);
           if (jsonl_file != NULL) {
