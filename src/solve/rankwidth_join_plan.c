@@ -189,11 +189,13 @@ static bool generator_geometry(const rw_signature_pool_t *pool, const uint32_t *
  * with 0 and one generator. In a pair loop, projection and XOR send the binary
  * sequence of pairs to a linear image: each new independent column appends a copy
  * of the previous image translated by that column. First-seen order is therefore
- * binary again. Twist and tripartite emit the parent coordinates in binary order
- * directly. Thus rows 1 << i retain the independent signatures and their witnesses. */
+ * binary again. Twist and tripartite emit the values in binary order directly.
+ * The independent signatures and witnesses are at rows 1 << i, or at i + 1
+ * when a tripartite table stores only the generators after the zero row. */
 bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *lsigs,
-                             const uint64_t *lassign, size_t llen, const uint32_t *rsigs,
-                             size_t rlen, const uint64_t *outside, rw_join_plan_t *plan) {
+                             const uint64_t *lassign, size_t llen, bool left_compact,
+                             const uint32_t *rsigs, size_t rlen, bool right_compact,
+                             const uint64_t *outside, rw_join_plan_t *plan) {
   *plan = (rw_join_plan_t){.llen = llen, .rlen = rlen};
   if (!llen || !rlen || (llen & (llen - 1)) || (rlen & (rlen - 1))) {
     return false;
@@ -205,7 +207,8 @@ bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *ls
   }
   uint32_t gen[2][RW_SIGNATURE_INDEX_BITS];
   for (uint32_t i = 0; i < plan->ldim || i < plan->rdim; i++) {
-    gen[0][i] = gen[1][i] = UINT32_C(1) << i;
+    gen[0][i] = left_compact ? i + 1U : UINT32_C(1) << i;
+    gen[1][i] = right_compact ? i + 1U : UINT32_C(1) << i;
   }
   return generator_geometry(pool, lsigs, lassign, rsigs, outside, gen, plan);
 }

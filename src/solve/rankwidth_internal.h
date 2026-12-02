@@ -157,6 +157,9 @@ typedef struct rw_fourier_table {
 typedef struct rw_complex_bound {
   long double norm, error;
 } rw_complex_bound_t;
+/* In both precisions len and cap describe the value planes. Full tables store metadata
+ * per row. In tripartite tables (NULL assignment_weights), metadata holds the zero
+ * signature and witness followed by the generators in bit order. */
 typedef struct rw_complex_table {
   rw_complex_bound_t bound;
   uint32_t *signatures;
@@ -474,8 +477,9 @@ bool rw_join_plan_build(uint32_t nvars, const rw_signature_pool_t *pool, const u
                         size_t words, rw_join_plan_t *plan, qsop_error_t *error);
 
 bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *lsigs,
-                             const uint64_t *lassign, size_t llen, const uint32_t *rsigs,
-                             size_t rlen, const uint64_t *outside, rw_join_plan_t *plan);
+                             const uint64_t *lassign, size_t llen, bool left_compact,
+                             const uint32_t *rsigs, size_t rlen, bool right_compact,
+                             const uint64_t *outside, rw_join_plan_t *plan);
 
 bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error);
 

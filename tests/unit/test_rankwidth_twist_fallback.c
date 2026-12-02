@@ -13,6 +13,8 @@ static bool building_lookups;
 static size_t lookup_bytes;
 static size_t reach_bytes;
 static size_t parent_capacity;
+static size_t tripartite_parent_bytes;
+static bool expanding_tripartite_child;
 static unsigned partial_parents;
 
 void *__real_calloc(size_t count, size_t size);
@@ -29,6 +31,12 @@ void *__wrap_calloc(size_t count, size_t size) {
     failures++;
     return NULL;
   }
+  if (expanding_tripartite_child && count == 4096 && size == sizeof(uint64_t)) {
+    /* Node 42 grows the signature pool after reconstructing 122 child rows. */
+    expanding_tripartite_child = false;
+    failures++;
+    return NULL;
+  }
   return __real_calloc(count, size);
 }
 
@@ -40,6 +48,11 @@ void *__wrap_malloc(size_t size) {
   }
   if (reach_bytes && size == reach_bytes) {
     reach_bytes = 0;
+    failures++;
+    return NULL;
+  }
+  if (tripartite_parent_bytes && size == tripartite_parent_bytes) {
+    tripartite_parent_bytes = 0;
     failures++;
     return NULL;
   }
@@ -74,7 +87,8 @@ bool __wrap_rw_tripartite_compile(uint32_t a, uint32_t b, uint32_t c, const uint
                                   qsop_error_t *error) {
   bool ok = __real_rw_tripartite_compile(a, b, c, p, q, brows, out, error);
   if (injection == TRIPARTITE_PARENT && ok && a == 6 && b == 6 && c == 10 && out->ngates) {
-    parent_capacity = 32; /* Node 43 of the circulant already has 16 rows at this growth. */
+    /* Fail the allocation for the zero witness and the ten one-word generators. */
+    tripartite_parent_bytes = (c + 1U) * sizeof(uint64_t);
   }
   return ok;
 }
@@ -207,22 +221,74 @@ static bool check_tripartite_parent(bool f64, qsop_error_t *error) {
   qsop_solve_trace_t trace = {.emit = count_event, .user = &events};
   injection = TRIPARTITE_PARENT;
   for (int traced = 0; ok && traced < 2; traced++) {
-    failures = partial_parents = 0;
+    failures = 0;
     ok = solve(&q, tree, n, 1, &options, &amp, &stats, traced ? &trace : NULL, error) &&
-         failures == 1 && partial_parents == 1 && stats.rankwidth_tripartite_join_events == 0 &&
-         amp.re == 0 && amp.im == 0 && (events > 0) == traced;
+         failures == 1 && stats.rankwidth_tripartite_join_events == 0 && amp.re == 0 &&
+         amp.im == 0 && (events > 0) == traced;
   }
   options.kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
   failures = 0;
   ok = ok && !solve(&q, tree, n, 1, &options, &amp, &stats, NULL, error) && failures == 1 &&
-       strstr(error->message, "out of memory while growing rankwidth");
+       strstr(error->message, "out of memory while allocating rankwidth tripartite table");
   injection = NONE;
   qsop_rankwidth_decomposition_free(tree);
   return ok;
 }
 
-int main(void) {
+static void arm_expansion_failure(void *user, const qsop_solve_trace_event_t *event) {
+  if (event->depth == 42 && strcmp(event->phase, "rankwidth.single_join.g") == 0) {
+    expanding_tripartite_child = true;
+  } else if (event->depth == 42 &&
+             strcmp(event->phase, "rankwidth.single_join.selected_kernel") == 0) {
+    expanding_tripartite_child = false;
+    *(bool *)user = true;
+  }
+}
+
+static bool check_tripartite_expansion(const char *qsop_path, const char *tree_path,
+                                       qsop_error_t *error) {
+  qsop_instance_t *q = NULL;
+  qsop_rankwidth_decomposition_t *tree = NULL;
+  FILE *input = fopen(qsop_path, "r");
+  FILE *decomposition = fopen(tree_path, "r");
+  bool ok =
+      input && decomposition && qsop_parse_file(input, qsop_path, &q, error) &&
+      qsop_rankwidth_decomposition_parse_file(decomposition, tree_path, q->nvars, &tree, error);
+  if (input) {
+    fclose(input);
+  }
+  if (decomposition) {
+    fclose(decomposition);
+  }
+  const qsop_rankwidth_single_mode_options_t options = {
+      .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO,
+  };
+  for (int f64 = 0; ok && f64 <= 1; f64++) {
+    typeof(qsop_solve_rankwidth_single_mode_options) *solve =
+        f64 ? qsop_solve_rankwidth_single_mode_f64_options
+            : qsop_solve_rankwidth_single_mode_options;
+    qsop_amplitude_t amp;
+    qsop_solve_stats_t stats;
+    bool selected = false;
+    qsop_solve_trace_t trace = {.emit = arm_expansion_failure, .user = &selected};
+    failures = 0;
+    ok = !solve(q, tree, q->nvars, 1, &options, &amp, &stats, &trace, error) && failures == 1 &&
+         !selected &&
+         strstr(error->message, "out of memory while growing rankwidth signature pool");
+    expanding_tripartite_child = false;
+  }
+  qsop_rankwidth_decomposition_free(tree);
+  qsop_free(q);
+  return ok;
+}
+
+int main(int argc, char **argv) {
   qsop_error_t error = {0};
+  if (argc != 3 || !check_tripartite_expansion(argv[1], argv[2], &error)) {
+    fprintf(stderr, "tripartite expansion fault injection failed (%u failures): %s\n", failures,
+            error.message);
+    return 1;
+  }
   if (!check_pair_workspace(&error)) {
     fprintf(stderr, "pair join allocated %zu lookup bytes: %s\n", lookup_bytes, error.message);
     return 1;

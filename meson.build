@@ -441,7 +441,8 @@ if cc.has_link_argument('-Wl,--wrap=calloc')
     link_args: ['-Wl,--wrap=calloc', '-Wl,--wrap=malloc',
                 '-Wl,--wrap=rw_join_plan_pair_arrays', '-Wl,--wrap=rw_twist_plan_build',
                 '-Wl,--wrap=rw_tripartite_compile'],
-  ), suite: 'unit')
+  ), args: files('tests/golden/solve_tripartite_auto.qsop',
+                 'tests/golden/solve_tripartite_auto.rwdec'), suite: 'unit')
 endif
 
 test_rankwidth_tripartite = executable(

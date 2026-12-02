@@ -272,10 +272,14 @@ The solver never uses numerical magnitude to test reachability.
 
 For a join with signature dimensions `a`, `b`, and `c`, the compiler reads
 the two parent projections and the crossing signs on pairs of basis vectors.
-Each child keeps a row for every reachable signature, including zero amplitudes.
-Rows at indices 1, 2, 4, and so on supply the basis vectors and their witnesses.
 It reduces the signed stabilizers to local factors, EPR pairs, and GHZ triples.
 It tracks one nonzero entry through the reduction to fix the scalar phase.
+
+Each child keeps a value row for every reachable signature, including zero
+amplitudes. Values stay in binary coordinate order. Full tables store basis
+metadata at indices 1, 2, 4, and so on. Tripartite tables store the zero entry
+followed by the basis signatures and witnesses. Pairwise and twist joins expand
+this compact metadata before reading individual rows.
 
 The three EPR counts set the shape of the product. For each of the `2^g` GHZ
 assignments, a `2^p_AC × 2^p_AB` matrix multiplies a `2^p_AB × 2^p_BC`

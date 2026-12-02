@@ -544,7 +544,8 @@ static int test_wide_profile(void) {
   }
   rw_signature_pool_t pool = {.bits = rows, .words = 1};
   rw_join_plan_t plan = {0};
-  if (!rw_single_join_geometry(&pool, lsigs, lassign, 1U << 12, rsigs, 1U << 11, &outside, &plan) ||
+  if (!rw_single_join_geometry(&pool, lsigs, lassign, 1U << 12, false, rsigs, 1U << 11, false,
+                               &outside, &plan) ||
       !plan.active || plan.pdim != 23) {
     return 1;
   }

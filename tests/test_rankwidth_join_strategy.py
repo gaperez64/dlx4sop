@@ -370,6 +370,7 @@ def run_tests(sop_solve, tmp):
 
     if not check_twist_auto_adoption(sop_solve, tmp):
         all_passed = False
+    check_tripartite_auto_handoff(sop_solve)
     check_single_join_trace(sop_solve, tmp)
     check_edge_free_certificates(sop_solve)
     check_dense_profile(sop_solve)
@@ -427,6 +428,37 @@ def _make_crossing_join_rwdec(k: int) -> str:
     for i in range(k):
         root = join(root, leaf(2 * k + i))
     return "\n".join([f"p rwdec {3 * k} {node} {root}"] + lines) + "\n"
+
+
+def check_tripartite_auto_handoff(sop_solve):
+    fixture = pathlib.Path(__file__).with_name("golden") / "solve_tripartite_auto"
+    qsop = fixture.with_suffix(".qsop")
+    rwdec = fixture.with_suffix(".rwdec")
+
+    def solve(kernel, precision, mode):
+        args = [sop_solve, "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                "--single-mode-precision", precision, "--rankwidth-single-kernel", kernel,
+                "--fourier-target-mode", str(mode),
+                "--rankwidth-decomposition", rwdec, "--format", "stats", "--trace", "csv", qsop]
+        result = subprocess.run(args, text=True, capture_output=True, check=True, timeout=30)
+        fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+        return fields, result.stderr
+
+    # Component (3, 13, 23) has two assignments in each even residue, so its
+    # Fourier sum vanishes at modes 1 and 2. Contraction can change the rounding.
+    for precision in ("double", "long-double"):
+        for mode in (1, 2):
+            auto, trace = solve("auto", precision, mode)
+            forced, _ = solve("tripartite", precision, mode)
+            if mode == 1:
+                # Node 42 consumes node 40's tripartite table in a streaming join.
+                assert "rankwidth.single_join.selected_kernel,40,4,0\n" in trace
+                assert "rankwidth.single_join.selected_kernel,42,0,0\n" in trace
+            for fields in (auto, forced):
+                bound = Decimal(fields["numeric_error_bound"]) / 2**10  # norm_h is 20.
+                residual = abs(Decimal(fields["amplitude_re"])) + abs(Decimal(fields["amplitude_im"]))
+                assert bound.is_finite() and residual <= bound, fields
+                assert residual < Decimal("1e-8"), fields
 
 
 def check_twist_auto_adoption(sop_solve: pathlib.Path, tmp: pathlib.Path) -> bool:
