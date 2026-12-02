@@ -404,10 +404,14 @@ test_rankwidth_qpf_join = executable(
 
 test('rankwidth qpf join unit', test_rankwidth_qpf_join, suite: 'unit', timeout: 120)
 
+decomp_wrap_args = ['-Wl,--wrap=realloc', '-Wl,--wrap=malloc', '-Wl,--wrap=clock_gettime']
+decomp_wrap = cc.has_multi_link_arguments(decomp_wrap_args)
 test_rankwidth_decomp = executable(
   'test-rankwidth-decomp',
   'tests/unit/test_rankwidth_decomp.c',
   dependencies: [dlx4sop_core_dep, threads_dep],
+  c_args: decomp_wrap ? ['-DTEST_WRAP_ALLOC'] : [],
+  link_args: decomp_wrap ? decomp_wrap_args : [],
 )
 
 test('rankwidth decomposition unit', test_rankwidth_decomp, suite: 'unit', timeout: 120)
@@ -554,7 +558,7 @@ if python3.found()
       meson.current_source_dir(),
     ],
     depends: sop_solve,
-    timeout: 120,
+    timeout: 240,
   )
   test(
     'rankwidth search',

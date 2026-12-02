@@ -58,6 +58,22 @@ static inline long double qsop_scale_component(long double x, int shift, long do
 bool qsop_parse_file_bounded(FILE *file, const char *path, uint32_t max_vars, qsop_instance_t **out,
                              qsop_error_t *error);
 
+/* On work exhaustion, returns true with a partial order and sets *exhausted. */
+bool qsop_min_fill_order_bounded(const qsop_instance_t *qsop, uint64_t work_limit,
+                                 uint64_t deadline, uint32_t *order, bool *exhausted,
+                                 qsop_error_t *error);
+
+uint64_t qsop_monotonic_ns(void);
+
+/* Zero disables the deadline. Clock failure expires a bounded attempt. */
+static inline bool qsop_deadline_expired(uint64_t deadline) {
+  return deadline != 0U && qsop_monotonic_ns() >= deadline;
+}
+
+struct qsop_simd_vtable;
+uint32_t qsop_gf2_rank_bitsets_until(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
+                                     const struct qsop_simd_vtable *simd, uint64_t deadline);
+
 static inline void qsop_set_error(qsop_error_t *error, const char *fmt, ...) {
   if (error == NULL) {
     return;

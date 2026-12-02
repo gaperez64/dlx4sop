@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for --rankwidth-generate best (picks the lowest-forecast decomposition)."""
 
+import csv
 import ctypes
 import pathlib
 import subprocess
@@ -161,6 +162,78 @@ def test_single_best_budget(exe: pathlib.Path) -> None:
         assert abs(float(stats["amplitude_re"]) - 4096) < 1e-8
 
 
+def test_tripartite_best_uses_elimination_tree(exe: pathlib.Path) -> None:
+    # Four interleaved paths have expensive input-order cuts and cheap elimination-tree cuts.
+    edges = [f"e {i} {i + 4}" for i in range(60)]
+    graph = "\n".join(["p qsop-sign 8 64 60", "n 0", "cst 0", *edges]) + "\n"
+    result = run_single_best(exe, graph, "tripartite", "progressive")
+    assert result.returncode == 0, result.stderr
+    stats = parse_stats(result.stdout)
+    assert int(stats["rankwidth_cutrank_width"]) == 1
+    assert int(stats["rankwidth_tripartite_join_events"]) == 63
+
+
+def test_tripartite_best_keeps_min_fill_cut(exe: pathlib.Path) -> None:
+    edges = [(0, 7), (0, 9), (0, 11), (1, 7), (1, 11), (2, 7),
+             (5, 10), (7, 8), (7, 10), (8, 9), (9, 11)]
+    graph = "p qsop-sign 8 12 11\nn 0\ncst 0\n" + "".join(f"e {u} {v}\n" for u, v in edges)
+    result = run_single_best(exe, graph, "tripartite", "progressive")
+    assert result.returncode == 0, result.stderr
+    stats = parse_stats(result.stdout)
+    assert int(stats["rankwidth_cutrank_width"]) == 2
+    assert int(stats["rankwidth_predicted_solve_ns"]) <= 43905
+
+
+def test_tripartite_best_bounds_dense_fill(exe: pathlib.Path) -> None:
+    n = 800
+    with tempfile.TemporaryDirectory() as scratch:
+        for k in (20, 21):
+            edges = [f"e {u} {v}\n" for u in range(k, k + n) for v in range(u + 1, k + n)]
+            edges.extend(f"e {i} {k + n + i}\n" for i in range(k))
+            graph = f"p qsop-sign 8 {n + 2*k} {len(edges)}\nn 0\ncst 0\n" + "".join(edges)
+            tree = pathlib.Path(scratch) / f"dense-{k}.tree"
+            args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                    "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
+                    "--rankwidth-generate", "best", "--rankwidth-best-search", "progressive",
+                    "--rankwidth-dump-only", str(tree), "-"]
+            result = subprocess.run(args, input=graph, capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, result.stderr
+            assert tree.stat().st_size > 0
+
+
+def test_tripartite_best_bounds_sparse_scoring(exe: pathlib.Path) -> None:
+    # The elimination tree chains the isolated leaves into successively larger zero-rank cuts.
+    n, k = 752, 17
+    graph = f"p qsop-sign 8 {n} {k}\nn 0\ncst 0\n"
+    graph += "".join(f"e {i} {n - k + i}\n" for i in range(k))
+    with tempfile.TemporaryDirectory() as scratch:
+        args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
+                "--trace", "csv"]
+        times = {}
+        for generator in ("left-deep", "balanced", "best"):
+            tree = pathlib.Path(scratch) / f"{generator}.tree"
+            result = subprocess.run([*args, "--rankwidth-dump-only", str(tree),
+                                     "--rankwidth-generate", generator, "-"],
+                                    input=graph, capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, result.stderr
+            trace = {row[0]: row[2:] for row in csv.reader(result.stderr.splitlines())
+                     if len(row) == 4}
+            times[generator] = int(trace["rankwidth.decomposition_generation"][1])
+
+        budget_ns = int(trace["rankwidth.planner_budget_ns"][0])
+        assert 16 * n * n * ((n + 63) // 64) <= budget_ns <= 5_000_000_000
+        # Four packed generators are skipped and the sparse attempt hits the deadline.
+        assert int(trace["rankwidth.planner_budget_exhaustions"][0]) == 5
+        assert tree.read_bytes() == (pathlib.Path(scratch) / "balanced.tree").read_bytes()
+        baseline_ns = times["left-deep"] + times["balanced"]
+        margin_ns = 250_000_000 + baseline_ns // 10
+        assert times["best"] <= baseline_ns + budget_ns + margin_ns, (
+            f"{n} variables: BEST took {times['best'] / 1e9:.2f}s with "
+            f"{baseline_ns / 1e9:.2f}s baseline and {budget_ns / 1e9:.2f}s budget"
+        )
+
+
 def test_single_live_table_budget(exe: pathlib.Path) -> None:
     for generator in ("balanced", "best"):
         args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
@@ -206,6 +279,10 @@ def main(argv: list[str]) -> None:
     test_best_forecast_not_worse_than_individuals(exe)
     test_single_best_policy_and_search(exe)
     test_single_best_budget(exe)
+    test_tripartite_best_uses_elimination_tree(exe)
+    test_tripartite_best_keeps_min_fill_cut(exe)
+    test_tripartite_best_bounds_dense_fill(exe)
+    test_tripartite_best_bounds_sparse_scoring(exe)
     test_single_live_table_budget(exe)
 
     print("all rankwidth best tests passed")
