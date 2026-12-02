@@ -24,6 +24,10 @@
 #define RW_COST_MATERIALIZED_CACHE_DIVISOR UINT64_C(3)
 #define RW_COST_DENSE_CACHE_DIVISOR UINT64_C(5)
 
+uint64_t rw_single_minimum_join_ns(uint32_t nvars) {
+  return nvars == 0 ? 0 : (nvars - 1U) * RW_COST_JOIN_FIXED_NS;
+}
+
 static uint64_t pow2_saturating(uint32_t exponent) {
   return exponent >= 64U ? UINT64_MAX : UINT64_C(1) << exponent;
 }

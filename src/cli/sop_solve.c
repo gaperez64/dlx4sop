@@ -424,20 +424,12 @@ static bool branch_auto_prepare_treewidth_single(const qsop_instance_t *qsop, ui
     free(order);
     return false;
   }
-  /* With rankwidth enabled, only take the direct whole-instance treewidth path when the shared
-   * cost model makes treewidth the clear winner even against the best feasible generated width;
-   * otherwise defer to the branch recursion so rankwidth gets probed. Prefix cut-rank is cheap
-   * (incremental GF(2)) but only distinguishes an edgeless rank-zero graph from a potentially
-   * compressible one; if it cannot be computed, fall back to the direct treewidth path. */
-  if (rw_source != QSOP_BRANCH_RW_SOURCE_NONE) {
-    uint32_t cut_rank = 0;
-    qsop_error_t cut_rank_error = {0};
-    if (qsop_prefix_cut_rank(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges, &cut_rank,
-                             &cut_rank_error) &&
-        !qsop_branch_single_treewidth_clearly_preferred(cut_rank, qsop->nvars, dp_work, policy)) {
-      free(order);
-      return false;
-    }
+  /* The graph has an edge, so its prefix cut-rank is at least one. The cost check only
+   * needs that lower bound. Let the dispatcher probe when rankwidth could pay for itself. */
+  if (rw_source != QSOP_BRANCH_RW_SOURCE_NONE &&
+      !qsop_branch_single_treewidth_clearly_preferred(1U, qsop->nvars, dp_work, policy)) {
+    free(order);
+    return false;
   }
   *order_out = order;
   *width_out = width;
@@ -809,6 +801,12 @@ static bool write_solver_stats(FILE *file, solve_backend_t backend, const qsop_s
                 stats->rankwidth_predicted_pairwise_join_events);
         fprintf(file, "rankwidth_predicted_twist_join_events: %" PRIu64 "\n",
                 stats->rankwidth_predicted_twist_join_events);
+        if (stats->rankwidth_planner_candidates != 0) {
+          fprintf(file, "rankwidth_planner_candidates: %" PRIu64 "\n",
+                  stats->rankwidth_planner_candidates);
+          fprintf(file, "rankwidth_planner_estimated_ns: %" PRIu64 "\n",
+                  stats->rankwidth_planner_estimated_ns);
+        }
       }
       fprintf(file, "table_entries: %" PRIu64 "\n", stats->table_entries);
       fprintf(file, "max_table_entries: %" PRIu64 "\n", stats->max_table_entries);

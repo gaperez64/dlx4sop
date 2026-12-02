@@ -34,10 +34,15 @@
  * K12,12 / K16,16 / K20,20 must go to rankwidth, and qwalk-noancilla_9 / grover-v-chain_13 must
  * not be probed; any value in [2,8] satisfies all of them, 20 does not. */
 #define BRANCH_POLICY_DEFAULT_C_TW_TABLE 4UL
+/* Single-Fourier timings include all bucket joins and sums for each forecast bag. */
+#define BRANCH_POLICY_DEFAULT_C_TW_SINGLE_TABLE 16UL
 #define BRANCH_POLICY_DEFAULT_C_RW_PROBE 2UL
+/* A single-mode probe also scores crossings and profiles prospective joins. */
+#define BRANCH_POLICY_DEFAULT_C_RW_SINGLE_PROBE 8UL
 #define BRANCH_POLICY_DEFAULT_RW_MIN_SPEEDUP 1.1
 /* ns per QPF stabilizer-list term (summed over modes). Calibrated on the width x magic breakpoint:
- * qpf ~250 us/term, which crosses the (retuned) treewidth cost 4*(2^tw * r) near term_sum = 2^(tw-13). */
+ * qpf ~250 us/term, which crosses the (retuned) treewidth cost 4*(2^tw * r) near term_sum =
+ * 2^(tw-13). */
 #define BRANCH_POLICY_DEFAULT_C_QPF_TERM_NS 250000UL
 #define BRANCH_POLICY_DEFAULT_QPF_FIXED_OVERHEAD_NS 20000UL
 #define BRANCH_SINGLE_DEFAULT_MAX_FALLBACK_VARS 64U
@@ -84,6 +89,17 @@ static qsop_branch_policy_t branch_policy_normalize(const qsop_branch_policy_t *
     p.C_qpf_term_ns = BRANCH_POLICY_DEFAULT_C_QPF_TERM_NS;
   if (!p.qpf_fixed_overhead_ns)
     p.qpf_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_QPF_FIXED_OVERHEAD_NS;
+  return p;
+}
+
+static qsop_branch_policy_t branch_single_policy_normalize(const qsop_branch_policy_t *in) {
+  qsop_branch_policy_t p = branch_policy_normalize(in);
+  if (in == NULL || !in->C_tw_table) {
+    p.C_tw_table = BRANCH_POLICY_DEFAULT_C_TW_SINGLE_TABLE;
+  }
+  if (in == NULL || !in->C_rw_probe) {
+    p.C_rw_probe = BRANCH_POLICY_DEFAULT_C_RW_SINGLE_PROBE;
+  }
   return p;
 }
 
@@ -1374,15 +1390,26 @@ static uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *pol, ui
   return est;
 }
 
-/* The single-Fourier rankwidth backend has its own per-join calibrated model. Once a decomposition
- * exists, use that structural forecast instead of pricing every join as a pairwise scan. The
- * branch-level fixed cost remains separate because it covers route setup outside the DP joins. */
-static uint64_t branch_rankwidth_single_estimate_ns(
-    const qsop_branch_policy_t *pol, const rw_decomposition_score_t *score) {
-  if (score == NULL || !score->single_feasible || score->single_predicted_ns == UINT64_MAX) {
+static uint64_t branch_rankwidth_single_cost_ns(const qsop_branch_policy_t *pol, uint64_t solve_ns,
+                                                uint64_t plan_ns) {
+  uint64_t estimate = qsop_saturating_add_u64(solve_ns, plan_ns);
+  qsop_add_saturating_u64(&estimate, pol->rw_fixed_overhead_ns);
+  qsop_add_saturating_u64(&estimate, pol->rw_memory_penalty_ns);
+  return estimate;
+}
+
+static uint64_t branch_rankwidth_single_estimate_ns(const qsop_branch_policy_t *pol,
+                                                    const rw_decomposition_score_t *score,
+                                                    uint64_t plan_ns, uint32_t width_cap,
+                                                    uint64_t wide_budget_ns) {
+  if (!score->single_feasible || score->cutrank_width > width_cap) {
     return UINT64_MAX;
   }
-  return qsop_saturating_add_u64(score->single_predicted_ns, pol->rw_fixed_overhead_ns);
+  const uint64_t ns = branch_rankwidth_single_cost_ns(pol, score->single_predicted_ns, plan_ns);
+  if (score->cutrank_width > BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH && ns > wide_budget_ns) {
+    return UINT64_MAX;
+  }
+  return ns;
 }
 
 typedef enum {
@@ -1424,13 +1451,11 @@ static uint64_t rankwidth_probe_estimate_ns(const qsop_branch_policy_t *pol, uin
   return qsop_saturating_mul_u64(units, pol->C_rw_probe);
 }
 
-/* Estimate rankwidth before probing. Natural-order prefix cut-rank is not a lower bound on the width of a
- * generated decomposition: a different order can compress a large prefix rank all the way down to
- * one. Use the minimum feasible generated width, zero only when the graph's prefix rank is zero and
- * otherwise one, and omit the join term we cannot know yet. A probe that looks promising under
- * this deliberately best-case estimate is settled honestly by the measured second evaluation,
- * while one that cannot win even in the best case is pure loss. `table_r_factor` is r for the
- * count-table path (whose tables carry a residue axis) and 1 for single-Fourier. */
+/* Estimate rankwidth before probing. Natural-order prefix cut-rank is not a lower bound on the
+ * width of a generated decomposition: a different order can compress a large prefix rank all the
+ * way down to one. Use the minimum feasible generated width, zero only when the graph's prefix rank
+ * is zero and otherwise one, and omit the join term we cannot know yet. The count-table probe fills
+ * in the structural work for the second comparison. */
 static uint64_t branch_rankwidth_preprobe_estimate_ns(const qsop_branch_policy_t *pol,
                                                       uint32_t nvars,
                                                       uint32_t prefix_cut_rank,
@@ -1442,20 +1467,16 @@ static uint64_t branch_rankwidth_preprobe_estimate_ns(const qsop_branch_policy_t
                                       rankwidth_probe_estimate_ns(pol, nvars));
 }
 
-/* Public CLI helper for the single-Fourier auto path: true when the unified pre-probe check says a
- * rankwidth probe cannot pay for itself, so the direct whole-instance treewidth path is safe to
- * take. Prefix cut-rank distinguishes only rank zero from a potentially compressible graph; it is
- * not used as an estimate of the generated width. When false, the caller falls into the branch
- * recursion, where rankwidth is probed and the same model decides. Mirrors
- * branch_rankwidth_preprobe_estimate_ns exactly. Callers only reach here with treewidth inside its
- * single-Fourier cap, so treewidth is usable and its tables carry no residue axis (r factor 1). */
+/* Single-Fourier pre-probe check for the CLI and branch dispatcher. An edge implies a
+ * rank-width cut of at least one, so price a minimum-cost join at each internal node. */
 bool qsop_branch_single_treewidth_clearly_preferred(uint32_t prefix_cut_rank, uint32_t nvars,
                                                     uint64_t treewidth_dp_work,
                                                     const qsop_branch_policy_t *policy) {
-  const qsop_branch_policy_t pol = branch_policy_normalize(policy);
+  const qsop_branch_policy_t pol = branch_single_policy_normalize(policy);
   const uint64_t tw_est = branch_treewidth_estimate_ns(&pol, true, treewidth_dp_work);
+  const uint64_t joins_ns = prefix_cut_rank == 0 ? 0 : rw_single_minimum_join_ns(nvars);
   const uint64_t rw_est =
-      branch_rankwidth_preprobe_estimate_ns(&pol, nvars, prefix_cut_rank, 1U);
+      branch_rankwidth_single_cost_ns(&pol, joins_ns, rankwidth_probe_estimate_ns(&pol, nvars));
   return branch_choose_route(tw_est, rw_est, UINT64_MAX, &pol) != BRANCH_ROUTE_RANKWIDTH;
 }
 
@@ -4057,6 +4078,29 @@ static uint64_t branch_treewidth_delegate_peak_bytes(uint32_t width) {
   return (UINT64_C(1) << width) * BRANCH_SINGLE_TREEWIDTH_DELEGATE_PEAK_BYTES_PER_ENTRY;
 }
 
+/* The delegate APIs report resource failures through qsop_error_t. Invalid input and
+ * decomposition errors must still stop the solve. */
+static bool branch_rankwidth_recoverable(const qsop_error_t *error) {
+  const char *message = error->message;
+  return strncmp(message, "out of memory", sizeof("out of memory") - 1U) == 0 ||
+         (strncmp(message, "rankwidth ", sizeof("rankwidth ") - 1U) == 0 &&
+          (strstr(message, "too large") != NULL || strstr(message, "too many") != NULL ||
+           strstr(message, " exceeds ") != NULL || strstr(message, " exceed ") != NULL ||
+           strstr(message, " refuses ") != NULL || strstr(message, " is infeasible ") != NULL));
+}
+
+static void branch_report_delegate_failure(qsop_error_t *error, const qsop_error_t *delegate) {
+  if (error == NULL || delegate->message[0] == '\0') {
+    return;
+  }
+  if (error->message[0] == '\0') {
+    *error = *delegate;
+  } else {
+    const qsop_error_t failure = *error;
+    qsop_set_error(error, "%.125s. %.125s", delegate->message, failure.message);
+  }
+}
+
 static bool branch_single_mode_delegate_component(
     const qsop_instance_t *sub, uint32_t max_vars, uint32_t target_mode,
     const qsop_branch_single_mode_options_t *options,
@@ -4084,14 +4128,15 @@ static bool branch_single_mode_delegate_component(
   }
   if (sub->nvars > max_vars) {
     qsop_set_error(error,
-              "branch single-fourier solver refuses a %" PRIu32
-              "-variable component; pass a larger --max-vars",
-              sub->nvars);
+                   "branch single-fourier solver refuses a %" PRIu32
+                   "-variable component; pass a larger --max-vars",
+                   sub->nvars);
     return false;
   }
 
-  const qsop_branch_policy_t policy = branch_policy_normalize(&options->policy);
+  const qsop_branch_policy_t policy = branch_single_policy_normalize(&options->policy);
   const qsop_branch_rw_source_t rw_source = options->rw_source;
+  const bool auto_rankwidth = rw_source == QSOP_BRANCH_RW_SOURCE_AUTO;
   /* A caller wanting "no cap" naturally writes UINT32_MAX, and tw_cap + 1 is the bag-variable limit
    * handed to the DP -- which would wrap to zero and make it refuse every non-constant instance.
    * Saturate, so an absurd cap means "as wide as the DP will go" rather than "nothing at all". */
@@ -4099,9 +4144,6 @@ static bool branch_single_mode_delegate_component(
                                         ? options->treewidth_delegate_max_width
                                         : BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_WIDTH;
   const uint32_t tw_cap = tw_cap_requested == UINT32_MAX ? UINT32_MAX - 1U : tw_cap_requested;
-  const uint32_t rw_cap = options->rankwidth_delegate_max_width != 0
-                              ? options->rankwidth_delegate_max_width
-                              : BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH;
   const uint64_t dp_work_budget = options->treewidth_delegate_max_dp_work != 0
                                       ? options->treewidth_delegate_max_dp_work
                                       : BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_DP_WORK;
@@ -4121,7 +4163,8 @@ static bool branch_single_mode_delegate_component(
   const bool want_stats_order = sub->nvars <= 63U;
   uint32_t *stats_order = want_stats_order ? calloc(sub->nvars, sizeof(*stats_order)) : NULL;
   if (want_stats_order && stats_order == NULL) {
-    qsop_set_error(error, "out of memory while allocating branch single-fourier stats order buffer");
+    qsop_set_error(error,
+                   "out of memory while allocating branch single-fourier stats order buffer");
     return false;
   }
   qsop_stats_t sub_stats = {0};
@@ -4131,7 +4174,6 @@ static bool branch_single_mode_delegate_component(
   }
   const bool treewidth_available = sub_stats.width_diagnostics_available;
   const uint32_t treewidth_width = sub_stats.min_fill_width;
-  const uint32_t prefix_cut_rank = sub_stats.prefix_cut_rank;
 
   /* order/order_width: lazily computed (see branch_single_mode_ensure_order) the first time
    * a treewidth order is actually needed, reusing stats_order when available. */
@@ -4142,8 +4184,10 @@ static bool branch_single_mode_delegate_component(
   bool use_rankwidth = false;
   qsop_rankwidth_decomposition_t *decomposition = NULL;
   uint32_t cutrank_width = 0;
-  bool rankwidth_feasible = false;
-  bool setup_ok = true;
+  uint64_t remaining_rw = UINT64_MAX;
+  qsop_rankwidth_decomposition_t *backup_decomposition = NULL;
+  uint64_t backup_rw_est = UINT64_MAX;
+  qsop_error_t rankwidth_error = {0};
 
   /* Admit the treewidth DP on cost, not raw width: the min-fill DP work must be within budget
    * (a dense width-25 component like realamprandom_25 blows past it and would time out), the
@@ -4163,6 +4207,20 @@ static bool branch_single_mode_delegate_component(
   const branch_qpf_applicability_t qpf =
       branch_qpf_applicability(sub, &policy, 0, false, target_mode, qpf_budget);
   const uint64_t qpf_est = branch_qpf_estimate_ns(&policy, qpf.applicable, qpf.term_sum);
+  /* Keep the width limit for delegate-only solves with no competing delegate. */
+  const bool wider_rankwidth =
+      auto_rankwidth && (options->fallback != QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY ||
+                         treewidth_usable || qpf.applicable);
+  const uint32_t rw_default_cap =
+      wider_rankwidth ? RW_SIGNATURE_INDEX_BITS - 1U : BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH;
+  const uint32_t rw_cap = options->rankwidth_delegate_max_width != 0
+                              ? options->rankwidth_delegate_max_width
+                              : rw_default_cap;
+  const uint64_t rw_wide_budget_ns =
+      auto_rankwidth && options->rankwidth_delegate_max_width == 0
+          ? branch_treewidth_estimate_ns(&policy, true,
+                                         BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_DP_WORK)
+          : UINT64_MAX;
   const qsop_rankwidth_decomposition_options_t rankwidth_options = {
       .kernel = rankwidth_kernel,
       .precision = options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE
@@ -4174,176 +4232,242 @@ static bool branch_single_mode_delegate_component(
   };
 
   if (rw_source != QSOP_BRANCH_RW_SOURCE_NONE) {
+    const uint64_t probe_ns = rankwidth_probe_estimate_ns(&policy, sub->nvars);
+    const uint64_t min_join_ns = rw_single_minimum_join_ns(sub->nvars);
     const uint64_t rw_preprobe_est =
-        branch_rankwidth_preprobe_estimate_ns(&policy, sub->nvars, prefix_cut_rank, 1U);
-    const bool probe_worth_it = branch_choose_route(tw_est, rw_preprobe_est, qpf_est, &policy) ==
-                                BRANCH_ROUTE_RANKWIDTH;
+        branch_rankwidth_single_cost_ns(&policy, min_join_ns, probe_ns);
+    const bool probe_worth_it =
+        branch_choose_route(tw_est, rw_preprobe_est, qpf_est, &policy) == BRANCH_ROUTE_RANKWIDTH;
     if (!probe_worth_it && io_stats != NULL) {
       io_stats->branch_rankwidth_skips++;
     }
 
     if (probe_worth_it) {
+      const uint64_t plan_start = qsop_trace_begin(options->trace);
       const qsop_rankwidth_generator_t generator = (rw_source == QSOP_BRANCH_RW_SOURCE_NATIVE)
                                                        ? QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT
                                                        : QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH;
       const bool use_from_treewidth =
           generator == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH && treewidth_available;
-      if (use_from_treewidth &&
-          !branch_single_mode_ensure_order(sub, &order, &order_width, &order_owned, error)) {
-        setup_ok = false;
-      } else {
-        const bool gen_ok =
-            use_from_treewidth
-                ? qsop_rankwidth_decomposition_from_order(sub, order, &decomposition, error)
-                : qsop_rankwidth_decomposition_generate_options(
-                      sub, QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT, &rankwidth_options,
-                      &decomposition, error);
-        if (!gen_ok) {
-          setup_ok = false;
-        } else {
-          rw_decomposition_score_t rankwidth_score = {0};
-          if (!rw_decomposition_single_score(sub, decomposition, &rankwidth_options,
-                                             &rankwidth_score, error)) {
-            setup_ok = false;
-          } else {
-            cutrank_width = rankwidth_score.cutrank_width;
-            rankwidth_feasible = rankwidth_score.single_feasible;
-            const uint64_t rankwidth_table = binary_assignment_forecast(cutrank_width);
-            const uint64_t rankwidth_join = rankwidth_score.join_pair_forecast;
-            /* The probe is sunk. The shared forecast includes the selected AUTO join mix and
-             * rejects decompositions whose predicted live memory exceeds the delegate budget. */
-            const uint64_t rw_est =
-                branch_rankwidth_single_estimate_ns(&policy, &rankwidth_score);
-            use_rankwidth = rankwidth_feasible && cutrank_width <= rw_cap &&
-                            branch_choose_route(tw_est, rw_est, qpf_est, &policy) ==
-                                BRANCH_ROUTE_RANKWIDTH;
-            if (io_stats != NULL) {
-              if (cutrank_width > io_stats->rankwidth_cutrank_width) {
-                io_stats->rankwidth_cutrank_width = cutrank_width;
-              }
-              if (rankwidth_table > io_stats->rankwidth_table_forecast) {
-                io_stats->rankwidth_table_forecast = rankwidth_table;
-              }
-              if (rankwidth_join > io_stats->rankwidth_join_pair_forecast) {
-                io_stats->rankwidth_join_pair_forecast = rankwidth_join;
-              }
-              if (!use_rankwidth) {
-                io_stats->branch_rankwidth_skips++;
+      const bool gen_ok = use_from_treewidth
+                              ? branch_single_mode_ensure_order(sub, &order, &order_width,
+                                                                &order_owned, &rankwidth_error) &&
+                                    qsop_rankwidth_decomposition_from_order(
+                                        sub, order, &decomposition, &rankwidth_error)
+                              : qsop_rankwidth_decomposition_generate_options(
+                                    sub, QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT, &rankwidth_options,
+                                    &decomposition, &rankwidth_error);
+      rw_decomposition_score_t rankwidth_score = {0};
+      if (gen_ok && rw_decomposition_single_score(sub, decomposition, &rankwidth_options,
+                                                  &rankwidth_score, &rankwidth_error)) {
+        uint64_t rw_est = branch_rankwidth_single_estimate_ns(&policy, &rankwidth_score, probe_ns,
+                                                              rw_cap, rw_wide_budget_ns);
+        if (auto_rankwidth) {
+          const uint64_t best_budget_ns = rw_decomposition_best_budget_ns(sub);
+          const uint64_t best_preprobe_est =
+              qsop_saturating_add_u64(rw_preprobe_est, best_budget_ns);
+          const uint64_t incumbent = tw_est < rw_est ? tw_est : rw_est;
+          if (best_budget_ns <= RW_BEST_OPTIONAL_BUDGET_CAP_NS &&
+              best_preprobe_est < rw_wide_budget_ns &&
+              branch_choose_route(incumbent, best_preprobe_est, qpf_est, &policy) ==
+                  BRANCH_ROUTE_RANKWIDTH) {
+            qsop_rankwidth_decomposition_t *best = NULL;
+            rw_decomposition_score_t best_score = {0};
+            const uint64_t start = qsop_monotonic_ns();
+            const uint64_t deadline = qsop_saturating_add_u64(start, best_budget_ns);
+            if (start != UINT64_MAX &&
+                rw_decomposition_best_until(sub, &rankwidth_options, best_budget_ns, deadline,
+                                            &best, &best_score, &rankwidth_error)) {
+              const uint64_t end = qsop_monotonic_ns();
+              const bool clock_ok = end >= start && end != UINT64_MAX;
+              const uint64_t elapsed = clock_ok ? end - start : best_budget_ns;
+              qsop_trace_emit(options->trace, "branch.rankwidth_best", 0, best_budget_ns, elapsed);
+              if (best != NULL && clock_ok && elapsed <= best_budget_ns) {
+                const uint64_t plan_ns = qsop_saturating_add_u64(probe_ns, elapsed);
+                const uint64_t best_est = branch_rankwidth_single_estimate_ns(
+                    &policy, &best_score, plan_ns, rw_cap, rw_wide_budget_ns);
+                if (best_est < rw_est) {
+                  if (rw_est != UINT64_MAX) {
+                    backup_decomposition = decomposition;
+                    backup_rw_est = rw_est;
+                  } else {
+                    qsop_rankwidth_decomposition_free(decomposition);
+                  }
+                  decomposition = best;
+                  best = NULL;
+                  rankwidth_score = best_score;
+                  rw_est = best_est;
+                }
               }
             }
+            qsop_rankwidth_decomposition_free(best);
+          }
+        }
+        cutrank_width = rankwidth_score.cutrank_width;
+        remaining_rw = rw_est;
+        const uint64_t rankwidth_table = binary_assignment_forecast(cutrank_width);
+        const uint64_t rankwidth_join = rankwidth_score.join_pair_forecast;
+        use_rankwidth =
+            branch_choose_route(tw_est, rw_est, qpf_est, &policy) == BRANCH_ROUTE_RANKWIDTH;
+        if (io_stats != NULL) {
+          if (cutrank_width > io_stats->rankwidth_cutrank_width) {
+            io_stats->rankwidth_cutrank_width = cutrank_width;
+          }
+          if (rankwidth_table > io_stats->rankwidth_table_forecast) {
+            io_stats->rankwidth_table_forecast = rankwidth_table;
+          }
+          if (rankwidth_join > io_stats->rankwidth_join_pair_forecast) {
+            io_stats->rankwidth_join_pair_forecast = rankwidth_join;
           }
         }
       }
+      if (!use_rankwidth && io_stats != NULL) {
+        io_stats->branch_rankwidth_skips++;
+      }
+      qsop_trace_emit_elapsed(options->trace, "branch.rankwidth_plan", 0, sub->nvars, plan_start);
     }
   }
 
-  if (setup_ok && !use_rankwidth && treewidth_usable) {
-    setup_ok = branch_single_mode_ensure_order(sub, &order, &order_width, &order_owned, error);
-  }
-
-  bool ok;
+  bool ok = false;
   bool used_qpf = false;
   qsop_solve_stats_t delegated = {0};
-  const qsop_rankwidth_single_mode_options_t rankwidth_solve_options = {
-      .kernel = rankwidth_kernel,
-      .memory_budget_bytes = mem_budget_bytes,
-      .qpf_max_terms = qpf_budget,
-      .simd = options->simd,
-  };
-  if (!setup_ok) {
-    ok = false;
-  } else if (use_rankwidth) {
-    if (options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE) {
-      ok = qsop_solve_rankwidth_single_mode_options(
-          sub, decomposition, max_vars, target_mode, &rankwidth_solve_options, out, &delegated,
-          options->trace, error);
-    } else {
-      ok = qsop_solve_rankwidth_single_mode_f64_options(
-          sub, decomposition, max_vars, target_mode, &rankwidth_solve_options, out, &delegated,
-          options->trace, error);
+  uint64_t remaining_tw = tw_est;
+  uint64_t remaining_qpf = qpf_est;
+  branch_route_t route = use_rankwidth ? BRANCH_ROUTE_RANKWIDTH
+                                       : branch_choose_route(tw_est, UINT64_MAX, qpf_est, &policy);
+  if (rankwidth_error.message[0] != '\0' && !branch_rankwidth_recoverable(&rankwidth_error)) {
+    if (error != NULL) {
+      *error = rankwidth_error;
     }
-    delegated.rankwidth_delegations++;
-  } else if (branch_choose_route(tw_est, UINT64_MAX, qpf_est, &policy) == BRANCH_ROUTE_QPF) {
-    /* Rankwidth declined above. QPF is the cheapest remaining applicable terminal. */
-    ok = qsop_solve_qpf_single_mode(sub, target_mode, qpf_budget, out, &delegated, error);
-    used_qpf = true;
-  } else if (treewidth_usable && order_width <= tw_cap &&
-             branch_treewidth_delegate_peak_bytes(order_width) <= mem_budget_bytes) {
-    /* Re-check memory against the *resolved* order width: branch_single_mode_ensure_order can
-     * return an order wider than the pre-probe estimate treewidth_usable was computed from, and a
-     * wider order means a larger peak. Falling through here refuses (or uses rankwidth) gracefully
-     * rather than letting the DP OOM. */
-    if (options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE) {
-      ok = qsop_solve_treewidth_precomputed_order_single_mode(
-          sub, tw_cap + 1U, order, order_width, target_mode, out, &delegated, options->trace,
-          error);
-    } else {
-      ok = qsop_solve_treewidth_precomputed_order_single_mode_f64(
-          sub, tw_cap + 1U, order, order_width, target_mode, options->simd, out, &delegated,
-          options->trace, error);
-    }
-    delegated.treewidth_delegations++;
-  } else if (decomposition != NULL && rankwidth_feasible && cutrank_width <= rw_cap) {
-    /* order_width (resolved lazily by branch_single_mode_ensure_order, using
-     * QSOP_TREEWIDTH_ORDER_MIN_FILL_MAX_DEGREE) can come out wider than treewidth_width -- the
-     * cheap pre-probe estimate from qsop_compute_stats_with_order's plain MIN_FILL pass -- for
-     * nvars > 63 components, where the two elimination orders tiebreak differently.
-     * treewidth_usable above was computed from the stale estimate, so the earlier cost-model
-     * evaluation may have judged rankwidth not worth attempting against a treewidth cost that
-     * turns out unachievable. Having already generated and paid for a valid rankwidth
-     * decomposition, use it rather than refuse. (The DP-work side of the estimate has the same
-     * estimate-vs-actual-order gap and is not re-verified here.) */
-    if (options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE) {
-      ok = qsop_solve_rankwidth_single_mode_options(
-          sub, decomposition, max_vars, target_mode, &rankwidth_solve_options, out, &delegated,
-          options->trace, error);
-    } else {
-      ok = qsop_solve_rankwidth_single_mode_f64_options(
-          sub, decomposition, max_vars, target_mode, &rankwidth_solve_options, out, &delegated,
-          options->trace, error);
-    }
-    delegated.rankwidth_delegations++;
-  } else {
-    if (out_miss != NULL) {
-      if (!treewidth_available || treewidth_width > tw_cap) {
-        *out_miss = decomposition != NULL && cutrank_width > rw_cap
-                        ? BRANCH_DELEGATE_MISS_RW_WIDTH
-                        : BRANCH_DELEGATE_MISS_TW_WIDTH;
-      } else if (sub_stats.min_fill_dp_work > dp_work_budget) {
-        *out_miss = decomposition != NULL && cutrank_width > rw_cap
-                        ? BRANCH_DELEGATE_MISS_RW_WIDTH
-                        : BRANCH_DELEGATE_MISS_TW_WORK;
-      } else if (!treewidth_mem_ok) {
-        *out_miss = decomposition != NULL && cutrank_width > rw_cap ? BRANCH_DELEGATE_MISS_RW_WIDTH
-                                                                    : BRANCH_DELEGATE_MISS_MEMORY;
+    goto cleanup;
+  }
+  if (remaining_rw == UINT64_MAX && rankwidth_error.message[0] != '\0') {
+    qsop_rankwidth_decomposition_free(decomposition);
+    decomposition = NULL;
+  }
+  while (true) {
+    qsop_error_t attempt_error = {0};
+    qsop_amplitude_t amplitude = {0};
+    delegated = (qsop_solve_stats_t){0};
+    if (route == BRANCH_ROUTE_TREEWIDTH) {
+      if (!branch_single_mode_ensure_order(sub, &order, &order_width, &order_owned,
+                                           &attempt_error)) {
+        ok = false;
+      } else if (order_width > tw_cap ||
+                 branch_treewidth_delegate_peak_bytes(order_width) > mem_budget_bytes) {
+        /* The resolved order for nvars > 63 can be wider than the diagnostics order. */
+        remaining_tw = UINT64_MAX;
+        route = branch_choose_route(remaining_tw, remaining_rw, remaining_qpf, &policy);
+        continue;
+      } else if (options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE) {
+        ok = qsop_solve_treewidth_precomputed_order_single_mode(
+            sub, tw_cap + 1U, order, order_width, target_mode, &amplitude, &delegated,
+            options->trace, &attempt_error);
       } else {
-        *out_miss = BRANCH_DELEGATE_MISS_COST;
+        ok = qsop_solve_treewidth_precomputed_order_single_mode_f64(
+            sub, tw_cap + 1U, order, order_width, target_mode, options->simd, &amplitude,
+            &delegated, options->trace, &attempt_error);
       }
-    }
-    if (fail_on_refusal) {
-      /* Keep this concise: qsop_error_t.message is a 256-byte buffer, and the "no delegate
-       * available" suffix is asserted by tests/test_differential_backends.py. The memory-forecast
-       * detail lives in the BRANCH_DELEGATE_MISS_MEMORY stat, not here. */
-      qsop_set_error(error,
-                "branch single-fourier: connected component (%" PRIu32
-                " vars) has treewidth %" PRIu32 " (DP work %" PRIu64 ", budget %" PRIu64
-                ") and rankwidth cutrank %" PRIu32
-                "; neither is within its delegate cap (width <= %" PRIu32 " / %" PRIu32
-                ") -- no delegate available",
-                sub->nvars, treewidth_width, sub_stats.min_fill_dp_work, dp_work_budget,
-                cutrank_width, tw_cap, rw_cap);
-      ok = false;
-      if (io_stats != NULL) {
-        io_stats->termination_reason = QSOP_SOLVE_TERMINATION_NO_DELEGATE;
-        io_stats->failure_active_vars = sub->nvars;
-        io_stats->failure_active_edges = sub->nedges;
+      delegated.treewidth_delegations++;
+    } else if (route == BRANCH_ROUTE_QPF) {
+      ok = qsop_solve_qpf_single_mode(sub, target_mode, qpf_budget, &amplitude, &delegated,
+                                      &attempt_error);
+      used_qpf = ok;
+    } else if (route == BRANCH_ROUTE_RANKWIDTH) {
+      const qsop_rankwidth_single_mode_options_t solve_options = {
+          .kernel = rankwidth_kernel,
+          .memory_budget_bytes = mem_budget_bytes,
+          .qpf_max_terms = qpf_budget,
+          .simd = options->simd,
+      };
+      if (options->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE) {
+        ok = qsop_solve_rankwidth_single_mode_options(sub, decomposition, max_vars, target_mode,
+                                                      &solve_options, &amplitude, &delegated,
+                                                      options->trace, &attempt_error);
+      } else {
+        ok = qsop_solve_rankwidth_single_mode_f64_options(sub, decomposition, max_vars, target_mode,
+                                                          &solve_options, &amplitude, &delegated,
+                                                          options->trace, &attempt_error);
+      }
+      qsop_rankwidth_decomposition_free(decomposition);
+      decomposition = backup_decomposition;
+      backup_decomposition = NULL;
+      remaining_rw = backup_rw_est;
+      backup_rw_est = UINT64_MAX;
+      delegated.rankwidth_delegations++;
+      if (!ok && branch_rankwidth_recoverable(&attempt_error)) {
+        rankwidth_error = attempt_error;
+        route = branch_choose_route(remaining_tw, remaining_rw, remaining_qpf, &policy);
+        continue;
       }
     } else {
-      ok = true;
+      break;
+    }
+    if (!ok && rankwidth_error.message[0] != '\0' && branch_rankwidth_recoverable(&attempt_error) &&
+        route != BRANCH_ROUTE_RANKWIDTH) {
+      if (route == BRANCH_ROUTE_TREEWIDTH) {
+        remaining_tw = UINT64_MAX;
+      } else {
+        remaining_qpf = UINT64_MAX;
+      }
+      route = branch_choose_route(remaining_tw, remaining_rw, remaining_qpf, &policy);
+      continue;
+    }
+    if (ok) {
+      *out = amplitude;
+    } else {
+      if (error != NULL) {
+        *error = attempt_error;
+      }
+      branch_report_delegate_failure(error, &rankwidth_error);
+    }
+    goto cleanup;
+  }
+  if (out_miss != NULL) {
+    if (!treewidth_available || treewidth_width > tw_cap) {
+      *out_miss = decomposition != NULL && cutrank_width > rw_cap ? BRANCH_DELEGATE_MISS_RW_WIDTH
+                                                                  : BRANCH_DELEGATE_MISS_TW_WIDTH;
+    } else if (sub_stats.min_fill_dp_work > dp_work_budget) {
+      *out_miss = decomposition != NULL && cutrank_width > rw_cap ? BRANCH_DELEGATE_MISS_RW_WIDTH
+                                                                  : BRANCH_DELEGATE_MISS_TW_WORK;
+    } else if (!treewidth_mem_ok) {
+      *out_miss = decomposition != NULL && cutrank_width > rw_cap ? BRANCH_DELEGATE_MISS_RW_WIDTH
+                                                                  : BRANCH_DELEGATE_MISS_MEMORY;
+    } else {
+      *out_miss = BRANCH_DELEGATE_MISS_COST;
     }
   }
+  if (fail_on_refusal) {
+    /* Keep this concise: qsop_error_t.message is a 256-byte buffer, and the "no delegate
+     * available" suffix is asserted by tests/test_differential_backends.py. The memory-forecast
+     * detail lives in the BRANCH_DELEGATE_MISS_MEMORY stat, not here. */
+    if (rankwidth_error.message[0] != '\0') {
+      qsop_set_error(error, "branch single-fourier: no delegate available");
+    } else {
+      qsop_set_error(error,
+                     "branch single-fourier: connected component (%" PRIu32
+                     " vars) has treewidth %" PRIu32 " (DP work %" PRIu64 ", budget %" PRIu64
+                     ") and rankwidth cutrank %" PRIu32
+                     "; neither is within its delegate cap (width <= %" PRIu32 " / %" PRIu32
+                     ") -- no delegate available",
+                     sub->nvars, treewidth_width, sub_stats.min_fill_dp_work, dp_work_budget,
+                     cutrank_width, tw_cap, rw_cap);
+    }
+    ok = false;
+    if (io_stats != NULL) {
+      io_stats->termination_reason = QSOP_SOLVE_TERMINATION_NO_DELEGATE;
+      io_stats->failure_active_vars = sub->nvars;
+      io_stats->failure_active_edges = sub->nedges;
+    }
+  } else {
+    ok = true;
+  }
 
+  branch_report_delegate_failure(error, &rankwidth_error);
+
+cleanup:
   qsop_rankwidth_decomposition_free(decomposition);
+  qsop_rankwidth_decomposition_free(backup_decomposition);
   if (order_owned) {
     free(order);
   } else {
@@ -4901,13 +5025,17 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
     ok = branch_sum_components_single_mode(residual, state, frame, &did_split, out, error);
     if (ok && !did_split) {
       bool delegated = false;
+      qsop_error_t delegate_error = {0};
       ok = branch_try_qpf_terminal_single_mode(residual, state, &delegated, out, error);
       if (ok && !delegated && branch_delegate_probe_due(residual, state, &frame)) {
         if (state->stats != NULL) {
           state->stats->branch_delegate_probes++;
         }
         ok = branch_try_single_mode_delegate(residual, state, frame.depth > 0U, &delegated, out,
-                                             error);
+                                             &delegate_error);
+        if (!ok && error != NULL) {
+          *error = delegate_error;
+        }
         frame.levels_since_delegate_probe = 0U;
         frame.vars_at_last_delegate_probe = qsop_residual_active_vars(residual);
         frame.edges_at_last_delegate_probe = qsop_residual_active_edges(residual);
@@ -4992,6 +5120,9 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
               *out = c64_add(amp0, amp1);
             }
           }
+        }
+        if (!ok) {
+          branch_report_delegate_failure(error, &delegate_error);
         }
       }
     }

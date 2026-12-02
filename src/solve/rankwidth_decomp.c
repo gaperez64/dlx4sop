@@ -86,6 +86,40 @@ static uint64_t generator_estimated_ns(const qsop_instance_t *qsop,
   }
 }
 
+static const qsop_rankwidth_generator_t best_candidates[] = {
+    QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP,      QSOP_RANKWIDTH_GENERATOR_BALANCED,
+    QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH, QSOP_RANKWIDTH_GENERATOR_MIN_FILL,
+    QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT,   QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH,
+};
+
+/* The dispatcher already scored the elimination tree. Limit its search to generators with
+ * bounded construction and scoring. Adjacent-swap hill climbing can take repeated passes. */
+static const qsop_rankwidth_generator_t dispatch_best_candidates[] = {
+    QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP,
+    QSOP_RANKWIDTH_GENERATOR_BALANCED,
+    QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT,
+    QSOP_RANKWIDTH_GENERATOR_MIN_FILL,
+};
+
+static uint64_t dispatch_candidate_budget_ns(const qsop_instance_t *qsop,
+                                             qsop_rankwidth_generator_t generator) {
+  /* Generation and structural scoring both touch packed rows. Allow for tripartite profiling
+   * on top of construction and give the more expensive min-fill candidates cubic budgets. */
+  const uint64_t score_ns =
+      qsop_saturating_mul_u64(generator_estimated_ns(qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED), 64U);
+  return qsop_saturating_add_u64(
+      score_ns, qsop_saturating_mul_u64(generator_estimated_ns(qsop, generator), 8U));
+}
+
+uint64_t rw_decomposition_best_budget_ns(const qsop_instance_t *qsop) {
+  uint64_t ns = 0;
+  for (size_t i = 0; i < sizeof(dispatch_best_candidates) / sizeof(dispatch_best_candidates[0]);
+       i++) {
+    qsop_add_saturating_u64(&ns, dispatch_candidate_budget_ns(qsop, dispatch_best_candidates[i]));
+  }
+  return ns;
+}
+
 /* Reserve half the estimate for the sparse order and half for replay and scoring. */
 static uint64_t sparse_treewidth_estimated_ns(const qsop_instance_t *qsop) {
   return qsop_saturating_mul_u64(generator_estimated_ns(qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED),
@@ -519,12 +553,15 @@ static uint64_t bitset_missing_edges_for(uint32_t v, const uint64_t *work, const
   return fill;
 }
 static bool make_dense_min_fill_order(const qsop_instance_t *qsop, uint32_t *order,
-                                      qsop_error_t *error) {
+                                      uint64_t deadline, qsop_error_t *error) {
   const size_t words = qsop_bitset_words(qsop->nvars);
-  uint64_t *work = rw_adjacency_bitsets(qsop, words, error);
+  uint64_t *work = rw_adjacency_bitsets_until(qsop, words, deadline, error);
+  if (work == NULL) {
+    return false;
+  }
   uint64_t *active = calloc(words == 0 ? 1U : words, sizeof(*active));
   uint64_t *scratch = calloc(words == 0 ? 1U : words, sizeof(*scratch));
-  if (work == NULL || active == NULL || scratch == NULL) {
+  if (active == NULL || scratch == NULL) {
     free(work);
     free(active);
     free(scratch);
@@ -548,6 +585,12 @@ static bool make_dense_min_fill_order(const qsop_instance_t *qsop, uint32_t *ord
         bits &= bits - 1U;
         if (v >= qsop->nvars) {
           continue;
+        }
+        if (qsop_deadline_expired(deadline)) {
+          free(work);
+          free(active);
+          free(scratch);
+          return false;
         }
         const uint32_t degree =
             qsop_bitset_popcount_intersection(qsop_bitset_const_row(work, words, v), active, words);
@@ -602,14 +645,14 @@ static bool make_dense_min_fill_order(const qsop_instance_t *qsop, uint32_t *ord
 static bool make_min_fill_order(const qsop_instance_t *qsop, uint32_t *order, bool packed_order,
                                 uint64_t deadline, qsop_error_t *error) {
   if (packed_order) {
-    return make_dense_min_fill_order(qsop, order, error);
+    return make_dense_min_fill_order(qsop, order, deadline, error);
   }
   bool capped;
   if (!qsop_min_fill_order_bounded(qsop, sparse_treewidth_estimated_ns(qsop) / 2U, deadline, order,
                                    &capped, error)) {
     return false;
   }
-  return !capped || (deadline == 0U && make_dense_min_fill_order(qsop, order, error));
+  return !capped || (deadline == 0U && make_dense_min_fill_order(qsop, order, deadline, error));
 }
 static uint32_t build_balanced_nodes(qsop_rankwidth_decomposition_t *decomposition,
                                      const uint32_t *leaf_nodes, uint32_t begin, uint32_t end,
@@ -638,7 +681,7 @@ static void range_bits(const uint64_t *prefix_masks, size_t words, uint32_t begi
 }
 static bool choose_cut_rank_split(uint32_t nvars, const uint64_t *adj, const uint64_t *prefix_masks,
                                   const uint64_t *all, size_t words, uint32_t begin, uint32_t end,
-                                  uint32_t *out, qsop_error_t *error) {
+                                  uint32_t *out, uint64_t deadline, qsop_error_t *error) {
   uint64_t *left = calloc(words == 0 ? 1U : words, sizeof(*left));
   uint64_t *right = calloc(words == 0 ? 1U : words, sizeof(*right));
   uint64_t *outside = calloc(words == 0 ? 1U : words, sizeof(*outside));
@@ -661,7 +704,8 @@ static bool choose_cut_rank_split(uint32_t nvars, const uint64_t *adj, const uin
     range_bits(prefix_masks, words, split, end, right);
     qsop_bitset_copy(outside, all, words);
     qsop_bitset_and_not(outside, left, words);
-    const uint32_t left_rank = rw_cut_rank_bitsets(nvars, adj, left, outside, words, NULL, error);
+    const uint32_t left_rank =
+        rw_cut_rank_bitsets_until(nvars, adj, left, outside, words, NULL, deadline, error);
     if (left_rank == UINT32_MAX) {
       free(left);
       free(right);
@@ -670,7 +714,8 @@ static bool choose_cut_rank_split(uint32_t nvars, const uint64_t *adj, const uin
     }
     qsop_bitset_copy(outside, all, words);
     qsop_bitset_and_not(outside, right, words);
-    const uint32_t right_rank = rw_cut_rank_bitsets(nvars, adj, right, outside, words, NULL, error);
+    const uint32_t right_rank =
+        rw_cut_rank_bitsets_until(nvars, adj, right, outside, words, NULL, deadline, error);
     if (right_rank == UINT32_MAX) {
       free(left);
       free(right);
@@ -703,23 +748,24 @@ static bool choose_cut_rank_split(uint32_t nvars, const uint64_t *adj, const uin
 static uint32_t build_cut_rank_nodes(qsop_rankwidth_decomposition_t *decomposition,
                                      const uint32_t *leaf_nodes, const uint64_t *prefix_masks,
                                      const uint64_t *all, const uint64_t *adj, uint32_t begin,
-                                     uint32_t end, uint32_t *next_join, qsop_error_t *error) {
+                                     uint32_t end, uint32_t *next_join, uint64_t deadline,
+                                     qsop_error_t *error) {
   if (end - begin == 1U) {
     return leaf_nodes[begin];
   }
 
   uint32_t split = 0;
   if (!choose_cut_rank_split(decomposition->nvars, adj, prefix_masks, all, decomposition->words,
-                             begin, end, &split, error)) {
+                             begin, end, &split, deadline, error)) {
     return UINT32_MAX;
   }
   const uint32_t left = build_cut_rank_nodes(decomposition, leaf_nodes, prefix_masks, all, adj,
-                                             begin, split, next_join, error);
+                                             begin, split, next_join, deadline, error);
   if (left == UINT32_MAX) {
     return UINT32_MAX;
   }
   const uint32_t right = build_cut_rank_nodes(decomposition, leaf_nodes, prefix_masks, all, adj,
-                                              split, end, next_join, error);
+                                              split, end, next_join, deadline, error);
   if (right == UINT32_MAX) {
     return UINT32_MAX;
   }
@@ -1353,8 +1399,8 @@ bool qsop_rankwidth_decomposition_from_order(const qsop_instance_t *qsop, const 
 static bool generate_decomposition(const qsop_instance_t *qsop,
                                    qsop_rankwidth_generator_t generator,
                                    const qsop_rankwidth_decomposition_options_t *options,
-                                   bool packed_order, qsop_rankwidth_decomposition_t **out,
-                                   qsop_error_t *error) {
+                                   bool packed_order, uint64_t deadline,
+                                   qsop_rankwidth_decomposition_t **out, qsop_error_t *error) {
   if (qsop == NULL || out == NULL) {
     qsop_set_error(error, "internal error: null rankwidth decomposition generation argument");
     return false;
@@ -1391,12 +1437,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
    * It retains the exhaustive legacy BEST score. Single-Fourier callers pass their kernel policy
    * and use the progressive calibrated score below. */
   if (generator == QSOP_RANKWIDTH_GENERATOR_BEST) {
-    static const qsop_rankwidth_generator_t kCandidates[] = {
-        QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP,      QSOP_RANKWIDTH_GENERATOR_BALANCED,
-        QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH, QSOP_RANKWIDTH_GENERATOR_MIN_FILL,
-        QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT,   QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH,
-    };
-    const size_t ncandidates = sizeof(kCandidates) / sizeof(kCandidates[0]);
+    const size_t ncandidates = sizeof(best_candidates) / sizeof(best_candidates[0]);
     qsop_rankwidth_decomposition_t *winner = NULL;
     rw_decomposition_score_t winner_score = {0};
     uint64_t winner_max = UINT64_MAX, winner_pairs = UINT64_MAX;
@@ -1409,12 +1450,13 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
         options != NULL && options->best_search != QSOP_RANKWIDTH_BEST_EXHAUSTIVE;
     bool tried_treewidth = false;
     for (size_t k = 0; k < ncandidates; k++) {
-      if (options == NULL && kCandidates[k] == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH) {
+      const qsop_rankwidth_generator_t candidate = best_candidates[k];
+      if (options == NULL && candidate == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH) {
         continue;
       }
-      const bool cheap = kCandidates[k] == QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP ||
-                         kCandidates[k] == QSOP_RANKWIDTH_GENERATOR_BALANCED;
-      const uint64_t candidate_estimated_ns = generator_estimated_ns(qsop, kCandidates[k]);
+      const bool cheap = candidate == QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP ||
+                         candidate == QSOP_RANKWIDTH_GENERATOR_BALANCED;
+      const uint64_t candidate_estimated_ns = generator_estimated_ns(qsop, candidate);
       if (progressive && !cheap) {
         if (winner != NULL && planner_budget_ns == 0U) {
           planner_budget_ns = winner_score.single_predicted_ns / 5U;
@@ -1429,11 +1471,11 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
         }
       }
       qsop_rankwidth_decomposition_t *cand = NULL;
-      if (!generate_decomposition(qsop, kCandidates[k], options, true, &cand, error)) {
+      if (!generate_decomposition(qsop, candidate, options, true, 0U, &cand, error)) {
         qsop_rankwidth_decomposition_free(winner);
         return false;
       }
-      tried_treewidth |= kCandidates[k] == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH;
+      tried_treewidth |= candidate == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH;
       planner_candidates++;
       planner_estimated_ns = qsop_saturating_add_u64(planner_estimated_ns, candidate_estimated_ns);
       if (!cheap) {
@@ -1480,12 +1522,12 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
       /* The admission estimates are too fine-grained for sub-millisecond timing. */
       const uint64_t tick_ns = UINT64_C(1000000);
       const uint64_t allowance_ns = ((remaining_ns + tick_ns - 1U) / tick_ns) * tick_ns;
-      const uint64_t deadline = qsop_saturating_add_u64(qsop_monotonic_ns(), allowance_ns);
+      const uint64_t sparse_deadline = qsop_saturating_add_u64(qsop_monotonic_ns(), allowance_ns);
       planner_estimated_ns = qsop_saturating_add_u64(planner_estimated_ns, sparse_ns);
       qsop_error_t attempt_error = {0};
       rw_decomposition_score_t score = {0};
-      if (make_from_treewidth_decomposition(qsop, false, deadline, &cand, &attempt_error) &&
-          rw_decomposition_single_score_until(qsop, cand, options, &score, deadline,
+      if (make_from_treewidth_decomposition(qsop, false, sparse_deadline, &cand, &attempt_error) &&
+          rw_decomposition_single_score_until(qsop, cand, options, &score, sparse_deadline,
                                               &attempt_error)) {
         planner_candidates++;
         if (score.single_predicted_ns <= winner_score.single_predicted_ns &&
@@ -1558,7 +1600,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
   }
   if ((generator == QSOP_RANKWIDTH_GENERATOR_MIN_FILL ||
        generator == QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT) &&
-      !make_min_fill_order(qsop, order, packed_order, 0U, error)) {
+      !make_min_fill_order(qsop, order, packed_order, deadline, error)) {
     free(order);
     free(leaf_nodes);
     free(decomposition);
@@ -1568,7 +1610,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
   const size_t words = qsop_bitset_words(qsop->nvars);
   uint64_t *adj = NULL;
   if (generator == QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT && qsop->nvars > 1U) {
-    adj = rw_adjacency_bitsets(qsop, words, error);
+    adj = rw_adjacency_bitsets_until(qsop, words, deadline, error);
     if (adj == NULL) {
       free(order);
       free(leaf_nodes);
@@ -1640,7 +1682,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
 
     uint32_t next_join = qsop->nvars;
     decomposition->root = build_cut_rank_nodes(decomposition, leaf_nodes, prefix_masks, all, adj, 0,
-                                               qsop->nvars, &next_join, error);
+                                               qsop->nvars, &next_join, deadline, error);
     free(prefix_masks);
     free(all);
     if (decomposition->root == UINT32_MAX) {
@@ -1658,7 +1700,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
 
   free(order);
   free(leaf_nodes);
-  if (!validate_decomposition(decomposition, 0U, error)) {
+  if (!validate_decomposition(decomposition, deadline, error)) {
     free(adj);
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
@@ -1673,11 +1715,67 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
   return true;
 }
 
+bool rw_decomposition_best_until(const qsop_instance_t *qsop,
+                                 const qsop_rankwidth_decomposition_options_t *options,
+                                 uint64_t budget_ns, uint64_t deadline,
+                                 qsop_rankwidth_decomposition_t **out,
+                                 rw_decomposition_score_t *out_score, qsop_error_t *error) {
+  qsop_rankwidth_decomposition_t *winner = NULL;
+  uint64_t candidates = 0, estimated_ns = 0, exhaustions = 0;
+  for (size_t i = 0; i < sizeof(dispatch_best_candidates) / sizeof(dispatch_best_candidates[0]);
+       i++) {
+    const uint64_t now = qsop_monotonic_ns();
+    if (now >= deadline) {
+      exhaustions++;
+      break;
+    }
+    const qsop_rankwidth_generator_t generator = dispatch_best_candidates[i];
+    const uint64_t estimate = dispatch_candidate_budget_ns(qsop, generator);
+    if (estimate > deadline - now) {
+      exhaustions++;
+      continue;
+    }
+    const uint64_t candidate_deadline = now + estimate;
+    qsop_rankwidth_decomposition_t *candidate = NULL;
+    rw_decomposition_score_t score = {0};
+    candidates++;
+    qsop_add_saturating_u64(&estimated_ns, estimate);
+    if (!generate_decomposition(qsop, generator, NULL, true, candidate_deadline, &candidate,
+                                error) ||
+        !rw_decomposition_single_score_until(qsop, candidate, options, &score, candidate_deadline,
+                                             error)) {
+      qsop_rankwidth_decomposition_free(candidate);
+      if (error->message[0] != '\0') {
+        qsop_rankwidth_decomposition_free(winner);
+        return false;
+      }
+      exhaustions++;
+      continue;
+    }
+    if (!qsop_deadline_expired(candidate_deadline) &&
+        (winner == NULL || compare_single_decomposition_scores(score, *out_score) < 0)) {
+      qsop_rankwidth_decomposition_free(winner);
+      winner = candidate;
+      *out_score = score;
+    } else {
+      qsop_rankwidth_decomposition_free(candidate);
+    }
+  }
+  if (winner != NULL) {
+    winner->planner_candidates = candidates;
+    winner->planner_estimated_ns = estimated_ns;
+    winner->planner_budget_ns = budget_ns;
+    winner->planner_budget_exhaustions = exhaustions;
+  }
+  *out = winner;
+  return true;
+}
+
 bool qsop_rankwidth_decomposition_generate_options(
     const qsop_instance_t *qsop, qsop_rankwidth_generator_t generator,
     const qsop_rankwidth_decomposition_options_t *options, qsop_rankwidth_decomposition_t **out,
     qsop_error_t *error) {
-  return generate_decomposition(qsop, generator, options, false, out, error);
+  return generate_decomposition(qsop, generator, options, false, 0U, out, error);
 }
 bool qsop_rankwidth_decomposition_generate(const qsop_instance_t *qsop,
                                            qsop_rankwidth_generator_t generator,
