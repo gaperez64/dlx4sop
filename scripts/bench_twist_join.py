@@ -1,33 +1,26 @@
 #!/usr/bin/env python3
-"""Benchmark the twist-diagonalized join against the pairwise single-Fourier kernels.
-
-The paper's cor:crossing-join bounds a branching join by O(2^{p+c}(p+c)) where p is the parent
-cut-rank and c the crossing rank between the two children, against the |U|*|V| <= 4^k pairwise
-scan. This script generates a family with both parameters under explicit control and measures
-the separation.
-
-Family(k, c) on 3k variables l_1..l_k, r_1..r_k, w_1..w_k:
-
-  * edges l_i -- w_i and r_i -- w_i for every i, so each shore's cut toward the rest of the
-    graph has rank k (2^k signatures per side) and the parent cut-rank is k;
-  * edges l_i -- r_i for i <= c, so rank A[X_L, X_R] = c exactly.
-
-The naive join therefore scans ~4^k pairs while the twist join pays ~2^{k+c}(k+c).
-
-Usage:  bench_twist_join.py <sop-solve> <out.csv> [--kmax K] [--crossings 0,1,2,4] [--timeout S]
-"""
+"""Compare single-Fourier kernels on GHZ, EPR triangle and twist join profiles."""
 
 import argparse
 import csv
 import pathlib
-import subprocess
 import sys
-import time
+
+from bench_common import (
+    AMPLITUDE_FIELDS, COMPARISON_KERNELS, KERNEL_COUNTS, RANKWIDTH_SINGLE_ARGS, TRACE_FIELDS,
+    plan_decomposition, run_traced_solver,
+)
+
+
+SOLVER_FIELDS = ["join_pairs", "decomposition_width", "max_signature_entries", "solve_mode_kernel"]
+FIELDS = [
+    "instance", "family", "k", "c", "nvars", "kernel", "outcome", "wall_s", "peak_rss_kib",
+    "decomposition_search_ns",
+] + AMPLITUDE_FIELDS + SOLVER_FIELDS + KERNEL_COUNTS + TRACE_FIELDS + ["message"]
 
 
 def build_instance(k: int, c: int, modulus: int = 8) -> str:
     """Return QSOP text for Family(k, c). Variables: l_i = i, r_i = k + i, w_i = 2k + i."""
-    nvars = 3 * k
     edges = []
     for i in range(k):
         left, right, witness = i, k + i, 2 * k + i
@@ -35,6 +28,19 @@ def build_instance(k: int, c: int, modulus: int = 8) -> str:
         edges.append((right, witness))
         if i < c:
             edges.append((left, right))
+    return qsop_text(k, edges, modulus)
+
+
+def build_epr_triangle(k: int) -> str:
+    half = k // 2
+    edges = []
+    for i in range(half):
+        edges.extend(((i, k + i), (half + i, 2 * k + i), (k + half + i, 2 * k + half + i)))
+    return qsop_text(k, edges, 8)
+
+
+def qsop_text(k: int, edges: list[tuple[int, int]], modulus: int) -> str:
+    nvars = 3 * k
     lines = [f"p qsop-sign {modulus} {nvars} {len(edges)}", f"n {2 * k}", "cst 0"]
     # Unary phases: an odd coefficient on every witness keeps mode 1 non-degenerate.
     for v in range(nvars):
@@ -84,66 +90,35 @@ def build_decomposition(k: int) -> str:
     return "\n".join([header] + lines) + "\n"
 
 
-def parse_stats(text: str) -> dict:
-    stats = {}
-    for line in text.splitlines():
-        if ": " in line:
-            key, _, value = line.partition(": ")
-            stats[key.strip()] = value.strip()
-    return stats
-
-
 def run_case(
     exe: pathlib.Path,
     path: pathlib.Path,
     kernel: str,
     timeout: float,
-    decomposition: pathlib.Path | None = None,
+    decomposition: pathlib.Path,
 ) -> dict:
     cmd = [
         str(exe),
-        "--backend",
-        "rankwidth",
-        "--solve-mode",
-        "single-fourier",
+        *RANKWIDTH_SINGLE_ARGS,
         "--format",
         "stats",
         "--max-vars",
         "256",
+        "--rankwidth-decomposition",
+        str(decomposition),
+        "--rankwidth-single-kernel",
+        kernel,
+        str(path),
     ]
-    if decomposition is not None:
-        cmd += ["--rankwidth-decomposition", str(decomposition)]
+    code, stats, result, diagnostic = run_traced_solver(cmd, timeout, path.parent)
+    if code == 0:
+        result.update(outcome="ok")
+        result.update({key: stats[key] for key in SOLVER_FIELDS if key in stats})
+    elif code == 124:
+        result.update(outcome="timeout")
     else:
-        cmd += ["--rankwidth-generate", "min-fill-cut"]
-    if kernel != "auto":
-        cmd += ["--rankwidth-single-kernel", kernel]
-    start = time.monotonic()
-    try:
-        proc = subprocess.run(cmd + [str(path)], capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {"outcome": "timeout", "wall_s": timeout}
-    wall = time.monotonic() - start
-    if proc.returncode != 0:
-        return {
-            "outcome": "error",
-            "wall_s": wall,
-            "message": proc.stderr.decode(errors="replace").strip()[:200],
-        }
-    stats = parse_stats(proc.stdout.decode(errors="replace"))
-    return {
-        "outcome": "ok",
-        "wall_s": wall,
-        "amplitude_re": stats.get("amplitude_re", ""),
-        "amplitude_im": stats.get("amplitude_im", ""),
-        "join_pairs": stats.get("join_pairs", ""),
-        "twist_join_events": stats.get("rankwidth_twist_join_events", ""),
-        "streaming_join_events": stats.get("rankwidth_streaming_join_events", ""),
-        "materialized_join_events": stats.get("rankwidth_materialized_join_events", ""),
-        "dense_join_events": stats.get("rankwidth_dense_join_events", ""),
-        "decomposition_width": stats.get("decomposition_width", ""),
-        "max_signature_entries": stats.get("max_signature_entries", ""),
-        "numeric_error_bound": stats.get("numeric_error_bound", ""),
-    }
+        result.update(outcome="error", message=diagnostic or f"exit status {code}")
+    return result
 
 
 def amplitudes_agree(left: dict, right: dict) -> bool:
@@ -165,96 +140,98 @@ def main() -> int:
     parser.add_argument("output", type=pathlib.Path)
     parser.add_argument("--kmin", type=int, default=3)
     parser.add_argument("--kmax", type=int, default=9)
-    parser.add_argument("--crossings", default="0,1,2,4")
+    parser.add_argument("--crossings", default="1,2,4")
     parser.add_argument("--timeout", type=float, default=60.0)
-    parser.add_argument("--kernels", default="streaming,materialized,twist,auto")
+    parser.add_argument("--kernels", default=",".join(COMPARISON_KERNELS))
     parser.add_argument(
         "--reference-kernel",
-        default="streaming",
+        default="pairwise",
         help="kernel whose amplitude every other kernel is checked against",
     )
     parser.add_argument("--workdir", type=pathlib.Path, default=None)
     parser.add_argument(
         "--generated-decomposition",
         action="store_true",
-        help="let the solver pick a decomposition instead of the explicit balanced one",
+        help="generate one best decomposition per instance",
     )
     args = parser.parse_args()
 
     crossings = [int(x) for x in args.crossings.split(",") if x.strip()]
     kernels = [x for x in args.kernels.split(",") if x.strip()]
+    if not 1 <= args.kmin <= args.kmax or not kernels or any(c < 0 for c in crossings):
+        parser.error("use positive ranks, nonnegative crossings and at least one kernel")
+    if not args.timeout > 0:
+        parser.error("use a positive timeout")
+    compare = len(set(kernels)) > 1
+    if compare and args.reference_kernel not in kernels:
+        parser.error("--kernels must include the reference kernel for amplitude comparisons")
     workdir = args.workdir or args.output.parent / "twist_bench_instances"
     workdir.mkdir(parents=True, exist_ok=True)
 
-    rows = []
+    row_count = 0
     mismatches = 0
     errors = 0
     unverified = 0
-    for k in range(args.kmin, args.kmax + 1):
-        for c in crossings:
-            if c > k:
-                continue
-            path = workdir / f"family_k{k}_c{c}.qsop"
-            path.write_text(build_instance(k, c))
+    checked = 0
+    with args.output.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=FIELDS)
+        writer.writeheader()
+        for k in range(args.kmin, args.kmax + 1):
+            instances = [("ghz", 0, build_instance(k, 0))]
+            if k % 2 == 0:
+                instances.append(("epr_triangle", k // 2, build_epr_triangle(k)))
+            instances.extend(("twist", c, build_instance(k, c)) for c in crossings if c <= k)
+
             decomposition = None
             if not args.generated_decomposition:
-                decomposition = workdir / f"family_k{k}_c{c}.rwdec"
+                decomposition = workdir / f"k{k}.rwdec"
                 decomposition.write_text(build_decomposition(k))
-            # The oracle is a named kernel, never "whichever ran first": once the pairwise
-            # kernels start timing out at large k, the twist would otherwise validate itself.
-            reference = None
-            unchecked = []
-            for kernel in kernels:
-                result = run_case(args.solver, path, kernel, args.timeout, decomposition)
-                row = {"k": k, "c": c, "nvars": 3 * k, "kernel": kernel}
-                row.update(result)
-                rows.append(row)
-                if result["outcome"] == "error":
-                    errors += 1
-                    print(
-                        f"ERROR k={k} c={c} {kernel}: {result.get('message', '')}",
-                        file=sys.stderr,
+            for family, c, qsop in instances:
+                stem = f"family_k{k}_c{c}" if family == "twist" else f"{family}_k{k}"
+                path = workdir / f"{stem}.qsop"
+                path.write_text(qsop)
+                search_ns = ""
+                if args.generated_decomposition:
+                    decomposition = workdir / f"{stem}.rwdec"
+                    code, _, measurements, diagnostic = plan_decomposition(
+                        args.solver, path, decomposition, args.timeout, workdir
                     )
-                    continue
-                if result["outcome"] != "ok":
-                    continue
-                if kernel == args.reference_kernel:
-                    reference = result
-                    for pending in unchecked:
-                        if not amplitudes_agree(pending[1], reference):
+                    search_ns = measurements.get("decomposition_search_ns", "")
+                solved = {}
+                for kernel in kernels:
+                    if args.generated_decomposition and code != 0:
+                        result = dict(outcome="timeout" if code == 124 else "error",
+                                      message=diagnostic or f"decomposition search exited with status {code}")
+                    else:
+                        result = run_case(args.solver, path, kernel, args.timeout, decomposition)
+                    writer.writerow(dict(instance=stem, family=family, k=k, c=c, nvars=3 * k,
+                                         kernel=kernel, decomposition_search_ns=search_ns, **result))
+                    handle.flush()
+                    row_count += 1
+                    if result["outcome"] == "ok":
+                        solved[kernel] = result
+                    elif result["outcome"] == "error":
+                        errors += 1
+                        print(f"ERROR {stem} {kernel}: {result['message']}", file=sys.stderr)
+                reference = solved.pop(args.reference_kernel, None)
+                if reference is None:
+                    unverified += len(solved)
+                else:
+                    for kernel, result in solved.items():
+                        checked += 1
+                        if not amplitudes_agree(result, reference):
                             mismatches += 1
-                            print(f"MISMATCH k={k} c={c} {pending[0]} vs {kernel}", file=sys.stderr)
-                    unchecked = []
-                elif reference is None:
-                    unchecked.append((kernel, result))
-                elif not amplitudes_agree(result, reference):
-                    mismatches += 1
-                    print(
-                        f"MISMATCH k={k} c={c} {kernel}: "
-                        f"({result['amplitude_re']},{result['amplitude_im']}) vs "
-                        f"({reference['amplitude_re']},{reference['amplitude_im']})",
-                        file=sys.stderr,
-                    )
-            if reference is None and unchecked:
-                unverified += len(unchecked)
-                print(
-                    f"note: k={k} c={c} unverified ({args.reference_kernel} did not finish)",
-                    file=sys.stderr,
-                )
-                print(
-                    f"k={k:2d} c={c} {kernel:13s} {result['outcome']:8s} "
-                    f"{result['wall_s']:8.3f}s joins={result.get('join_pairs', '')}"
-                )
+                            print(f"MISMATCH {stem} {kernel} vs {args.reference_kernel}",
+                                  file=sys.stderr)
 
-    fields = sorted({key for row in rows for key in row})
-    with args.output.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"\nwrote {len(rows)} rows to {args.output}")
+    print(f"wrote {row_count} rows to {args.output}")
+    if compare:
+        print(f"checked {checked} amplitudes against {args.reference_kernel}")
     if unverified:
         print(f"{unverified} runs unverified against {args.reference_kernel}", file=sys.stderr)
-    if mismatches or errors:
+    if compare and not checked:
+        print("no amplitudes checked", file=sys.stderr)
+    if mismatches or errors or (compare and not checked):
         print(f"{mismatches} amplitude mismatches, {errors} solver errors", file=sys.stderr)
         return 1
     return 0

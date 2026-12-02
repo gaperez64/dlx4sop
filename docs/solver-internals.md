@@ -262,6 +262,9 @@ then admits more expensive generators while their planning estimate fits a
 budget capped at five seconds. `--rankwidth-best-search exhaustive` evaluates
 the full generator portfolio.
 
+Use `--rankwidth-dump-only PATH` to save the tree and exit before solving so
+you can reuse it with `--rankwidth-decomposition PATH`.
+
 Pair marking or an exact modular transform finds reachable parent coordinates.
 The solver never uses numerical magnitude to test reachability.
 

@@ -57,6 +57,7 @@ dkms.conf
 # Local build and test artifacts
 build/
 build-*/
+build_scratch/
 artifacts/
 __pycache__/
 .pytest_cache/

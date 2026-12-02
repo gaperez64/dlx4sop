@@ -11,6 +11,7 @@
 #include "rankwidth_internal.h"
 #include "trace.h"
 
+#include <errno.h>
 #include <float.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -365,6 +366,10 @@ bool qsop_rankwidth_decomposition_parse_file(FILE *file, const char *path, uint3
         qsop_rankwidth_decomposition_free(decomposition);
         return false;
       }
+      if (nvars == 0 && nnodes == 0 && root == 0) {
+        saw_header = true;
+        continue;
+      }
       if (nnodes == 0 || root >= nnodes) {
         set_parse_error(error, path, line_number, "invalid rankwidth decomposition size or root");
         qsop_rankwidth_decomposition_free(decomposition);
@@ -432,12 +437,17 @@ bool qsop_rankwidth_decomposition_parse_file(FILE *file, const char *path, uint3
     }
   }
 
+  if (ferror(file)) {
+    set_parse_error(error, path, 0, "read failed: %s", strerror(errno));
+    qsop_rankwidth_decomposition_free(decomposition);
+    return false;
+  }
   if (!saw_header) {
     qsop_set_error(error, "rankwidth decomposition missing header");
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
   }
-  if (!validate_decomposition(decomposition, error)) {
+  if (decomposition->nnodes != 0 && !validate_decomposition(decomposition, error)) {
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
   }

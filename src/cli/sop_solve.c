@@ -72,6 +72,9 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--rankwidth-generate "
       "left-deep|balanced|min-fill|min-fill-cut|from-treewidth|min-fill-search|best",
       "--rankwidth-dump PATH",
+      "--rankwidth-dump-only PATH\n"
+      "    Save the tree and exit before solving so you can reuse it with\n"
+      "    --rankwidth-decomposition PATH.",
       "--rankwidth-mode count-table|fourier",
       "--treewidth-order min-fill|min-degree|min-fill-max-degree",
       "--qpf-max-terms N",
@@ -154,6 +157,25 @@ static void print_error(const qsop_error_t *error, const char *fallback_path) {
   } else {
     fprintf(stderr, "error: %s: %s\n", path, error->message);
   }
+}
+
+static bool dump_rankwidth_decomposition(const char *path,
+                                         const qsop_rankwidth_decomposition_t *decomposition) {
+  FILE *file = fopen(path, "w");
+  if (file == NULL) {
+    fprintf(stderr, "error: %s: %s\n", path, strerror(errno));
+    return false;
+  }
+  qsop_error_t error = {0};
+  bool ok = qsop_rankwidth_decomposition_write_file(file, decomposition, &error);
+  if (fclose(file) != 0 && ok) {
+    fprintf(stderr, "error: %s: %s\n", path, strerror(errno));
+    return false;
+  }
+  if (!ok) {
+    print_error(&error, path);
+  }
+  return ok;
 }
 
 static const char *backend_name(solve_backend_t backend) {
@@ -1178,6 +1200,7 @@ int main(int argc, char **argv) {
   const char *rankwidth_decomposition_path = NULL;
   const char *rankwidth_decomposition_label = "left-deep";
   const char *rankwidth_dump_path = NULL;
+  bool rankwidth_dump_only = false;
   uint32_t max_vars = 24;
   solve_backend_t backend = SOLVE_BACKEND_BRANCH;
   qsop_solve_mode_t solve_mode = QSOP_SOLVE_MODE_COUNT_TABLE;
@@ -1855,11 +1878,13 @@ int main(int argc, char **argv) {
       rankwidth_decomposition_label = "explicit";
       continue;
     }
-    if (strcmp(argv[i], "--rankwidth-dump") == 0) {
+    if (strcmp(argv[i], "--rankwidth-dump") == 0 ||
+        strcmp(argv[i], "--rankwidth-dump-only") == 0) {
       if (i + 1 >= argc) {
-        fputs("error: --rankwidth-dump requires a path\n", stderr);
+        fprintf(stderr, "error: %s requires a path\n", argv[i]);
         return 2;
       }
+      rankwidth_dump_only = strcmp(argv[i], "--rankwidth-dump-only") == 0;
       rankwidth_dump_path = argv[++i];
       continue;
     }
@@ -2044,7 +2069,8 @@ int main(int argc, char **argv) {
     return 2;
   }
   if (backend != SOLVE_BACKEND_RANKWIDTH && rankwidth_dump_path != NULL) {
-    fputs("error: --rankwidth-dump requires --backend rankwidth\n", stderr);
+    fprintf(stderr, "error: %s requires --backend rankwidth\n",
+            rankwidth_dump_only ? "--rankwidth-dump-only" : "--rankwidth-dump");
     return 2;
   }
   if (backend != SOLVE_BACKEND_RANKWIDTH && rankwidth_generator_set) {
@@ -2358,6 +2384,9 @@ int main(int argc, char **argv) {
         if (decomposition_file == NULL) {
           fprintf(stderr, "error: %s: %s\n", rankwidth_decomposition_path, strerror(errno));
           qsop_free(qsop);
+          if (jsonl_file != NULL) {
+            fclose(jsonl_file);
+          }
           return 1;
         }
         ok = qsop_rankwidth_decomposition_parse_file(decomposition_file,
@@ -2383,7 +2412,21 @@ int main(int argc, char **argv) {
         print_error(&error, rankwidth_decomposition_path != NULL ? rankwidth_decomposition_path
                                                                  : diagnostic_path);
         qsop_free(qsop);
+        if (jsonl_file != NULL) {
+          fclose(jsonl_file);
+        }
         return 1;
+      }
+      if (rankwidth_dump_path != NULL) {
+        ok = dump_rankwidth_decomposition(rankwidth_dump_path, single_mode_decomposition);
+        if (!ok || rankwidth_dump_only) {
+          qsop_rankwidth_decomposition_free(single_mode_decomposition);
+          qsop_free(qsop);
+          if (jsonl_file != NULL) {
+            fclose(jsonl_file);
+          }
+          return ok ? 0 : 1;
+        }
       }
       const qsop_rankwidth_single_mode_options_t rankwidth_single_options = {
           .kernel = rw_single_kernel,
@@ -2530,6 +2573,9 @@ int main(int argc, char **argv) {
         if (decomposition_file == NULL) {
           fprintf(stderr, "error: %s: %s\n", rankwidth_decomposition_path, strerror(errno));
           qsop_free(qsop);
+          if (jsonl_file != NULL) {
+            fclose(jsonl_file);
+          }
           return 1;
         }
         ok = qsop_rankwidth_decomposition_parse_file(decomposition_file,
@@ -2539,6 +2585,9 @@ int main(int argc, char **argv) {
         if (!ok) {
           print_error(&error, rankwidth_decomposition_path);
           qsop_free(qsop);
+          if (jsonl_file != NULL) {
+            fclose(jsonl_file);
+          }
           return 1;
         }
       } else {
@@ -2548,20 +2597,14 @@ int main(int argc, char **argv) {
       qsop_trace_emit_elapsed(trace_ptr, "rankwidth.decomposition_generation", 0, qsop->nvars,
                               decomposition_start);
       if (ok && rankwidth_dump_path != NULL) {
-        FILE *dump_file = fopen(rankwidth_dump_path, "w");
-        if (dump_file == NULL) {
-          fprintf(stderr, "error: %s: %s\n", rankwidth_dump_path, strerror(errno));
+        ok = dump_rankwidth_decomposition(rankwidth_dump_path, rankwidth_decomposition);
+        if (!ok || rankwidth_dump_only) {
           qsop_rankwidth_decomposition_free(rankwidth_decomposition);
           qsop_free(qsop);
-          return 1;
-        }
-        ok = qsop_rankwidth_decomposition_write_file(dump_file, rankwidth_decomposition, &error);
-        fclose(dump_file);
-        if (!ok) {
-          print_error(&error, rankwidth_dump_path);
-          qsop_rankwidth_decomposition_free(rankwidth_decomposition);
-          qsop_free(qsop);
-          return 1;
+          if (jsonl_file != NULL) {
+            fclose(jsonl_file);
+          }
+          return ok ? 0 : 1;
         }
       }
       /* D1: memory budget gate — check forecast before allocating solve state. */

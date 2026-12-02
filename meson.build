@@ -742,7 +742,6 @@ if python3.found()
       '--kmax', '6',
       '--crossings', '0,1',
       '--timeout', '30',
-      '--kernels', 'streaming,twist,auto',
     ],
     depends: sop_solve,
     timeout: 120,
