@@ -375,10 +375,23 @@ uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t
                              const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
                              qsop_error_t *error);
 
+uint64_t *rw_adjacency_bitsets_until(const qsop_instance_t *qsop, size_t words, uint64_t deadline,
+                                     qsop_error_t *error);
+uint32_t rw_cut_rank_bitsets_until(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
+                                   const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
+                                   uint64_t deadline, qsop_error_t *error);
+
 bool rw_decomposition_score(const qsop_instance_t *qsop,
                             const qsop_rankwidth_decomposition_t *decomposition,
                             const uint64_t *adj, rw_decomposition_score_t *out,
                             qsop_error_t *error);
+
+uint64_t rw_decomposition_best_budget_ns(const qsop_instance_t *qsop);
+bool rw_decomposition_best_until(const qsop_instance_t *qsop,
+                                 const qsop_rankwidth_decomposition_options_t *options,
+                                 uint64_t budget_ns, uint64_t deadline,
+                                 qsop_rankwidth_decomposition_t **out,
+                                 rw_decomposition_score_t *out_score, qsop_error_t *error);
 
 bool rw_decomposition_single_score(const qsop_instance_t *qsop,
                                    qsop_rankwidth_decomposition_t *decomposition,
@@ -395,6 +408,7 @@ static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t prec
                                                                   : sizeof(double);
 }
 
+uint64_t rw_single_minimum_join_ns(uint32_t nvars);
 uint64_t rw_single_live_bytes(uint64_t pool_rows, uint64_t table_rows, size_t words,
                               size_t value_size);
 bool rw_single_workspace_limit(uint64_t budget, uint64_t live_bytes, uint64_t *workspace);

@@ -737,6 +737,24 @@ if python3.found()
     depends: sop_solve,
     timeout: 60,
   )
+  dispatch_fault = []
+  if host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+    if cc.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
+      dispatch_fault = [shared_module('rankwidth-dispatch-fault', 'tests/rankwidth_dispatch_fault.c',
+                                     include_directories: include_directories('include', 'src/solve'))]
+    endif
+  endif
+  test(
+    'rankwidth dispatch',
+    python3,
+    args: [
+      files('tests/test_rankwidth_dispatch.py'),
+      sop_solve.full_path(),
+      qasm2sop.full_path(),
+    ] + dispatch_fault,
+    depends: [sop_solve, qasm2sop] + dispatch_fault,
+    timeout: 60,
+  )
   test(
     'twist join benchmark smoke',
     python3,
