@@ -565,6 +565,61 @@ def assert_close(name: str, expected: complex, actual: complex) -> None:
         raise AssertionError(f"{name}: amplitude mismatch expected {expected!r}, got {actual!r}")
 
 
+def run_pi_products(qasm2sop: pathlib.Path, sop_solve: pathlib.Path) -> None:
+    template = "OPENQASM 2.0;\nqreg q[1];\n{} q[0];\n"
+    for product, reference, options in [
+        ("rx(0.5*pi)", "rx(pi/2)", []),
+        ("rx(pi*0.5)", "rx(pi/2)", []),
+        ("rx(-0.5*pi)", "rx(-pi/2)", []),
+        ("rx(pi*-.5)", "rx(-pi/2)", []),
+        ("rx(1.5707963267948966)", "rx(pi/2)", []),
+        ("rx(0.5*pi/4)", "rx(pi/8)", []),
+        ("u3(pi*3/6, -0.5 * pi, 0)", "u3(pi/2,-pi/2,0)", []),
+        ("rx(1.0*pi/3)", "rx(pi/3)", ["--approx", "1e-6"]),
+    ]:
+        canonical_qasm = template.format(reference)
+        expected = sop_amplitude(qasm2sop, sop_solve, canonical_qasm, "0", "1", options)
+        actual = sop_amplitude(qasm2sop, sop_solve, template.format(product), "0", "1", options)
+        assert_close(product, expected, actual)
+
+    fixture = pathlib.Path(__file__).with_name("golden") / "abstracts_rfq_q20_d21_sigInf_s1.qasm"
+    qasm = fixture.read_text()
+    input_bits, output_bits = "0" * 20, "00010100101110100101"
+    canonical_qasm = qasm.replace("0.5*pi", "pi/2")
+    expected = sop_amplitude(qasm2sop, sop_solve, canonical_qasm, input_bits, output_bits)
+    actual = sop_amplitude(qasm2sop, sop_solve, qasm, input_bits, output_bits)
+    assert_close(fixture.stem, expected, actual)
+
+
+def run_full_turn_references(qasm2sop: pathlib.Path, sop_solve: pathlib.Path) -> None:
+    # Closed-form amplitudes catch a phase error shared by every spelling of an angle.
+    # Half-angle gates have period 4*pi, so a lost full turn flips the sign.
+    one = "OPENQASM 2.0;\nqreg q[1];\n{} q[0];\n"
+    for gate, theta in [("rx", t) for t in ("2*pi", "3*pi", "4*pi", "-2*pi", "2.5*pi")] + [
+        ("ry", "2*pi"),
+        ("ry", "3*pi"),
+        ("rz", "2*pi"),
+        ("rz", "-3*pi"),
+    ]:
+        t = float(theta.replace("*pi", "")) * math.pi
+        expected = {
+            "rx": (math.cos(t / 2), -1j * math.sin(t / 2)),
+            "ry": (math.cos(t / 2), math.sin(t / 2)),
+            "rz": (cmath.exp(-0.5j * t), 0),
+        }[gate]
+        qasm = one.format(f"{gate}({theta})")
+        for output, value in zip("01", expected):
+            assert_close(f"{gate}({theta}) <{output}|", value, sop_amplitude(qasm2sop, sop_solve, qasm, "0", output))
+    u3 = one.format("u3(2*pi, 0.5*pi, 0)")
+    assert_close("u3(2*pi,pi/2,0)", -1, sop_amplitude(qasm2sop, sop_solve, u3, "0", "0"))
+    two = "OPENQASM 2.0;\nqreg q[2];\ncu({}, {}, {}, {}) q[0], q[1];\n"
+    for theta, phi, lam, gamma in [("2*pi", "0", "0", "0"), ("3*pi", "0.5*pi", "0", "0.25*pi")]:
+        t, f, l, g = (float(v.replace("*pi", "")) * math.pi if "pi" in v else float(v) for v in (theta, phi, lam, gamma))
+        expected = cmath.exp(1j * (g + f + l)) * math.cos(t / 2)
+        qasm = two.format(theta, phi, lam, gamma)
+        assert_close(f"cu({theta},{phi},{lam},{gamma})", expected, sop_amplitude(qasm2sop, sop_solve, qasm, "11", "11"))
+
+
 def run_amplitude_cases(qasm2sop: pathlib.Path, sop_solve: pathlib.Path) -> None:
     exact_checks = 0
     cases = [
@@ -1015,7 +1070,10 @@ def main() -> int:
         print("usage: test_qasm_amplitudes.py QASM2SOP SOP_SOLVE", file=sys.stderr)
         return 2
 
-    run_amplitude_cases(pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]))
+    qasm2sop, sop_solve = map(pathlib.Path, sys.argv[1:])
+    run_pi_products(qasm2sop, sop_solve)
+    run_full_turn_references(qasm2sop, sop_solve)
+    run_amplitude_cases(qasm2sop, sop_solve)
     return 0
 
 

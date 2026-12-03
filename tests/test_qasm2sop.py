@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -646,16 +647,65 @@ u(0.19,0.23,0.29) q;
     if rz_eighth_ok.returncode != 0 or "p qsop-sign" not in rz_eighth_ok.stdout:
         raise AssertionError(f"expected pi/8-turn rz to import via the modulus retry:\n{rz_eighth_ok.stderr}")
 
-    bad_rx = subprocess.run(
-        [str(exe), "-"],
-        input="OPENQASM 2.0;\nqreg q[1];\nrx(pi/3) q[0];\n",
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if bad_rx.returncode == 0 or "unsupported rx phase angle" not in bad_rx.stderr:
-        raise AssertionError(f"unexpected bad rx result:\n{bad_rx.stderr}")
+    bad_angles = [
+        ("rx", "pi/3", "0"),
+        ("rx", "1.0*pi/3", "0"),
+        ("rx", "0.5*pi/0", "0"),
+        ("p", "pi/10", "1"),
+        ("p", "576460752303423488.1*pi", "1"),
+        ("rx", "576460752303423488.02*pi", "0"),
+        ("p", "18446744073709551616*pi/9223372036854775808", "1"),
+        ("p", "18446744073709551616.0*pi/9223372036854775808", "1"),
+        ("rx", "18446744073709551616*pi/32", "0"),
+        ("rx", "18446744073709551616.0*pi/32", "0"),
+        ("p", "18446744073709551615.5*pi/31", "1"),
+        ("p", "0x1p-1*pi", "1"),
+        ("p", "--0.5*pi", "1"),
+        ("rx", "0x1p-1*pi", "0"),
+        ("rx", "--0.5*pi", "0"),
+        ("p", "-pi*-0.5", "1"),
+        ("p", "5e-1*pi", "1"),
+        ("p", "pi*.", "1"),
+        ("p", "pi*", "1"),
+        ("p", "*pi", "1"),
+        ("p", "2**pi", "1"),
+        ("p", "pi*pi", "1"),
+    ]
+    for gate, angle, input_bit in bad_angles:
+        completed = subprocess.run(
+            [str(exe), "--input", input_bit, "--output", "1", "-"],
+            input=f"OPENQASM 2.0;\nqreg q[1];\n{gate}({angle}) q[0];\n",
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if completed.returncode == 0 or f"unsupported {gate} phase angle" not in completed.stderr:
+            raise AssertionError(f"expected rejection of {gate}({angle}):\n{completed.stderr}")
+
+    # At binary64 precision the legacy addition of 0.5 rounds the odd integral tick up.
+    decimal_digits = os.environ.get("DLX4SOP_TEST_LDBL_DECIMAL_DIG", "21")
+    legacy_angle = "pi/4" if decimal_digits == "17" else "pi/8"
+    for angle, reference in [
+        ("1768559438007110.5", legacy_angle),
+        ("18446744073709551615.0*pi/18446744073709551615", "pi"),
+        ("2000000000000000000.5*pi/4", "pi/8"),
+        (".0000000004656612873077392578125*pi", "pi/2147483648"),
+    ]:
+        outputs = []
+        for expr in (angle, reference):
+            completed = subprocess.run(
+                [str(exe), "--input", "1", "--output", "1", "-"],
+                input=f"OPENQASM 2.0;\nqreg q[1];\np({expr}) q[0];\n",
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if completed.returncode != 0:
+                raise AssertionError(f"p({expr}) failed to import:\n{completed.stderr}")
+            outputs.append(completed.stdout)
+        if outputs[0] != outputs[1]:
+            raise AssertionError(f"p({angle}) and p({reference}) produced different QSOPs: {outputs}")
 
     bad_u2 = subprocess.run(
         [str(exe), "-"],
@@ -755,6 +805,60 @@ def run_decomposed_gates(exe: pathlib.Path, source_root: pathlib.Path) -> None:
         run_boundary_case(exe, source_root, name, options)
 
 
+def run_exact_product_cases(exe: pathlib.Path, reference: pathlib.Path) -> int:
+    def import_circuit(binary: pathlib.Path, gates: str, bits: str) -> bytes:
+        qasm = f"OPENQASM 2.0;\nqreg q[{len(bits)}];\n{gates}\n"
+        result = subprocess.run(
+            [str(binary), "--input", bits, "--output", bits, "-"],
+            input=qasm.encode(),
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(f"{gates} failed to import:\n{result.stderr.decode()}")
+        return result.stdout
+
+    cases = [
+        ("u3(0,1152921504606846975.875*pi,pi/8) q[0];", "u3(0,-pi/8,pi/8) q[0];", "1"),
+        ("u2(0,1152921504606846975.875*pi) q[0];", "u2(0,-pi/8) q[0];", "1"),
+        ("cu(0,1152921504606846975.875*pi,pi/8,0) q[0],q[1];",
+         "cu(0,-pi/8,pi/8,0) q[0],q[1];", "11"),
+        ("cu(0,pi*1152921504606846975.5,pi*.5,0) q[0],q[1];",
+         "cu(0,-pi/2,pi/2,0) q[0],q[1];", "11"),
+        ("rx(18446744073709551614*pi) q[0];", "rx(2*pi) q[0];", "1"),
+    ]
+    templates = [
+        *((f"{gate}({{}}) q[0];", "1") for gate in ("u1", "p", "phase", "rz", "rx", "ry")),
+        *((f"{gate}({{}}) q[0],q[1];", "11")
+          for gate in ("cu1", "cp", "cphase", "crz", "cry", "rxx", "ryy", "rzz")),
+        ("gphase({});", "1"),
+        ("u2({},-pi/8) q[0];", "1"),
+        ("u3({},pi/8,pi/2) q[0];", "1"),
+        ("u({},pi/8,pi/2) q[0];", "1"),
+        ("cu({},-pi/8,pi/8,pi/4) q[0],q[1];", "11"),
+    ]
+    # This bare-radian gate contributes zero ticks at modulus 16 and one at the retry modulus.
+    tail = "\np(51471.85403641663) q[0];"
+    for product, fraction in [
+        ("2*pi/16", "pi/8"),
+        ("2*pi/32", "pi/16"),
+        ("pi*6/24", "pi/4"),
+        ("-.75*pi/3", "-pi/4"),
+        ("pi*-.5", "-pi/2"),
+        ("2.5*pi", "5*pi/2"),
+        ("-1.5*pi", "-3*pi/2"),
+    ]:
+        for gate, bits in templates:
+            cases.append((gate.format(product) + tail, gate.format(fraction) + tail, bits))
+
+    for product, fraction, bits in cases:
+        actual = import_circuit(exe, product, bits)
+        expected = import_circuit(reference, fraction, bits)
+        if actual != expected:
+            raise AssertionError(f"{product} differs from {fraction}:\n{actual!r}\n{expected!r}")
+    return len(cases)
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print("usage: test_qasm2sop.py QASM2SOP SOURCE_ROOT", file=sys.stderr)
@@ -829,6 +933,7 @@ def main() -> int:
     run_cli_paths(exe, source_root)
     run_boundary_options(exe, source_root)
     run_decomposed_gates(exe, source_root)
+    run_exact_product_cases(exe, exe)
     return 0
 
 
