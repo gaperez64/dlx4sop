@@ -581,6 +581,7 @@ if python3.found()
       meson.current_source_dir(),
     ],
     depends: qasm2sop,
+    env: ['DLX4SOP_TEST_LDBL_DECIMAL_DIG=' + cc.get_define('LDBL_DECIMAL_DIG', prefix: '#include <float.h>')],
   )
   test(
     'sop2wmc golden',

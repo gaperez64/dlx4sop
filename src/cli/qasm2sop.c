@@ -224,24 +224,35 @@ static uint64_t coeff_from_pi_over_eight_units(const qasm_importer_t *importer, 
   return mod_i64((qasm_int128_t)units * (qasm_int128_t)scale, importer->modulus);
 }
 
-/* For USER-PARSED angles, already expressed directly as modulus ticks (angle = 2*pi*units/M) by
- * the dynamic-resolution parser below -- unlike coeff_from_pi_over_eight_units, no further
- * scaling is needed, just modular reduction. */
+/* Reduce phase arithmetic on angles already expressed in modulus ticks. */
 static uint64_t coeff_from_units(const qasm_importer_t *importer, int64_t units) {
-  return mod_i64((qasm_int128_t)units, importer->modulus);
-}
-
-/* As coeff_from_units, but for the handful of call sites that must scale units by a small
- * constant first (e.g. -2x for an rzz edge coefficient); the multiply happens in 128-bit
- * space so a units value near INT64_MAX (as parse_pi_units's own overflow checks allow) can't
- * overflow before the modular reduction. */
-static uint64_t coeff_from_units_scaled(const qasm_importer_t *importer, int64_t units,
-                                        int64_t multiplier) {
-  return mod_i64((qasm_int128_t)units * (qasm_int128_t)multiplier, importer->modulus);
+  return mod_i64(units, importer->modulus);
 }
 
 static uint64_t sign_coeff(const qasm_importer_t *importer) {
   return importer->modulus / 2U;
+}
+
+typedef struct {
+  int64_t units;
+  unsigned turns;
+  bool principal;
+} qasm_exact_angle_t;
+
+/* CU can halve theta twice, so keep the full-turn count modulo four alongside the ticks.
+ * The principal interval also preserves the exact U3 dispatch at zero, +/-pi/2 and +/-pi. */
+static qasm_exact_angle_t reduce_exact_angle(qasm_int128_t units, uint64_t modulus) {
+  const uint64_t reduced = mod_i64(units, 4U * modulus);
+  const int64_t pi_units = (int64_t)(modulus / 2U);
+  return (qasm_exact_angle_t){
+      .units = (int64_t)(reduced % modulus),
+      .turns = (unsigned)(reduced / modulus),
+      .principal = units >= -pi_units && units <= pi_units,
+  };
+}
+
+static int64_t half_angle_units(const qasm_importer_t *importer, qasm_exact_angle_t angle) {
+  return angle.units / 2 + (int64_t)((angle.turns % 2U) * sign_coeff(importer));
 }
 
 static bool parse_numeric_pi_units(const char *expr, uint64_t unit_denominator,
@@ -255,11 +266,11 @@ static bool parse_numeric_pi_units(const char *expr, uint64_t unit_denominator,
 
   const long double units =
       (long double)value / ((long double)QASM_PI / (long double)unit_denominator);
-  const int64_t rounded = units >= 0.0L ? (int64_t)(units + 0.5L) : (int64_t)(units - 0.5L);
-  long double diff = units - (long double)rounded;
-  if (diff < 0.0L) {
-    diff = -diff;
+  const long double rounded = truncl(units >= 0.0L ? units + 0.5L : units - 0.5L);
+  if (!isfinite(rounded) || rounded < -0x1p63L || rounded >= 0x1p63L) {
+    return false;
   }
+  const long double diff = fabsl(units - rounded);
   /* Absolute tolerance is the historical (modulus-16) bound, dominant for small unit counts.
    * The relative term additionally covers large unit counts (e.g. a QFT chain's accumulated
    * pi/2^k tick multiplier at a wide modulus), where a decimal literal's own double-precision
@@ -273,7 +284,7 @@ static bool parse_numeric_pi_units(const char *expr, uint64_t unit_denominator,
     return false;
   }
 
-  *out_units = rounded;
+  *out_units = (int64_t)rounded;
   return true;
 }
 
@@ -670,78 +681,147 @@ static bool named_phase_angle_for_gate(const char *gate, double *out_angle) {
   return false;
 }
 
-static bool parse_pi_units(const char *expr, uint64_t unit_denominator, int64_t *out_units) {
-  const char *p = expr;
-  int64_t sign = 1;
-  if (*p == '-') {
-    sign = -1;
-    p++;
-  } else if (*p == '+') {
+static const char *skip_angle_space(const char *p) {
+  while (isspace((unsigned char)*p)) {
     p++;
   }
+  return p;
+}
 
-  if (strcmp(p, "0") == 0) {
-    *out_units = 0;
+/* Parse an unsigned decimal coefficient and multiply it by the grid's ticks per pi.
+ * Cancel one factor of 2 from the grid for each fractional digit. After trailing
+ * zeros are removed, an exact fraction on this power-of-two grid needs all those
+ * factors of 2, and its remaining denominator is a power of 5. */
+static const char *parse_pi_factor(const char *p, uint64_t unit_denominator,
+                                   __uint128_t *out_scaled) {
+  uint64_t whole = 0;
+  if (isdigit((unsigned char)*p)) {
+    char *end = NULL;
+    errno = 0;
+    whole = strtoull(p, &end, 10);
+    if (errno != 0) {
+      return NULL;
+    }
+    p = end;
+  } else if (*p != '.' || !isdigit((unsigned char)p[1])) {
+    return NULL;
+  }
+
+  *out_scaled = (__uint128_t)whole * unit_denominator;
+  if (*p != '.') {
+    return p;
+  }
+  const char *fraction = ++p;
+  while (isdigit((unsigned char)*p)) {
+    p++;
+  }
+  const char *last = p;
+  while (last > fraction && last[-1] == '0') {
+    last--;
+  }
+  if (last == fraction) {
+    return p;
+  }
+  /* The coefficient magnitude is capped at UINT64_MAX, and 10^38 fits in 128 bits. */
+  if (whole == UINT64_MAX || last - fraction > 38) {
+    return NULL;
+  }
+
+  __uint128_t numerator = 0;
+  __uint128_t scale = 1;
+  for (; fraction < last; fraction++) {
+    if (unit_denominator % 2U != 0) {
+      return NULL;
+    }
+    unit_denominator /= 2U;
+    numerator = numerator * 10U + (unsigned)(*fraction - '0');
+    scale *= 5U;
+  }
+  if (numerator % scale != 0) {
+    return NULL;
+  }
+  *out_scaled += (numerator / scale) * unit_denominator;
+  return p;
+}
+
+/* Exact angles with pi have the form [sign] (pi | decimal * pi | pi * decimal)
+ * followed by an optional / positive base-10 integer. A decimal is [0-9]+(\.[0-9]*)?
+ * or \.[0-9]+, with no exponent. A single sign may also precede the decimal in pi * decimal. */
+static bool parse_exact_angle(const char *expr, uint64_t modulus, qasm_exact_angle_t *out_angle) {
+  const char *p = skip_angle_space(expr);
+  int64_t sign = *p == '-' ? -1 : 1;
+  const bool has_sign = *p == '-' || *p == '+';
+  if (has_sign) {
+    p = skip_angle_space(p + 1);
+  }
+
+  const bool pi_first = strncmp(p, "pi", 2) == 0;
+  if (pi_first) {
+    p = skip_angle_space(p + 2);
+  } else if (strchr(p, '*') == NULL) {
+    int64_t units = 0;
+    if (!parse_numeric_pi_units(expr, modulus / 2U, &units)) {
+      return false;
+    }
+    *out_angle = reduce_exact_angle(units, modulus);
     return true;
   }
 
-  uint64_t multiplier = 1;
-  if (isdigit((unsigned char)*p)) {
-    multiplier = 0;
-    do {
-      const uint32_t digit = (uint32_t)(*p - '0');
-      if (multiplier > (UINT64_MAX - digit) / 10U) {
+  __uint128_t scaled = modulus / 2U;
+  if (!pi_first || *p == '*') {
+    if (pi_first) {
+      p = skip_angle_space(p + 1);
+      if (!has_sign && (*p == '-' || *p == '+')) {
+        sign = *p == '-' ? -1 : 1;
+        p = skip_angle_space(p + 1);
+      }
+    }
+    p = parse_pi_factor(p, modulus / 2U, &scaled);
+    if (p == NULL) {
+      return false;
+    }
+    p = skip_angle_space(p);
+    if (!pi_first) {
+      if (*p != '*') {
         return false;
       }
-      multiplier = multiplier * 10U + digit;
-      p++;
-    } while (isdigit((unsigned char)*p));
-    if (*p != '*') {
-      return parse_numeric_pi_units(expr, unit_denominator, out_units);
+      p = skip_angle_space(p + 1);
+      if (strncmp(p, "pi", 2) != 0) {
+        return false;
+      }
+      p = skip_angle_space(p + 2);
     }
-    p++;
   }
-
-  if (strncmp(p, "pi", 2) != 0) {
-    return parse_numeric_pi_units(expr, unit_denominator, out_units);
-  }
-  p += 2;
 
   uint64_t denominator = 1;
   if (*p == '/') {
-    p++;
+    p = skip_angle_space(p + 1);
     if (!isdigit((unsigned char)*p)) {
       return false;
     }
-    denominator = 0;
-    do {
-      const uint32_t digit = (uint32_t)(*p - '0');
-      if (denominator > (UINT64_MAX - digit) / 10U) {
-        return false;
-      }
-      denominator = denominator * 10U + digit;
-      p++;
-    } while (isdigit((unsigned char)*p));
+    char *end = NULL;
+    errno = 0;
+    denominator = strtoull(p, &end, 10);
+    if (errno != 0 || denominator == 0U) {
+      return false;
+    }
+    p = skip_angle_space(end);
   }
   if (*p != '\0') {
     return false;
   }
 
-  if (denominator == 0U || unit_denominator % denominator != 0U) {
+  /* Testing the scaled numerator includes all cancellation before the grid check. */
+  if (scaled % denominator != 0) {
     return false;
   }
-
-  const uint64_t scale = unit_denominator / denominator;
-  if (multiplier > (uint64_t)INT64_MAX / scale) {
-    return false;
-  }
-  *out_units = sign * (int64_t)(multiplier * scale);
+  *out_angle = reduce_exact_angle(sign * (qasm_int128_t)(scaled / denominator), modulus);
   return true;
 }
 
-static bool parse_param_angle_units(qasm_importer_t *importer, const char *gate,
+static bool parse_param_exact_angle(qasm_importer_t *importer, const char *gate,
                                     const char *prefix, const char *name,
-                                    int64_t *out_units, bool *out_matches) {
+                                    qasm_exact_angle_t *out_angle, bool *out_matches) {
   const size_t prefix_len = strlen(prefix);
   const size_t gate_len = strlen(gate);
   if (strncmp(gate, prefix, prefix_len) != 0) {
@@ -765,37 +845,30 @@ static bool parse_param_angle_units(qasm_importer_t *importer, const char *gate,
   memcpy(expr, gate + prefix_len, expr_len);
   expr[expr_len] = '\0';
 
-  int64_t units = 0;
-  if (!parse_pi_units(expr, sign_coeff(importer), &units)) {
+  if (!parse_exact_angle(expr, importer->modulus, out_angle)) {
     importer->angle_refusal = true;
     set_error(importer, "unsupported %s phase angle '%s'", name, gate);
     return false;
   }
-  *out_units = units;
   return true;
-}
-
-static bool parse_param_phase_units(qasm_importer_t *importer, const char *gate, const char *prefix,
-                                    const char *name, int64_t *out_units, bool *out_matches) {
-  return parse_param_angle_units(importer, gate, prefix, name, out_units, out_matches);
 }
 
 static bool parse_param_phase_coeff(qasm_importer_t *importer, const char *gate, const char *prefix,
                                     const char *name, uint64_t *out_coeff, bool *out_matches) {
-  int64_t units = 0;
-  if (!parse_param_angle_units(importer, gate, prefix, name, &units, out_matches)) {
+  qasm_exact_angle_t angle = {0};
+  if (!parse_param_exact_angle(importer, gate, prefix, name, &angle, out_matches)) {
     return false;
   }
   if (!*out_matches) {
     return true;
   }
-  *out_coeff = coeff_from_units(importer, units);
+  *out_coeff = (uint64_t)angle.units;
   return true;
 }
 
-static bool parse_param_unit_list(qasm_importer_t *importer, const char *gate, const char *prefix,
-                                  const char *name, int64_t *out_units, size_t expected,
-                                  bool *out_matches) {
+static bool parse_param_exact_angles(qasm_importer_t *importer, const char *gate, const char *prefix,
+                                     const char *name, qasm_exact_angle_t *out_angles,
+                                     size_t expected, bool *out_matches) {
   const size_t prefix_len = strlen(prefix);
   const size_t gate_len = strlen(gate);
   if (strncmp(gate, prefix, prefix_len) != 0) {
@@ -836,7 +909,7 @@ static bool parse_param_unit_list(qasm_importer_t *importer, const char *gate, c
     }
 
     char *expr = trim(cursor);
-    if (!parse_pi_units(expr, sign_coeff(importer), &out_units[i])) {
+    if (!parse_exact_angle(expr, importer->modulus, &out_angles[i])) {
       importer->angle_refusal = true;
       set_error(importer, "unsupported %s angle '%s'", name, gate);
       return false;
@@ -874,14 +947,8 @@ typedef struct {
   const char *p;
 } angle_parser_t;
 
-static void angle_skip_space(angle_parser_t *parser) {
-  while (isspace((unsigned char)*parser->p)) {
-    parser->p++;
-  }
-}
-
 static char angle_peek(angle_parser_t *parser) {
-  angle_skip_space(parser);
+  parser->p = skip_angle_space(parser->p);
   return *parser->p;
 }
 
@@ -1221,11 +1288,6 @@ static bool controlled_phase_angle_for_gate(qasm_importer_t *importer, const cha
   return true;
 }
 
-static bool rz_units_for_gate(qasm_importer_t *importer, const char *gate, const char *prefix,
-                              const char *name, int64_t *out_units, bool *out_matches) {
-  return parse_param_phase_units(importer, gate, prefix, name, out_units, out_matches);
-}
-
 static bool add_constant(qasm_importer_t *importer, uint64_t coeff) {
   importer->constant = (importer->constant + coeff) % importer->modulus;
   return true;
@@ -1447,75 +1509,75 @@ static bool apply_controlled_phase(qasm_importer_t *importer, uint32_t left, uin
              mod_i64((qasm_int128_t)-1 * (qasm_int128_t)half_coeff, importer->modulus));
 }
 
-/* units is now the gate's full angle expressed directly in modulus ticks (angle =
- * 2*pi*units/modulus), produced by the dynamic-resolution parser in parse_param_angle_units.
- * RZ(theta)'s global phase term -theta/2 needs units/2 to land on an exact tick -- refuse
- * cleanly when it doesn't (one more halving than the current modulus provides); the retry at
- * QASM_EXACT_MODULUS_MAX resolves this for any angle that's an honest dyadic fraction of pi. */
-static bool apply_rz(qasm_importer_t *importer, uint32_t qubit, int64_t units) {
-  if (units % 2 != 0) {
+/* RZ(theta)'s global phase -theta/2 needs one more bit of precision than theta itself. */
+static bool apply_rz(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t angle) {
+  if (angle.units % 2 != 0) {
     importer->angle_refusal = true;
     set_error(importer,
               "unsupported rz/rx/ry angle in exact mode (needs one more halving than the "
               "current modulus provides); use --approx");
     return false;
   }
-  return add_constant(importer, coeff_from_units(importer, -(units / 2))) &&
-         apply_phase(importer, qubit, coeff_from_units(importer, units));
+  return add_constant(importer, coeff_from_units(importer, -half_angle_units(importer, angle))) &&
+         apply_phase(importer, qubit, (uint64_t)angle.units);
 }
 
-static bool apply_crz(qasm_importer_t *importer, uint32_t control, uint32_t target, int64_t units) {
-  if (units % 2 != 0) {
+static bool apply_crz(qasm_importer_t *importer, uint32_t control, uint32_t target,
+                      qasm_exact_angle_t angle) {
+  if (angle.units % 2 != 0) {
     importer->angle_refusal = true;
     set_error(importer,
               "unsupported crz/cry angle in exact mode (needs one more halving than the "
               "current modulus provides); use --approx");
     return false;
   }
-  return apply_phase(importer, control, coeff_from_units(importer, -(units / 2))) &&
-         apply_controlled_phase(importer, control, target, coeff_from_units(importer, units));
+  return apply_phase(importer, control,
+                     coeff_from_units(importer, -half_angle_units(importer, angle))) &&
+         apply_controlled_phase(importer, control, target, (uint64_t)angle.units);
 }
 
 /* CRY(theta) = (I (x) P(pi/2).H) . CRZ(theta) . (I (x) H.P(-pi/2)): the same H/phase sandwich
  * apply_ry already applies to apply_rz (coefficients 12 and 4 in pi/8 units), conjugating
  * apply_crz instead and applied only to the target wire -- control is untouched. */
 static bool apply_cry(qasm_importer_t *importer, uint32_t control, uint32_t target,
-                      int64_t units) {
+                      qasm_exact_angle_t angle) {
   return apply_phase(importer, target, coeff_from_pi_over_eight_units(importer, 12)) &&
-         apply_h(importer, target) && apply_crz(importer, control, target, units) &&
+         apply_h(importer, target) && apply_crz(importer, control, target, angle) &&
          apply_h(importer, target) &&
          apply_phase(importer, target, coeff_from_pi_over_eight_units(importer, 4));
 }
 
-/* units is the full RZZ(theta) angle in modulus ticks (see apply_rz); RZZ's global -theta/2 term
- * needs the same one-tick-of-headroom as RZ's. */
-static bool apply_rzz(qasm_importer_t *importer, uint32_t left, uint32_t right, int64_t units) {
-  if (units % 2 != 0) {
+/* RZZ's global -theta/2 term has the same precision requirement as RZ's. */
+static bool apply_rzz(qasm_importer_t *importer, uint32_t left, uint32_t right,
+                      qasm_exact_angle_t angle) {
+  if (angle.units % 2 != 0) {
     importer->angle_refusal = true;
     set_error(importer,
               "unsupported rzz/rxx/ryy angle in exact mode (needs one more halving than the "
               "current modulus provides); use --approx");
     return false;
   }
-  return add_constant(importer, coeff_from_units(importer, -(units / 2))) &&
-         apply_phase(importer, left, coeff_from_units(importer, units)) &&
-         apply_phase(importer, right, coeff_from_units(importer, units)) &&
+  return add_constant(importer, coeff_from_units(importer, -half_angle_units(importer, angle))) &&
+         apply_phase(importer, left, (uint64_t)angle.units) &&
+         apply_phase(importer, right, (uint64_t)angle.units) &&
          apply_controlled_phase(importer, left, right,
-                                coeff_from_units_scaled(importer, units, -2));
+                                coeff_from_units(importer, -2 * angle.units));
 }
 
-static bool apply_rxx(qasm_importer_t *importer, uint32_t left, uint32_t right, int64_t units) {
+static bool apply_rxx(qasm_importer_t *importer, uint32_t left, uint32_t right,
+                      qasm_exact_angle_t angle) {
   return apply_h(importer, left) && apply_h(importer, right) &&
-         apply_rzz(importer, left, right, units) && apply_h(importer, left) &&
+         apply_rzz(importer, left, right, angle) && apply_h(importer, left) &&
          apply_h(importer, right);
 }
 
-static bool apply_ryy(qasm_importer_t *importer, uint32_t left, uint32_t right, int64_t units) {
+static bool apply_ryy(qasm_importer_t *importer, uint32_t left, uint32_t right,
+                      qasm_exact_angle_t angle) {
   return apply_phase(importer, left, coeff_from_pi_over_eight_units(importer, 12)) &&
          apply_h(importer, left) &&
          apply_phase(importer, right, coeff_from_pi_over_eight_units(importer, 12)) &&
          apply_h(importer, right) &&
-         apply_rzz(importer, left, right, units) && apply_h(importer, left) &&
+         apply_rzz(importer, left, right, angle) && apply_h(importer, left) &&
          apply_phase(importer, left, coeff_from_pi_over_eight_units(importer, 4)) &&
          apply_h(importer, right) &&
          apply_phase(importer, right, coeff_from_pi_over_eight_units(importer, 4));
@@ -1550,14 +1612,14 @@ static bool apply_sxdg_decomposition(qasm_importer_t *importer, uint32_t qubit) 
          apply_h(importer, qubit);
 }
 
-static bool apply_rx(qasm_importer_t *importer, uint32_t qubit, int64_t units) {
-  return apply_h(importer, qubit) && apply_rz(importer, qubit, units) && apply_h(importer, qubit);
+static bool apply_rx(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t angle) {
+  return apply_h(importer, qubit) && apply_rz(importer, qubit, angle) && apply_h(importer, qubit);
 }
 
-static bool apply_ry(qasm_importer_t *importer, uint32_t qubit, int64_t units) {
+static bool apply_ry(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t angle) {
   return apply_phase(importer, qubit, coeff_from_pi_over_eight_units(importer, 12)) &&
          apply_h(importer, qubit) &&
-         apply_rz(importer, qubit, units) && apply_h(importer, qubit) &&
+         apply_rz(importer, qubit, angle) && apply_h(importer, qubit) &&
          apply_phase(importer, qubit, coeff_from_pi_over_eight_units(importer, 4));
 }
 
@@ -1568,10 +1630,10 @@ static bool apply_ry(qasm_importer_t *importer, uint32_t qubit, int64_t units) {
  * the old formula (which routed lambda/phi through apply_rz too and then cancelled their global
  * contributions with an explicit +(phi+lambda)/2 correction) to produce an identical qsop output
  * with one fewer refusal case, since lambda/phi no longer need their own halving. */
-static bool apply_u3(qasm_importer_t *importer, uint32_t qubit, int64_t theta_units,
+static bool apply_u3(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t theta,
                      int64_t phi_units, int64_t lambda_units) {
   return apply_phase(importer, qubit, coeff_from_units(importer, lambda_units)) &&
-         apply_ry(importer, qubit, theta_units) &&
+         apply_ry(importer, qubit, theta) &&
          apply_phase(importer, qubit, coeff_from_units(importer, phi_units));
 }
 
@@ -1596,25 +1658,29 @@ static bool apply_cx_decomposition(qasm_importer_t *importer, uint32_t control, 
  * and phi always have the same parity (they differ by 2*phi), so checking the sum covers both
  * of the p(...) terms below that use their difference. */
 static bool apply_cu(qasm_importer_t *importer, uint32_t control, uint32_t target,
-                     int64_t theta_units, int64_t phi_units, int64_t lambda_units,
-                     int64_t gamma_units) {
-  if (theta_units % 2 != 0 || (phi_units + lambda_units) % 2 != 0) {
+                     const qasm_exact_angle_t angles[4]) {
+  const qasm_exact_angle_t theta = angles[0], phi = angles[1], lambda = angles[2];
+  if (theta.units % 2 != 0 || (phi.units + lambda.units) % 2 != 0) {
     importer->angle_refusal = true;
     set_error(importer,
               "unsupported cu angle combination in exact mode (theta and phi+lambda need one "
               "more halving than the current modulus provides); use --approx");
     return false;
   }
-  const int64_t half_theta = theta_units / 2;
-  const int64_t half_phi_plus_lambda = (phi_units + lambda_units) / 2;
-  const int64_t half_lambda_minus_phi = (lambda_units - phi_units) / 2;
-  return apply_phase(importer, control, coeff_from_units(importer, gamma_units)) &&
+  const uint64_t modulus = importer->modulus;
+  const int64_t half_theta =
+      half_angle_units(importer, theta) + (int64_t)((theta.turns / 2U) * modulus);
+  const int64_t half_turns = (int64_t)(((phi.turns + lambda.turns) % 2U) * sign_coeff(importer));
+  const int64_t half_phi_plus_lambda = (phi.units + lambda.units) / 2 + half_turns;
+  const int64_t half_lambda_minus_phi = (lambda.units - phi.units) / 2 + half_turns;
+  return apply_phase(importer, control, (uint64_t)angles[3].units) &&
          apply_phase(importer, control, coeff_from_units(importer, half_phi_plus_lambda)) &&
          apply_phase(importer, target, coeff_from_units(importer, half_lambda_minus_phi)) &&
          apply_cx_decomposition(importer, control, target) &&
-         apply_u3(importer, target, -half_theta, 0, -half_phi_plus_lambda) &&
+         apply_u3(importer, target, reduce_exact_angle(-half_theta, modulus), 0,
+                  (int64_t)coeff_from_units(importer, -half_phi_plus_lambda)) &&
          apply_cx_decomposition(importer, control, target) &&
-         apply_u3(importer, target, half_theta, phi_units, 0);
+         apply_u3(importer, target, reduce_exact_angle(half_theta, modulus), phi.units, 0);
 }
 
 static uint64_t rounded_coeff_for_angle(qasm_importer_t *importer, double angle) {
@@ -1977,15 +2043,17 @@ static bool apply_one_qubit_op_values(qasm_importer_t *importer, uint32_t qubit,
   return false;
 }
 
-typedef bool (*qasm_param_one_qubit_fn)(qasm_importer_t *importer, uint32_t qubit, int64_t units);
+typedef bool (*qasm_param_one_qubit_fn)(qasm_importer_t *importer, uint32_t qubit,
+                                        qasm_exact_angle_t angle);
 
 typedef bool (*qasm_param_two_qubit_fn)(qasm_importer_t *importer, uint32_t qubit, int64_t first,
                                         int64_t second);
 
-typedef bool (*qasm_param_three_qubit_fn)(qasm_importer_t *importer, uint32_t qubit, int64_t first,
-                                          int64_t second, int64_t third);
+typedef bool (*qasm_param_three_qubit_fn)(qasm_importer_t *importer, uint32_t qubit,
+                                          qasm_exact_angle_t theta, int64_t phi, int64_t lambda);
 
-static bool apply_param_one_qubit_operand(qasm_importer_t *importer, char *rest, int64_t units,
+static bool apply_param_one_qubit_operand(qasm_importer_t *importer, char *rest,
+                                          qasm_exact_angle_t angle,
                                           qasm_param_one_qubit_fn apply) {
   rest = trim(rest);
   if (strchr(rest, '[') != NULL) {
@@ -1993,7 +2061,7 @@ static bool apply_param_one_qubit_operand(qasm_importer_t *importer, char *rest,
     if (!parse_qref(importer, rest, &qubit)) {
       return false;
     }
-    return apply(importer, qubit, units);
+    return apply(importer, qubit, angle);
   }
 
   if (!valid_identifier(rest)) {
@@ -2007,7 +2075,7 @@ static bool apply_param_one_qubit_operand(qasm_importer_t *importer, char *rest,
     return false;
   }
   for (uint32_t i = 0; i < reg->size; i++) {
-    if (!apply(importer, reg->offset + i, units)) {
+    if (!apply(importer, reg->offset + i, angle)) {
       return false;
     }
   }
@@ -2043,8 +2111,8 @@ static bool apply_param_two_qubit_operand(qasm_importer_t *importer, char *rest,
   return true;
 }
 
-static bool apply_param_three_qubit_operand(qasm_importer_t *importer, char *rest, int64_t first,
-                                            int64_t second, int64_t third,
+static bool apply_param_three_qubit_operand(qasm_importer_t *importer, char *rest,
+                                            qasm_exact_angle_t theta, int64_t phi, int64_t lambda,
                                             qasm_param_three_qubit_fn apply) {
   rest = trim(rest);
   if (strchr(rest, '[') != NULL) {
@@ -2052,7 +2120,7 @@ static bool apply_param_three_qubit_operand(qasm_importer_t *importer, char *res
     if (!parse_qref(importer, rest, &qubit)) {
       return false;
     }
-    return apply(importer, qubit, first, second, third);
+    return apply(importer, qubit, theta, phi, lambda);
   }
 
   if (!valid_identifier(rest)) {
@@ -2066,7 +2134,7 @@ static bool apply_param_three_qubit_operand(qasm_importer_t *importer, char *res
     return false;
   }
   for (uint32_t i = 0; i < reg->size; i++) {
-    if (!apply(importer, reg->offset + i, first, second, third)) {
+    if (!apply(importer, reg->offset + i, theta, phi, lambda)) {
       return false;
     }
   }
@@ -2172,7 +2240,7 @@ static bool apply_radian_three_param_one_qubit_operand(
 }
 
 typedef bool (*qasm_angle_two_qubit_fn)(qasm_importer_t *importer, uint32_t left,
-                                        uint32_t right, int64_t units);
+                                        uint32_t right, qasm_exact_angle_t angle);
 
 /* Matches qasm_two_value_two_qubit_fn (two int64 values) so the two-qubit fixed-enum dispatch can
  * broadcast over qreg operands through the same generic apply_two_value_two_qubit_operand the
@@ -2213,7 +2281,8 @@ static bool apply_two_qubit_op_values(qasm_importer_t *importer, uint32_t left, 
   return false;
 }
 
-static bool apply_angle_two_qubit_operands(qasm_importer_t *importer, char *rest, int64_t units,
+static bool apply_angle_two_qubit_operands(qasm_importer_t *importer, char *rest,
+                                           qasm_exact_angle_t angle,
                                            qasm_angle_two_qubit_fn apply) {
   char *left_text = NULL;
   char *right_text = NULL;
@@ -2229,7 +2298,7 @@ static bool apply_angle_two_qubit_operands(qasm_importer_t *importer, char *rest
   }
 
   if (!left.is_reg && !right.is_reg) {
-    return apply(importer, left.qubit, right.qubit, units);
+    return apply(importer, left.qubit, right.qubit, angle);
   }
   if (left.is_reg != right.is_reg) {
     set_error(importer, "two-qubit gates cannot mix qreg and indexed qubit operands");
@@ -2243,7 +2312,7 @@ static bool apply_angle_two_qubit_operands(qasm_importer_t *importer, char *rest
   for (uint32_t i = 0; i < left.reg->size; i++) {
     const uint32_t left_qubit = left.reg->offset + i;
     const uint32_t right_qubit = right.reg->offset + i;
-    if (!apply(importer, left_qubit, right_qubit, units)) {
+    if (!apply(importer, left_qubit, right_qubit, angle)) {
       return false;
     }
   }
@@ -2331,16 +2400,8 @@ static bool apply_radian_two_qubit_operands(qasm_importer_t *importer, char *res
   return true;
 }
 
-/* cu(theta,phi,lambda,gamma) needs 4 angle values + 2 qubit operands -- a shape the two-qubit
- * wiring above doesn't cover (they only forward a single value). Same split/register-expansion
- * logic, just forwarding 4 values instead of 1. */
-typedef bool (*qasm_param_cu_two_qubit_fn)(qasm_importer_t *importer, uint32_t left,
-                                           uint32_t right, int64_t theta, int64_t phi,
-                                           int64_t lambda, int64_t gamma);
-
-static bool apply_param_cu_two_qubit_operand(qasm_importer_t *importer, char *rest, int64_t theta,
-                                             int64_t phi, int64_t lambda, int64_t gamma,
-                                             qasm_param_cu_two_qubit_fn apply) {
+static bool apply_cu_two_qubit_operands(qasm_importer_t *importer, char *rest,
+                                        const qasm_exact_angle_t angles[4]) {
   char *left_text = NULL;
   char *right_text = NULL;
   if (!split_two_operands(importer, rest, &left_text, &right_text)) {
@@ -2355,7 +2416,7 @@ static bool apply_param_cu_two_qubit_operand(qasm_importer_t *importer, char *re
   }
 
   if (!left.is_reg && !right.is_reg) {
-    return apply(importer, left.qubit, right.qubit, theta, phi, lambda, gamma);
+    return apply_cu(importer, left.qubit, right.qubit, angles);
   }
   if (left.is_reg != right.is_reg) {
     set_error(importer, "two-qubit gates cannot mix qreg and indexed qubit operands");
@@ -2369,7 +2430,7 @@ static bool apply_param_cu_two_qubit_operand(qasm_importer_t *importer, char *re
   for (uint32_t i = 0; i < left.reg->size; i++) {
     const uint32_t left_qubit = left.reg->offset + i;
     const uint32_t right_qubit = right.reg->offset + i;
-    if (!apply(importer, left_qubit, right_qubit, theta, phi, lambda, gamma)) {
+    if (!apply_cu(importer, left_qubit, right_qubit, angles)) {
       return false;
     }
   }
@@ -2621,20 +2682,17 @@ static bool apply_approx_gate(qasm_importer_t *importer, char *gate, char *rest,
   return true;
 }
 
-/* P(units), units already a full modulus-tick coeff; the qasm_param_one_qubit_fn used to
- * broadcast a theta=0 u-gate. */
-static bool apply_phase_units(qasm_importer_t *importer, uint32_t qubit, int64_t units) {
-  return apply_phase(importer, qubit, coeff_from_units(importer, units));
+static bool apply_phase_units(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t angle) {
+  return apply_phase(importer, qubit, (uint64_t)angle.units);
 }
 
 /* U(pi/2,phi,lambda) = P(phi) H P(lambda+pi), and
  * U(-pi/2,phi,lambda) = P(phi+pi) H P(lambda). These direct forms keep odd phase parameters
- * exact without introducing an extra halving from the generic RZ-RY-RZ path. theta/phi/lambda
- * are full modulus-tick coeffs (see apply_rz); the pi/2 threshold is +-sign_coeff/2. */
-static bool apply_u3_half_pi(qasm_importer_t *importer, uint32_t qubit, int64_t theta_units,
+ * exact without introducing an extra halving from the generic RZ-RY-RZ path. */
+static bool apply_u3_half_pi(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t theta,
                              int64_t phi_units, int64_t lambda_units) {
   const int64_t pi_units = (int64_t)sign_coeff(importer);
-  if (theta_units == pi_units / 2) {
+  if (theta.turns == 0) {
     return apply_phase(importer, qubit, coeff_from_units(importer, lambda_units + pi_units)) &&
            apply_h(importer, qubit) &&
            apply_phase(importer, qubit, coeff_from_units(importer, phi_units));
@@ -2646,16 +2704,16 @@ static bool apply_u3_half_pi(qasm_importer_t *importer, uint32_t qubit, int64_t 
 
 static bool apply_u2_units(qasm_importer_t *importer, uint32_t qubit, int64_t phi_units,
                            int64_t lambda_units) {
-  return apply_u3_half_pi(importer, qubit, (int64_t)sign_coeff(importer) / 2, phi_units,
-                          lambda_units);
+  const qasm_exact_angle_t theta = {.units = (int64_t)sign_coeff(importer) / 2};
+  return apply_u3_half_pi(importer, qubit, theta, phi_units, lambda_units);
 }
 
 /* U(pi,phi,lambda) = P(phi) X P(lambda+pi); the negative-theta form moves the pi shift
  * to phi. Like the half-pi identities, this avoids artificial half-angle phases. */
-static bool apply_u3_pi(qasm_importer_t *importer, uint32_t qubit, int64_t theta_units,
+static bool apply_u3_pi(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t theta,
                         int64_t phi_units, int64_t lambda_units) {
   const int64_t pi_units = (int64_t)sign_coeff(importer);
-  if (theta_units == pi_units) {
+  if (theta.turns == 0) {
     return apply_phase(importer, qubit, coeff_from_units(importer, lambda_units + pi_units)) &&
            apply_x_decomposition(importer, qubit) &&
            apply_phase(importer, qubit, coeff_from_units(importer, phi_units));
@@ -2674,20 +2732,25 @@ static bool apply_u3_pi(qasm_importer_t *importer, uint32_t qubit, int64_t theta
  * reached via apply_ry) -- unlike the old fixed pi/8-tick scheme, phi and lambda need no parity
  * check of their own here. */
 static bool apply_u3_units_operand(qasm_importer_t *importer, char *rest,
-                                   const int64_t units[3]) {
-  const int64_t pi_units = (int64_t)sign_coeff(importer);
-  if (units[0] == 0) {
-    return apply_param_one_qubit_operand(importer, rest, units[1] + units[2], apply_phase_units);
+                                   const qasm_exact_angle_t angles[3]) {
+  const qasm_exact_angle_t theta = angles[0];
+  const int64_t phi = angles[1].units, lambda = angles[2].units;
+  if (theta.principal) {
+    const int64_t pi_units = (int64_t)sign_coeff(importer);
+    const int64_t magnitude =
+        theta.turns == 0 ? theta.units : (int64_t)importer->modulus - theta.units;
+    if (magnitude == 0) {
+      const qasm_exact_angle_t phase = {.units = (int64_t)coeff_from_units(importer, phi + lambda)};
+      return apply_param_one_qubit_operand(importer, rest, phase, apply_phase_units);
+    }
+    if (magnitude == pi_units / 2) {
+      return apply_param_three_qubit_operand(importer, rest, theta, phi, lambda, apply_u3_half_pi);
+    }
+    if (magnitude == pi_units) {
+      return apply_param_three_qubit_operand(importer, rest, theta, phi, lambda, apply_u3_pi);
+    }
   }
-  if (units[0] == pi_units / 2 || units[0] == -(pi_units / 2)) {
-    return apply_param_three_qubit_operand(importer, rest, units[0], units[1], units[2],
-                                           apply_u3_half_pi);
-  }
-  if (units[0] == pi_units || units[0] == -pi_units) {
-    return apply_param_three_qubit_operand(importer, rest, units[0], units[1], units[2],
-                                           apply_u3_pi);
-  }
-  return apply_param_three_qubit_operand(importer, rest, units[0], units[1], units[2], apply_u3);
+  return apply_param_three_qubit_operand(importer, rest, theta, phi, lambda, apply_u3);
 }
 
 static bool apply_gate(qasm_importer_t *importer, char *gate, char *rest) {
@@ -2717,112 +2780,111 @@ static bool apply_gate(qasm_importer_t *importer, char *gate, char *rest) {
     return add_constant(importer, global_phase_coeff);
   }
 
-  int64_t u3_units[3] = {0};
+  qasm_exact_angle_t u3_angles[3] = {0};
   bool is_u3 = false;
-  if (!parse_param_unit_list(importer, gate, "u3(", "u3", u3_units, 3, &is_u3)) {
+  if (!parse_param_exact_angles(importer, gate, "u3(", "u3", u3_angles, 3, &is_u3)) {
     return false;
   }
   if (is_u3) {
-    return apply_u3_units_operand(importer, rest, u3_units);
+    return apply_u3_units_operand(importer, rest, u3_angles);
   }
 
-  if (!parse_param_unit_list(importer, gate, "u(", "u", u3_units, 3, &is_u3)) {
+  if (!parse_param_exact_angles(importer, gate, "u(", "u", u3_angles, 3, &is_u3)) {
     return false;
   }
   if (is_u3) {
-    return apply_u3_units_operand(importer, rest, u3_units);
+    return apply_u3_units_operand(importer, rest, u3_angles);
   }
 
-  int64_t u2_units[2] = {0};
+  qasm_exact_angle_t u2_angles[2] = {0};
   bool is_u2 = false;
-  if (!parse_param_unit_list(importer, gate, "u2(", "u2", u2_units, 2, &is_u2)) {
+  if (!parse_param_exact_angles(importer, gate, "u2(", "u2", u2_angles, 2, &is_u2)) {
     return false;
   }
   if (is_u2) {
-    return apply_param_two_qubit_operand(importer, rest, u2_units[0], u2_units[1],
+    return apply_param_two_qubit_operand(importer, rest, u2_angles[0].units, u2_angles[1].units,
                                          apply_u2_units);
   }
 
-  int64_t rz_units = 0;
+  qasm_exact_angle_t rz_angle = {0};
   bool is_rz = false;
-  if (!rz_units_for_gate(importer, gate, "rz(", "rz", &rz_units, &is_rz)) {
+  if (!parse_param_exact_angle(importer, gate, "rz(", "rz", &rz_angle, &is_rz)) {
     return false;
   }
   if (is_rz) {
-    return apply_param_one_qubit_operand(importer, rest, rz_units, apply_rz);
+    return apply_param_one_qubit_operand(importer, rest, rz_angle, apply_rz);
   }
 
-  int64_t rx_units = 0;
+  qasm_exact_angle_t rx_angle = {0};
   bool is_rx = false;
-  if (!rz_units_for_gate(importer, gate, "rx(", "rx", &rx_units, &is_rx)) {
+  if (!parse_param_exact_angle(importer, gate, "rx(", "rx", &rx_angle, &is_rx)) {
     return false;
   }
   if (is_rx) {
-    return apply_param_one_qubit_operand(importer, rest, rx_units, apply_rx);
+    return apply_param_one_qubit_operand(importer, rest, rx_angle, apply_rx);
   }
 
-  int64_t ry_units = 0;
+  qasm_exact_angle_t ry_angle = {0};
   bool is_ry = false;
-  if (!rz_units_for_gate(importer, gate, "ry(", "ry", &ry_units, &is_ry)) {
+  if (!parse_param_exact_angle(importer, gate, "ry(", "ry", &ry_angle, &is_ry)) {
     return false;
   }
   if (is_ry) {
-    return apply_param_one_qubit_operand(importer, rest, ry_units, apply_ry);
+    return apply_param_one_qubit_operand(importer, rest, ry_angle, apply_ry);
   }
 
-  int64_t crz_units = 0;
+  qasm_exact_angle_t crz_angle = {0};
   bool is_crz = false;
-  if (!rz_units_for_gate(importer, gate, "crz(", "crz", &crz_units, &is_crz)) {
+  if (!parse_param_exact_angle(importer, gate, "crz(", "crz", &crz_angle, &is_crz)) {
     return false;
   }
   if (is_crz) {
-    return apply_angle_two_qubit_operands(importer, rest, crz_units, apply_crz);
+    return apply_angle_two_qubit_operands(importer, rest, crz_angle, apply_crz);
   }
 
-  int64_t cry_units = 0;
+  qasm_exact_angle_t cry_angle = {0};
   bool is_cry = false;
-  if (!rz_units_for_gate(importer, gate, "cry(", "cry", &cry_units, &is_cry)) {
+  if (!parse_param_exact_angle(importer, gate, "cry(", "cry", &cry_angle, &is_cry)) {
     return false;
   }
   if (is_cry) {
-    return apply_angle_two_qubit_operands(importer, rest, cry_units, apply_cry);
+    return apply_angle_two_qubit_operands(importer, rest, cry_angle, apply_cry);
   }
 
-  int64_t cu_units[4] = {0};
+  qasm_exact_angle_t cu_angles[4] = {0};
   bool is_cu = false;
-  if (!parse_param_unit_list(importer, gate, "cu(", "cu", cu_units, 4, &is_cu)) {
+  if (!parse_param_exact_angles(importer, gate, "cu(", "cu", cu_angles, 4, &is_cu)) {
     return false;
   }
   if (is_cu) {
-    return apply_param_cu_two_qubit_operand(importer, rest, cu_units[0], cu_units[1],
-                                            cu_units[2], cu_units[3], apply_cu);
+    return apply_cu_two_qubit_operands(importer, rest, cu_angles);
   }
 
-  int64_t rxx_units = 0;
+  qasm_exact_angle_t rxx_angle = {0};
   bool is_rxx = false;
-  if (!rz_units_for_gate(importer, gate, "rxx(", "rxx", &rxx_units, &is_rxx)) {
+  if (!parse_param_exact_angle(importer, gate, "rxx(", "rxx", &rxx_angle, &is_rxx)) {
     return false;
   }
   if (is_rxx) {
-    return apply_angle_two_qubit_operands(importer, rest, rxx_units, apply_rxx);
+    return apply_angle_two_qubit_operands(importer, rest, rxx_angle, apply_rxx);
   }
 
-  int64_t ryy_units = 0;
+  qasm_exact_angle_t ryy_angle = {0};
   bool is_ryy = false;
-  if (!rz_units_for_gate(importer, gate, "ryy(", "ryy", &ryy_units, &is_ryy)) {
+  if (!parse_param_exact_angle(importer, gate, "ryy(", "ryy", &ryy_angle, &is_ryy)) {
     return false;
   }
   if (is_ryy) {
-    return apply_angle_two_qubit_operands(importer, rest, ryy_units, apply_ryy);
+    return apply_angle_two_qubit_operands(importer, rest, ryy_angle, apply_ryy);
   }
 
-  int64_t rzz_units = 0;
+  qasm_exact_angle_t rzz_angle = {0};
   bool is_rzz = false;
-  if (!rz_units_for_gate(importer, gate, "rzz(", "rzz", &rzz_units, &is_rzz)) {
+  if (!parse_param_exact_angle(importer, gate, "rzz(", "rzz", &rzz_angle, &is_rzz)) {
     return false;
   }
   if (is_rzz) {
-    return apply_angle_two_qubit_operands(importer, rest, rzz_units, apply_rzz);
+    return apply_angle_two_qubit_operands(importer, rest, rzz_angle, apply_rzz);
   }
 
   uint64_t phase_coeff = 0;
