@@ -69,6 +69,47 @@ static bool test_sparse_fill_exhaustion(void) {
   return true;
 }
 
+static bool test_dh_simple_adjacency(void) {
+  uint32_t square_u[] = {0, 0, 1, 0, 1, 2}, square_v[] = {1, 3, 0, 1, 2, 3};
+  uint32_t house_u[] = {0, 0, 1, 1, 2, 2, 0, 0, 1}, house_v[] = {1, 3, 2, 4, 3, 4, 3, 3, 4};
+  uint32_t loop_u[] = {0, 1, 2, 3, 0, 1, 4}, loop_v[] = {1, 2, 3, 0, 0, 1, 4};
+  const struct {
+    const char *name;
+    qsop_instance_t qsop;
+    const char *refusal;
+  } cases[] = {
+      {"square with parallel edges",
+       {.r = 8U, .nvars = 4U, .nedges = 6U, .edge_u = square_u, .edge_v = square_v},
+       NULL},
+      {"house with parallel edges",
+       {.r = 8U, .nvars = 5U, .nedges = 9U, .edge_u = house_u, .edge_v = house_v},
+       "5 vertices remain after pruning"},
+      {"square and isolated vertex with loops",
+       {.r = 8U, .nvars = 5U, .nedges = 7U, .edge_u = loop_u, .edge_v = loop_v},
+       NULL},
+  };
+  bool passed = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    qsop_rankwidth_decomposition_t *tree = NULL;
+    qsop_error_t error = {0};
+    uint32_t width = UINT32_MAX;
+    const bool ok = qsop_rankwidth_decomposition_generate(
+        &cases[i].qsop, QSOP_RANKWIDTH_GENERATOR_DH, &tree, &error);
+    const bool scored =
+        ok && qsop_rankwidth_decomposition_width(&cases[i].qsop, tree, &width, &error);
+    const bool match = cases[i].refusal != NULL
+                           ? !ok && tree == NULL && strstr(error.message, cases[i].refusal) != NULL
+                           : scored && width == 1U;
+    qsop_rankwidth_decomposition_free(tree);
+    if (!match) {
+      fprintf(stderr, "unexpected DH result for %s (width %u): %s\n", cases[i].name, width,
+              error.message);
+      passed = false;
+    }
+  }
+  return passed;
+}
+
 #ifdef TEST_WRAP_ALLOC
 static unsigned reallocs_until_failure;
 static bool freeze_planner_clock;
@@ -209,7 +250,7 @@ static bool test_best_keeps_incumbent_on_optional_failure(bool fail_profile) {
 #endif
 
 int main(void) {
-  if (!test_sparse_fill_exhaustion()) {
+  if (!test_sparse_fill_exhaustion() || !test_dh_simple_adjacency()) {
     return 1;
   }
 #ifdef TEST_WRAP_ALLOC

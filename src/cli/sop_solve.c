@@ -71,12 +71,14 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--branch-rw-source none|native|from-treewidth|both|auto",
       "--rankwidth-decomposition PATH",
       "--rankwidth-generate "
-      "left-deep|balanced|min-fill|min-fill-cut|from-treewidth|min-fill-search|best",
+      "left-deep|balanced|min-fill|min-fill-cut|from-treewidth|min-fill-search|best|dh\n"
+      "    dh builds a decomposition of width at most one for distance-hereditary graphs.",
       "--rankwidth-dump PATH",
       "--rankwidth-dump-only PATH\n"
       "    Save the tree and exit before solving so you can reuse it with\n"
-      "    --rankwidth-decomposition PATH. For single-Fourier generation,\n"
-      "    --trace csv also reports the width and join forecast.",
+      "    --rankwidth-decomposition PATH. With --trace csv, single-Fourier\n"
+      "    generation reports the width and join forecast. The dh generator\n"
+      "    also reports the width in count-table mode.",
       "--rankwidth-mode count-table|fourier",
       "--treewidth-order min-fill|min-degree|min-fill-max-degree",
       "--qpf-max-terms N",
@@ -224,6 +226,8 @@ static const char *rankwidth_generator_name(qsop_rankwidth_generator_t generator
     return "best";
   case QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH:
     return "min-fill-search";
+  case QSOP_RANKWIDTH_GENERATOR_DH:
+    return "dh";
   }
   return "unknown";
 }
@@ -1916,6 +1920,8 @@ int main(int argc, char **argv) {
         rankwidth_generator = QSOP_RANKWIDTH_GENERATOR_BEST;
       } else if (strcmp(value, "min-fill-search") == 0) {
         rankwidth_generator = QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH;
+      } else if (strcmp(value, "dh") == 0) {
+        rankwidth_generator = QSOP_RANKWIDTH_GENERATOR_DH;
       } else {
         fprintf(stderr, "error: unsupported rankwidth generator '%s'\n", value);
         return 2;
@@ -2615,8 +2621,18 @@ int main(int argc, char **argv) {
         ok = qsop_rankwidth_decomposition_generate(qsop, rankwidth_generator,
                                                    &rankwidth_decomposition, &error);
       }
+      uint32_t width = 0;
+      const bool trace_dh_width = rankwidth_dump_only && trace_ptr != NULL &&
+                                  rankwidth_generator == QSOP_RANKWIDTH_GENERATOR_DH;
+      if (ok && trace_dh_width) {
+        width = rw_decomposition_width_only(qsop, rankwidth_decomposition, &error);
+        ok = width != UINT32_MAX;
+      }
       qsop_trace_emit_elapsed(trace_ptr, "rankwidth.decomposition_generation", 0, qsop->nvars,
                               decomposition_start);
+      if (ok && trace_dh_width) {
+        qsop_trace_emit(trace_ptr, "rankwidth.cutrank_width_probe", 0, width, 0);
+      }
       if (ok && rankwidth_dump_path != NULL) {
         ok = dump_rankwidth_decomposition(rankwidth_dump_path, rankwidth_decomposition);
         if (!ok || rankwidth_dump_only) {

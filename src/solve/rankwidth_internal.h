@@ -377,6 +377,9 @@ uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t
 
 uint64_t *rw_adjacency_bitsets_until(const qsop_instance_t *qsop, size_t words, uint64_t deadline,
                                      qsop_error_t *error);
+/* Fill the joins and root of a decomposition whose leaves are indexed by vertex. */
+bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *decomposition,
+                 qsop_error_t *error);
 uint32_t rw_cut_rank_bitsets_until(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
                                    const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
                                    uint64_t deadline, qsop_error_t *error);
@@ -453,6 +456,9 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
 uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposition,
                                 const uint64_t *adj, qsop_solve_stats_t *stats,
                                 qsop_error_t *error);
+uint32_t rw_decomposition_width_only(const qsop_instance_t *qsop,
+                                     const qsop_rankwidth_decomposition_t *decomposition,
+                                     qsop_error_t *error);
 
 bool rw_dense_basis_add(rw_dense_basis_t *basis, const uint64_t *bits, uint64_t *scratch,
                         qsop_error_t *error);
