@@ -21,6 +21,14 @@ graphs. It prunes pendant vertices and twins in each connected component,
 then builds the tree by replaying the deletions in reverse. If pruning
 stalls, the error gives the number of vertices left in that component.
 
+`--rankwidth-generate exact` minimizes the width of each connected component
+and joins the component trees. The default limit is 16 vertices per component.
+Use `--rankwidth-exact-max-vars N` to set a limit from 1 to 20. On an `n`-vertex
+component, the search takes up to `O(3^n)` time and uses `O(2^n)` memory.
+The rank-width memory budget covers the two subset tables, which use 320 KiB
+at 16 vertices and 5 MiB at 20. The graph and finished tree use additional
+memory. Use `--trace csv` with `--rankwidth-dump-only` to see the tree's width.
+
 The cut rank is the GF(2) rank of the adjacency matrix across a cut.
 Oum and Seymour use the maximum cut rank to measure a decomposition and
 give an algorithm to approximate the minimum over all decompositions.

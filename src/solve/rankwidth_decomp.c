@@ -1407,6 +1407,33 @@ bool qsop_rankwidth_decomposition_from_order(const qsop_instance_t *qsop, const 
   *out = decomposition;
   return true;
 }
+bool rw_decomposition_generate_exact(const qsop_instance_t *qsop,
+                                     const qsop_rankwidth_decomposition_options_t *options,
+                                     bool single_fourier, uint64_t *refused_bytes,
+                                     qsop_rankwidth_decomposition_t **out, qsop_error_t *error) {
+  const uint32_t limit = options == NULL ? 0U : options->exact_max_vars;
+  const uint64_t budget = options == NULL ? 0U : options->memory_budget_bytes;
+  *out = NULL;
+  if (refused_bytes != NULL) {
+    *refused_bytes = 0U;
+  }
+  qsop_rankwidth_decomposition_t *decomposition =
+      rw_generate_exact(qsop, limit, budget, refused_bytes, error);
+  if (decomposition == NULL) {
+    return false;
+  }
+  uint32_t width;
+  if ((qsop->nvars != 0U && !validate_decomposition(decomposition, 0U, error)) ||
+      !(single_fourier
+            ? cache_single_score_if_requested(qsop, decomposition, options, error)
+            : qsop_rankwidth_decomposition_width(qsop, decomposition, &width, error))) {
+    qsop_rankwidth_decomposition_free(decomposition);
+    return false;
+  }
+  *out = decomposition;
+  return true;
+}
+
 static bool generate_decomposition(const qsop_instance_t *qsop,
                                    qsop_rankwidth_generator_t generator,
                                    const qsop_rankwidth_decomposition_options_t *options,
@@ -1417,6 +1444,9 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     return false;
   }
   *out = NULL;
+  if (generator == QSOP_RANKWIDTH_GENERATOR_EXACT) {
+    return rw_decomposition_generate_exact(qsop, options, options != NULL, NULL, out, error);
+  }
   const bool oum = generator == QSOP_RANKWIDTH_GENERATOR_OUM;
   uint32_t oum_k = options != NULL ? options->oum_k : 0U;
   const uint32_t oum_max_k = options != NULL ? options->oum_max_k : 0U;

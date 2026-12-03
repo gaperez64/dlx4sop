@@ -34,6 +34,8 @@
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_NUM UINT64_C(11)
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_DEN UINT64_C(10)
 #define RW_BEST_OPTIONAL_BUDGET_CAP_NS UINT64_C(5000000000)
+#define RW_EXACT_DEFAULT_MAX_VARS 16U
+#define RW_EXACT_MAX_VARS 20U
 #define RW_SINGLE_KERNEL_LEGACY_AUTO                                                               \
   ((qsop_rankwidth_single_kernel_t)(QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE + 1))
 
@@ -339,6 +341,14 @@ static inline uint32_t rw_ctz_u64(uint64_t value) {
 }
 
 uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error);
+qsop_rankwidth_decomposition_t *rw_generate_exact(const qsop_instance_t *qsop, uint32_t limit,
+                                                  uint64_t budget, uint64_t *refused_bytes,
+                                                  qsop_error_t *error);
+/* On budget refusal, refused_bytes reports the required subset table bytes. */
+bool rw_decomposition_generate_exact(const qsop_instance_t *qsop,
+                                     const qsop_rankwidth_decomposition_options_t *options,
+                                     bool single_fourier, uint64_t *refused_bytes,
+                                     qsop_rankwidth_decomposition_t **out, qsop_error_t *error);
 
 uint64_t rw_binary_signature_bound(uint32_t width);
 

@@ -246,6 +246,7 @@ typedef enum qsop_rankwidth_generator {
   QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH,
   QSOP_RANKWIDTH_GENERATOR_OUM,
   QSOP_RANKWIDTH_GENERATOR_DH,
+  QSOP_RANKWIDTH_GENERATOR_EXACT,
 } qsop_rankwidth_generator_t;
 
 typedef enum qsop_rankwidth_solve_mode {
@@ -294,6 +295,7 @@ typedef struct qsop_rankwidth_decomposition_options {
   uint32_t oum_max_k; /* Inclusive search limit. Zero leaves the search uncapped. */
   struct qsop_solve_trace *oum_trace;
   bool oum_legacy_score; /* Use the count-table forecast for Oum. */
+  uint32_t exact_max_vars; /* Per-component limit for exact. Zero selects 16. */
 } qsop_rankwidth_decomposition_options_t;
 
 typedef enum qsop_treewidth_order {

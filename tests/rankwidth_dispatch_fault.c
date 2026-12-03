@@ -26,6 +26,11 @@ void *calloc(size_t count, size_t size) {
     errno = ENOMEM;
     return NULL;
   }
+  if (count == (1U << 16U) && size == sizeof(uint32_t) &&
+      getenv("DLX_TEST_FAIL_RW_EXACT_SPLITS") != NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
   return __libc_calloc(count, size);
 }
 
