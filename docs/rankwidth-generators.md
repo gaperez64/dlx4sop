@@ -16,11 +16,21 @@ a left-deep tree in elimination order and tests adjacent swaps against
 the legacy table and pair forecasts. `from-treewidth` builds an elimination
 tree from the filled graph and joins each vertex with its child subtrees.
 
+`--rankwidth-generate exact` minimizes the width of each connected component
+and joins the component trees. It accepts components of up to 16 vertices
+by default. Use `--rankwidth-exact-max-vars N` to set the limit from 1 to 20.
+On an `n`-vertex component, the search takes up to `O(3^n)` time and uses
+`O(2^n)` memory. The two subset tables use 320 KiB at 16 vertices and
+5 MiB at 20. The rank-width memory budget covers these tables during
+generation. The graph and finished decomposition use additional memory.
+With `--rankwidth-dump-only`, use `--trace csv` to see the width measured on
+the resulting tree.
+
 The cut rank is the GF(2) rank of the adjacency matrix across a cut.
 Oum and Seymour use the maximum cut rank to measure a decomposition and
 give an algorithm to approximate the minimum over all decompositions.
 Bodlaender and Koster cover upper bounds from elimination heuristics such
-as minimum fill. The builders here are heuristics. The literature notes use
+as minimum fill. The literature notes use
 the local manuscript and bibliography. [Oum and Seymour, 2006](https://doi.org/10.1016/j.jctb.2005.10.006),
 [Bodlaender and Koster, 2010](https://doi.org/10.1016/j.ic.2009.03.008).
 

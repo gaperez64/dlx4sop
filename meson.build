@@ -54,6 +54,7 @@ dlx4sop_core_sources = files(
     'src/solve/qpf_magic.c',
     'src/solve/rankwidth_tables.c',
     'src/solve/rankwidth_decomp.c',
+    'src/solve/rankwidth_exact.c',
     'src/solve/rankwidth_cutrank.c',
     'src/solve/rankwidth_cost.c',
     'src/solve/rankwidth_dp_counts.c',
@@ -745,6 +746,13 @@ if python3.found()
                                      include_directories: include_directories('include', 'src/solve'))]
     endif
   endif
+  test(
+    'rankwidth exact',
+    python3,
+    args: [files('tests/test_rankwidth_exact.py'), sop_solve.full_path()] + dispatch_fault,
+    depends: [sop_solve] + dispatch_fault,
+    timeout: 60,
+  )
   test(
     'rankwidth dispatch',
     python3,

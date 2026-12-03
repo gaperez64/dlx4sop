@@ -244,6 +244,7 @@ typedef enum qsop_rankwidth_generator {
   QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH,
   QSOP_RANKWIDTH_GENERATOR_BEST,
   QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH,
+  QSOP_RANKWIDTH_GENERATOR_EXACT,
 } qsop_rankwidth_generator_t;
 
 typedef enum qsop_rankwidth_solve_mode {
@@ -289,6 +290,7 @@ typedef struct qsop_rankwidth_decomposition_options {
   qsop_rankwidth_best_search_t best_search;
   bool even_target_mode;
   uint64_t memory_budget_bytes;
+  uint32_t exact_max_vars; /* Per-component limit for exact. Zero selects 16. */
 } qsop_rankwidth_decomposition_options_t;
 
 typedef enum qsop_treewidth_order {
