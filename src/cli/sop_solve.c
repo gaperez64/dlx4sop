@@ -71,7 +71,12 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--branch-rw-source none|native|from-treewidth|both|auto",
       "--rankwidth-decomposition PATH",
       "--rankwidth-generate "
-      "left-deep|balanced|min-fill|min-fill-cut|from-treewidth|min-fill-search|best",
+      "left-deep|balanced|min-fill|min-fill-cut|from-treewidth|min-fill-search|oum|best",
+      "--rankwidth-oum-k K\n"
+      "    Use a positive k for oum. By default, try k = 1, 2, ...\n"
+      "    The number of terminal partitions grows quickly with k.",
+      "--rankwidth-oum-max-k K\n"
+      "    Stop the automatic oum search at k = K and report the last proven bound.",
       "--rankwidth-dump PATH",
       "--rankwidth-dump-only PATH\n"
       "    Save the tree and exit before solving so you can reuse it with\n"
@@ -224,6 +229,8 @@ static const char *rankwidth_generator_name(qsop_rankwidth_generator_t generator
     return "best";
   case QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH:
     return "min-fill-search";
+  case QSOP_RANKWIDTH_GENERATOR_OUM:
+    return "oum";
   }
   return "unknown";
 }
@@ -1209,6 +1216,7 @@ int main(int argc, char **argv) {
   const char *rankwidth_decomposition_label = "left-deep";
   const char *rankwidth_dump_path = NULL;
   bool rankwidth_dump_only = false;
+  uint32_t rankwidth_oum_k = 0, rankwidth_oum_max_k = 0;
   uint32_t max_vars = 24;
   solve_backend_t backend = SOLVE_BACKEND_BRANCH;
   qsop_solve_mode_t solve_mode = QSOP_SOLVE_MODE_COUNT_TABLE;
@@ -1916,12 +1924,25 @@ int main(int argc, char **argv) {
         rankwidth_generator = QSOP_RANKWIDTH_GENERATOR_BEST;
       } else if (strcmp(value, "min-fill-search") == 0) {
         rankwidth_generator = QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH;
+      } else if (strcmp(value, "oum") == 0) {
+        rankwidth_generator = QSOP_RANKWIDTH_GENERATOR_OUM;
       } else {
         fprintf(stderr, "error: unsupported rankwidth generator '%s'\n", value);
         return 2;
       }
       rankwidth_generator_set = true;
       rankwidth_decomposition_label = rankwidth_generator_name(rankwidth_generator);
+      continue;
+    }
+    if (strcmp(argv[i], "--rankwidth-oum-k") == 0 ||
+        strcmp(argv[i], "--rankwidth-oum-max-k") == 0) {
+      const char *flag = argv[i];
+      uint32_t *k = strcmp(flag, "--rankwidth-oum-k") == 0 ? &rankwidth_oum_k : &rankwidth_oum_max_k;
+      if (i + 1 >= argc || !parse_u32_arg(flag, argv[i + 1], k) || *k == 0) {
+        fprintf(stderr, "error: %s requires a positive integer\n", flag);
+        return 2;
+      }
+      i++;
       continue;
     }
     if (strcmp(argv[i], "--rankwidth-mode") == 0) {
@@ -2138,6 +2159,18 @@ int main(int argc, char **argv) {
   if (rw_best_search_set &&
       (!rankwidth_generator_set || rankwidth_generator != QSOP_RANKWIDTH_GENERATOR_BEST)) {
     fputs("error: --rankwidth-best-search requires --rankwidth-generate best\n", stderr);
+    return 2;
+  }
+  if (rankwidth_oum_k != 0 && rankwidth_generator != QSOP_RANKWIDTH_GENERATOR_OUM) {
+    fputs("error: --rankwidth-oum-k requires --rankwidth-generate oum\n", stderr);
+    return 2;
+  }
+  if (rankwidth_oum_max_k != 0 && rankwidth_generator != QSOP_RANKWIDTH_GENERATOR_OUM) {
+    fputs("error: --rankwidth-oum-max-k requires --rankwidth-generate oum\n", stderr);
+    return 2;
+  }
+  if (rankwidth_oum_k != 0 && rankwidth_oum_max_k != 0) {
+    fputs("error: --rankwidth-oum-max-k cannot be combined with --rankwidth-oum-k\n", stderr);
     return 2;
   }
   if (include_result && format != SOLVE_FORMAT_STATS) {
@@ -2410,6 +2443,9 @@ int main(int argc, char **argv) {
             .best_search = rw_best_search,
             .even_target_mode = (fourier_target_mode % 2U) == 0U,
             .memory_budget_bytes = rw_memory_budget_bytes,
+            .oum_k = rankwidth_oum_k,
+            .oum_max_k = rankwidth_oum_max_k,
+            .oum_trace = trace_ptr,
         };
         ok = qsop_rankwidth_decomposition_generate_options(
             qsop, rankwidth_generator, &decomposition_options, &single_mode_decomposition, &error);
@@ -2611,6 +2647,14 @@ int main(int argc, char **argv) {
           }
           return 1;
         }
+      } else if (rankwidth_generator == QSOP_RANKWIDTH_GENERATOR_OUM) {
+        ok = qsop_rankwidth_decomposition_generate_options(
+            qsop, rankwidth_generator,
+            &(qsop_rankwidth_decomposition_options_t){.oum_k = rankwidth_oum_k,
+                                                       .oum_max_k = rankwidth_oum_max_k,
+                                                       .oum_trace = trace_ptr,
+                                                       .oum_legacy_score = true},
+            &rankwidth_decomposition, &error);
       } else {
         ok = qsop_rankwidth_decomposition_generate(qsop, rankwidth_generator,
                                                    &rankwidth_decomposition, &error);

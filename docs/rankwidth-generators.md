@@ -20,7 +20,7 @@ The cut rank is the GF(2) rank of the adjacency matrix across a cut.
 Oum and Seymour use the maximum cut rank to measure a decomposition and
 give an algorithm to approximate the minimum over all decompositions.
 Bodlaender and Koster cover upper bounds from elimination heuristics such
-as minimum fill. The builders here are heuristics. The literature notes use
+as minimum fill. The ordering-based builders are heuristics. The literature notes use
 the local manuscript and bibliography. [Oum and Seymour, 2006](https://doi.org/10.1016/j.jctb.2005.10.006),
 [Bodlaender and Koster, 2010](https://doi.org/10.1016/j.ic.2009.03.008).
 
@@ -30,6 +30,31 @@ It also charges for `2^(p_AB + p_AC + p_BC + g)` multiply-adds across the GHZ
 assignments.
 Two trees of the same width can incur very different costs across their joins.
 [Cost model](../src/solve/rankwidth_cost.c).
+
+## Oum's approximation
+
+`--backend rankwidth --rankwidth-generate oum --rankwidth-oum-k K` uses
+Oum's algorithm (Theorem 3.7). It produces a tree of width at most
+`3K + 1` or proves that the graph's rank-width exceeds `K`. Omit
+`--rankwidth-oum-k` to try successive values starting at 1. The automatic
+search can reuse an input-order left-deep tree for a component once its
+measured width fits the bound. Otherwise it runs Oum's separator search.
+The number of terminal partitions grows quickly with `K`, even though
+the algorithm takes `O(n^4)` for fixed `K`.
+[Oum, 2008](https://sangil.dimag.kr/pdf/2006approxfullrev.pdf).
+
+Use `--rankwidth-oum-max-k K` to cap the automatic search. If Oum
+certifies that rank-width exceeds `K`, the solver reports that lower bound
+and exits with status 1. The cap limits which values of `K` are tried.
+
+With `--trace csv`, `rankwidth.oum_k` reports the successful value in
+`items`, and `rankwidth.cutrank_width_probe` reports the measured width.
+Each `rankwidth.oum_certificate` row gives the failed `K` in `depth`
+and the witness size in `items`. The following
+`rankwidth.oum_certificate_vertex` rows list the witness vertices in
+`items`, using the variable IDs from the input file. In the graph induced
+by the unpinned variables, every cut with at least `K + 1` witness vertices
+on each side has rank greater than `K`. A fixed-`K` failure exits with status 1.
 
 ## Survey
 

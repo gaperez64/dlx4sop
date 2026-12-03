@@ -381,12 +381,11 @@ uint32_t rw_cut_rank_bitsets_until(uint32_t nvars, const uint64_t *adj, const ui
                                    const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
                                    uint64_t deadline, qsop_error_t *error);
 
-bool rw_decomposition_score(const qsop_instance_t *qsop,
-                            const qsop_rankwidth_decomposition_t *decomposition,
-                            const uint64_t *adj, rw_decomposition_score_t *out,
-                            qsop_error_t *error);
-
+uint32_t rw_build_left_deep_nodes(rw_node_t *nodes, const uint32_t *leaves, uint32_t count,
+                                  uint32_t *next_node);
 uint64_t rw_decomposition_best_budget_ns(const qsop_instance_t *qsop);
+bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d, uint32_t *k,
+                  uint32_t max_k, qsop_solve_trace_t *trace, qsop_error_t *error);
 bool rw_decomposition_best_until(const qsop_instance_t *qsop,
                                  const qsop_rankwidth_decomposition_options_t *options,
                                  uint64_t budget_ns, uint64_t deadline,

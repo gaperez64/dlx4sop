@@ -654,6 +654,17 @@ static bool make_min_fill_order(const qsop_instance_t *qsop, uint32_t *order, bo
   }
   return !capped || (deadline == 0U && make_dense_min_fill_order(qsop, order, deadline, error));
 }
+uint32_t rw_build_left_deep_nodes(rw_node_t *nodes, const uint32_t *leaves, uint32_t count,
+                                  uint32_t *next_node) {
+  uint32_t root = leaves[0];
+  for (uint32_t i = 1; i < count; i++) {
+    const uint32_t node = (*next_node)++;
+    nodes[node] = (rw_node_t){.kind = RW_NODE_JOIN, .left = root, .right = leaves[i]};
+    root = node;
+  }
+  return root;
+}
+
 static uint32_t build_balanced_nodes(qsop_rankwidth_decomposition_t *decomposition,
                                      const uint32_t *leaf_nodes, uint32_t begin, uint32_t end,
                                      uint32_t *next_join) {
@@ -1406,15 +1417,30 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     return false;
   }
   *out = NULL;
+  const bool oum = generator == QSOP_RANKWIDTH_GENERATOR_OUM;
+  uint32_t oum_k = options != NULL ? options->oum_k : 0U;
+  const uint32_t oum_max_k = options != NULL ? options->oum_max_k : 0U;
+  qsop_solve_trace_t *oum_trace = options != NULL ? options->oum_trace : NULL;
+  const bool single_score = options != NULL && !(oum && options->oum_legacy_score);
+  if (oum && oum_k != 0 && oum_max_k != 0) {
+    qsop_set_error(error, "an Oum search limit requires automatic k selection");
+    return false;
+  }
   if (qsop->nvars == 0) {
     qsop_rankwidth_decomposition_t *empty = calloc(1, sizeof(*empty));
     if (empty == NULL) {
       qsop_set_error(error, "out of memory while allocating empty rankwidth decomposition");
       return false;
     }
-    if (!cache_single_score_if_requested(qsop, empty, options, error)) {
+    if (!cache_single_score_if_requested(qsop, empty, single_score ? options : NULL, error)) {
       qsop_rankwidth_decomposition_free(empty);
       return false;
+    }
+    if (oum) {
+      qsop_trace_emit(oum_trace, "rankwidth.oum_k", 0, oum_k == 0 ? 1U : oum_k, 0);
+      if (!single_score) {
+        qsop_trace_emit(oum_trace, "rankwidth.cutrank_width_probe", 0, 0, 0);
+      }
     }
     *out = empty;
     return true;
@@ -1644,21 +1670,19 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     leaf_nodes[i] = i;
   }
 
-  if (qsop->nvars == 1U) {
+  if (oum) {
+    if (!rw_oum_build(qsop, decomposition, &oum_k, oum_max_k, oum_trace, error)) {
+      free(order);
+      free(leaf_nodes);
+      qsop_rankwidth_decomposition_free(decomposition);
+      return false;
+    }
+  } else if (qsop->nvars == 1U) {
     decomposition->root = 0;
   } else if (generator == QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP) {
-    uint32_t current = leaf_nodes[0];
     uint32_t next_join = qsop->nvars;
-    for (uint32_t i = 1; i < qsop->nvars; i++) {
-      const uint32_t node = next_join++;
-      decomposition->nodes[node] = (rw_node_t){
-          .kind = RW_NODE_JOIN,
-          .left = current,
-          .right = leaf_nodes[i],
-      };
-      current = node;
-    }
-    decomposition->root = current;
+    decomposition->root =
+        rw_build_left_deep_nodes(decomposition->nodes, leaf_nodes, qsop->nvars, &next_join);
   } else if (generator == QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT) {
     uint64_t *prefix_masks = calloc(((size_t)qsop->nvars + 1U) * words, sizeof(*prefix_masks));
     uint64_t *all = calloc(words == 0 ? 1U : words, sizeof(*all));
@@ -1707,9 +1731,26 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
   }
 
   free(adj);
-  if (!cache_single_score_if_requested(qsop, decomposition, options, error)) {
+  if (!cache_single_score_if_requested(qsop, decomposition, single_score ? options : NULL,
+                                       error)) {
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
+  }
+  if (oum) {
+    uint32_t width = decomposition->cached_cutrank_width;
+    if (!single_score && !qsop_rankwidth_decomposition_width(qsop, decomposition, &width, error)) {
+      qsop_rankwidth_decomposition_free(decomposition);
+      return false;
+    }
+    if (width > 3ULL * oum_k + 1U) {
+      qsop_set_error(error, "internal error: Oum decomposition exceeds 3k+1");
+      qsop_rankwidth_decomposition_free(decomposition);
+      return false;
+    }
+    qsop_trace_emit(oum_trace, "rankwidth.oum_k", 0, oum_k, 0);
+    if (!single_score) {
+      qsop_trace_emit(oum_trace, "rankwidth.cutrank_width_probe", 0, width, 0);
+    }
   }
   *out = decomposition;
   return true;

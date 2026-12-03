@@ -134,32 +134,6 @@ uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposit
   free(right);
   return width;
 }
-bool rw_decomposition_score(const qsop_instance_t *qsop,
-                            const qsop_rankwidth_decomposition_t *decomposition,
-                            const uint64_t *adj, rw_decomposition_score_t *out,
-                            qsop_error_t *error) {
-  if (out == NULL) {
-    qsop_set_error(error, "internal error: null rankwidth decomposition score output");
-    return false;
-  }
-  const uint32_t cutrank_width = rw_decomposition_width(decomposition, adj, NULL, error);
-  if (cutrank_width == UINT32_MAX) {
-    return false;
-  }
-  uint64_t table_forecast = 0;
-  uint64_t join_pair_forecast = 0;
-  if (!qsop_rankwidth_decomposition_forecast(qsop, decomposition, &table_forecast,
-                                             &join_pair_forecast, error)) {
-    return false;
-  }
-  *out = (rw_decomposition_score_t){
-      .cutrank_width = cutrank_width,
-      .table_forecast = table_forecast,
-      .join_pair_forecast = join_pair_forecast,
-  };
-  return true;
-}
-
 static qsop_rankwidth_decomposition_options_t
 normalize_single_decomposition_options(const qsop_rankwidth_decomposition_options_t *options) {
   qsop_rankwidth_decomposition_options_t normalized = {0};
@@ -467,47 +441,6 @@ bool rw_decomposition_single_score(const qsop_instance_t *qsop,
                                    rw_decomposition_score_t *out, qsop_error_t *error) {
   return rw_decomposition_single_score_until(qsop, decomposition, options, out, 0U, error);
 }
-bool qsop_rankwidth_decomposition_width(const qsop_instance_t *qsop,
-                                        qsop_rankwidth_decomposition_t *decomposition,
-                                        uint32_t *cutrank_width_out, qsop_error_t *error) {
-  if (qsop == NULL || decomposition == NULL || cutrank_width_out == NULL) {
-    qsop_set_error(error, "internal error: null rankwidth width argument");
-    return false;
-  }
-  if (decomposition->nvars != qsop->nvars) {
-    qsop_set_error(error, "rankwidth decomposition variable count does not match QSOP");
-    return false;
-  }
-  if (qsop->nedges == 0) {
-    const uint64_t table_forecast = qsop->nvars == 0 ? 1U : qsop->r;
-    *cutrank_width_out = 0;
-    decomposition->score_cached = true;
-    decomposition->cached_cutrank_width = 0;
-    decomposition->cached_table_forecast = table_forecast;
-    decomposition->cached_join_pair_forecast = 0;
-    return true;
-  }
-
-  uint64_t *adj = rw_adjacency_bitsets(qsop, decomposition->words, error);
-  if (adj == NULL) {
-    return false;
-  }
-
-  rw_decomposition_score_t score = {0};
-  const bool ok = rw_decomposition_score(qsop, decomposition, adj, &score, error);
-  free(adj);
-  if (!ok) {
-    return false;
-  }
-  *cutrank_width_out = score.cutrank_width;
-  /* Cache the full score so rankwidth_record_decomposition_diagnostics can skip
-   * recomputing decomposition_score when the decomposition is immediately solved. */
-  decomposition->score_cached = true;
-  decomposition->cached_cutrank_width = score.cutrank_width;
-  decomposition->cached_table_forecast = score.table_forecast;
-  decomposition->cached_join_pair_forecast = score.join_pair_forecast;
-  return true;
-}
 uint64_t rw_binary_signature_bound(uint32_t width) {
   if (width >= 64U) {
     return UINT64_MAX;
@@ -537,35 +470,11 @@ void rw_dense_fourier_forecast(const qsop_instance_t *qsop,
     *dense_even_join_out = qsop_saturating_mul_u64(join_nodes, per_join);
   }
 }
-bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
-                                           const qsop_rankwidth_decomposition_t *decomposition,
-                                           uint64_t *max_table_entries_out,
-                                           uint64_t *join_pairs_out, qsop_error_t *error) {
-  if (qsop == NULL || decomposition == NULL ||
-      (max_table_entries_out == NULL && join_pairs_out == NULL)) {
-    qsop_set_error(error, "internal error: null rankwidth forecast argument");
-    return false;
-  }
-  if (decomposition->nvars != qsop->nvars) {
-    qsop_set_error(error, "rankwidth decomposition variable count does not match QSOP");
-    return false;
-  }
-  if (decomposition->score_cached) {
-    if (max_table_entries_out != NULL) {
-      *max_table_entries_out = decomposition->cached_table_forecast;
-    }
-    if (join_pairs_out != NULL) {
-      *join_pairs_out = decomposition->cached_join_pair_forecast;
-    }
-    return true;
-  }
+static bool legacy_decomposition_score(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_t *decomposition,
+                                       rw_decomposition_score_t *out, qsop_error_t *error) {
   if (qsop->nedges == 0) {
-    if (max_table_entries_out != NULL) {
-      *max_table_entries_out = qsop->nvars == 0 ? 1U : qsop->r;
-    }
-    if (join_pairs_out != NULL) {
-      *join_pairs_out = 0;
-    }
+    *out = (rw_decomposition_score_t){.table_forecast = qsop->nvars == 0 ? 1U : qsop->r};
     return true;
   }
 
@@ -593,8 +502,7 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
     qsop_bitset_set(all, v);
   }
 
-  uint64_t max_table_entries = 0;
-  uint64_t join_pairs = 0;
+  rw_decomposition_score_t score = {0};
   bool ok = true;
   for (uint32_t i = 0; i < decomposition->postorder_len; i++) {
     const uint32_t node_id = decomposition->postorder[i];
@@ -611,6 +519,9 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
         ok = false;
         break;
       }
+      if (width > score.cutrank_width) {
+        score.cutrank_width = width;
+      }
       signature_cap = rw_binary_signature_bound(width);
     }
 
@@ -620,13 +531,13 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
     } else {
       const uint64_t pair_count =
           qsop_saturating_mul_u64(signature_counts[node->left], signature_counts[node->right]);
-      join_pairs = qsop_saturating_add_u64(join_pairs, pair_count);
+      score.join_pair_forecast = qsop_saturating_add_u64(score.join_pair_forecast, pair_count);
       signatures = min_u64(pair_count, signature_cap);
     }
     signature_counts[node_id] = signatures;
     const uint64_t table_entries = qsop_saturating_mul_u64(signatures, qsop->r);
-    if (table_entries > max_table_entries) {
-      max_table_entries = table_entries;
+    if (table_entries > score.table_forecast) {
+      score.table_forecast = table_entries;
     }
   }
 
@@ -634,14 +545,62 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
   free(all);
   free(right);
   free(signature_counts);
-  if (!ok) {
+  if (ok) {
+    *out = score;
+  }
+  return ok;
+}
+
+bool qsop_rankwidth_decomposition_width(const qsop_instance_t *qsop,
+                                        qsop_rankwidth_decomposition_t *decomposition,
+                                        uint32_t *cutrank_width_out, qsop_error_t *error) {
+  if (qsop == NULL || decomposition == NULL || cutrank_width_out == NULL) {
+    qsop_set_error(error, "internal error: null rankwidth width argument");
+    return false;
+  }
+  if (decomposition->nvars != qsop->nvars) {
+    qsop_set_error(error, "rankwidth decomposition variable count does not match QSOP");
+    return false;
+  }
+  rw_decomposition_score_t score;
+  if (!legacy_decomposition_score(qsop, decomposition, &score, error)) {
+    return false;
+  }
+  *cutrank_width_out = score.cutrank_width;
+  if (!decomposition->score_cached || qsop->nedges == 0) {
+    decomposition->cached_table_forecast = score.table_forecast;
+    decomposition->cached_join_pair_forecast = score.join_pair_forecast;
+  }
+  decomposition->score_cached = true;
+  decomposition->cached_cutrank_width = score.cutrank_width;
+  return true;
+}
+
+bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
+                                           const qsop_rankwidth_decomposition_t *decomposition,
+                                           uint64_t *max_table_entries_out,
+                                           uint64_t *join_pairs_out, qsop_error_t *error) {
+  if (qsop == NULL || decomposition == NULL ||
+      (max_table_entries_out == NULL && join_pairs_out == NULL)) {
+    qsop_set_error(error, "internal error: null rankwidth forecast argument");
+    return false;
+  }
+  if (decomposition->nvars != qsop->nvars) {
+    qsop_set_error(error, "rankwidth decomposition variable count does not match QSOP");
+    return false;
+  }
+  rw_decomposition_score_t score = {0};
+  if (decomposition->score_cached) {
+    score.table_forecast = decomposition->cached_table_forecast;
+    score.join_pair_forecast = decomposition->cached_join_pair_forecast;
+  } else if (!legacy_decomposition_score(qsop, decomposition, &score, error)) {
     return false;
   }
   if (max_table_entries_out != NULL) {
-    *max_table_entries_out = max_table_entries;
+    *max_table_entries_out = score.table_forecast;
   }
   if (join_pairs_out != NULL) {
-    *join_pairs_out = join_pairs;
+    *join_pairs_out = score.join_pair_forecast;
   }
   return true;
 }
@@ -660,17 +619,9 @@ bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
     score.cutrank_width = decomposition->cached_cutrank_width;
     score.table_forecast = decomposition->cached_table_forecast;
     score.join_pair_forecast = decomposition->cached_join_pair_forecast;
-  } else if (qsop->nedges == 0) {
-    score.cutrank_width = 0;
-    score.table_forecast = qsop->nvars == 0 ? 1U : qsop->r;
-    score.join_pair_forecast = 0;
   } else {
     qsop_error_t *probe_error = stats != NULL ? error : NULL;
-    uint64_t *adj = rw_adjacency_bitsets(qsop, decomposition->words, probe_error);
-    const bool ok =
-        adj != NULL && rw_decomposition_score(qsop, decomposition, adj, &score, probe_error);
-    free(adj);
-    if (!ok) {
+    if (!legacy_decomposition_score(qsop, decomposition, &score, probe_error)) {
       qsop_trace_emit(trace, "rankwidth.width_probe_unavailable", 0, 0, 0);
       return stats == NULL;
     }

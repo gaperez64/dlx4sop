@@ -8,6 +8,17 @@
 #include <time.h>
 
 uint64_t qsop_monotonic_ns(void) {
+  /* Test-only clock. Each read advances by DLX_TEST_RW_CLOCK_NS nanoseconds. */
+  const char *tick = getenv("DLX_TEST_RW_CLOCK_NS");
+  if (tick != NULL) {
+    char *end;
+    const long long tick_ns = strtoll(tick, &end, 10);
+    if (tick_ns > 0 && *end == '\0') {
+      static _Thread_local uint64_t ns = 1U;
+      ns = qsop_saturating_add_u64(ns, (uint64_t)tick_ns);
+      return ns;
+    }
+  }
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return UINT64_MAX;

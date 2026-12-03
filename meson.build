@@ -54,6 +54,7 @@ dlx4sop_core_sources = files(
     'src/solve/qpf_magic.c',
     'src/solve/rankwidth_tables.c',
     'src/solve/rankwidth_decomp.c',
+    'src/solve/rankwidth_oum.c',
     'src/solve/rankwidth_cutrank.c',
     'src/solve/rankwidth_cost.c',
     'src/solve/rankwidth_dp_counts.c',
@@ -571,6 +572,13 @@ if python3.found()
     ],
     depends: sop_solve,
     timeout: 120,
+  )
+  test(
+    'rankwidth oum',
+    python3,
+    args: [files('tests/test_rankwidth_oum.py'), sop_solve.full_path()],
+    depends: sop_solve,
+    timeout: 60,
   )
   test(
     'qasm2sop golden',
