@@ -134,6 +134,21 @@ uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposit
   free(right);
   return width;
 }
+uint32_t rw_decomposition_width_only(const qsop_instance_t *qsop,
+                                     const qsop_rankwidth_decomposition_t *decomposition,
+                                     qsop_error_t *error) {
+  if (qsop->nedges == 0) {
+    return 0;
+  }
+  uint64_t *adj = rw_adjacency_bitsets(qsop, decomposition->words, error);
+  if (adj == NULL) {
+    return UINT32_MAX;
+  }
+  const uint32_t width = rw_decomposition_width(decomposition, adj, NULL, error);
+  free(adj);
+  return width;
+}
+
 static qsop_rankwidth_decomposition_options_t
 normalize_single_decomposition_options(const qsop_rankwidth_decomposition_options_t *options) {
   qsop_rankwidth_decomposition_options_t normalized = {0};

@@ -1679,6 +1679,13 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     }
   } else if (qsop->nvars == 1U) {
     decomposition->root = 0;
+  } else if (generator == QSOP_RANKWIDTH_GENERATOR_DH) {
+    if (!rw_build_dh(qsop, decomposition, error)) {
+      free(order);
+      free(leaf_nodes);
+      qsop_rankwidth_decomposition_free(decomposition);
+      return false;
+    }
   } else if (generator == QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP) {
     uint32_t next_join = qsop->nvars;
     decomposition->root =

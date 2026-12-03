@@ -245,6 +245,7 @@ typedef enum qsop_rankwidth_generator {
   QSOP_RANKWIDTH_GENERATOR_BEST,
   QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH,
   QSOP_RANKWIDTH_GENERATOR_OUM,
+  QSOP_RANKWIDTH_GENERATOR_DH,
 } qsop_rankwidth_generator_t;
 
 typedef enum qsop_rankwidth_solve_mode {

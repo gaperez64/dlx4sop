@@ -16,12 +16,17 @@ a left-deep tree in elimination order and tests adjacent swaps against
 the legacy table and pair forecasts. `from-treewidth` builds an elimination
 tree from the filled graph and joins each vertex with its child subtrees.
 
+`dh` builds a decomposition of width at most one for distance-hereditary
+graphs. It prunes pendant vertices and twins in each connected component,
+then builds the tree by replaying the deletions in reverse. If pruning
+stalls, the error gives the number of vertices left in that component.
+
 The cut rank is the GF(2) rank of the adjacency matrix across a cut.
 Oum and Seymour use the maximum cut rank to measure a decomposition and
 give an algorithm to approximate the minimum over all decompositions.
 Bodlaender and Koster cover upper bounds from elimination heuristics such
-as minimum fill. The ordering-based builders are heuristics. The literature notes use
-the local manuscript and bibliography. [Oum and Seymour, 2006](https://doi.org/10.1016/j.jctb.2005.10.006),
+as minimum fill. The ordering-based generators use heuristics.
+[Oum and Seymour, 2006](https://doi.org/10.1016/j.jctb.2005.10.006),
 [Bodlaender and Koster, 2010](https://doi.org/10.1016/j.ic.2009.03.008).
 
 Single-Fourier BEST compares complete trees with the requested kernel's
