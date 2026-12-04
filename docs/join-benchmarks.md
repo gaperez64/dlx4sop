@@ -182,3 +182,115 @@ sums the product phases completed before the deadline.
 
 Five alternating repeats of `qaoa-dense-22-p2-exact` with crossovers 0 and
 64 gave median product times of 1.02 and 1.00 ms. Both settings chose cubic.
+
+## Exact count-table profile
+
+The measured count-table routes have no dense product large enough for
+Strassen. The explicit rank-width runs use the CLI's left-deep generator.
+The default runs start in the branch solver, which selects a route for each
+residual.
+
+I ran the three QAOA dispatch inputs and the EPR triangles using the
+precision ablation's command line and limits. Each solve ran on its own
+under `timeout 300` and `ulimit -v 6291456`. [EPR generator](../scripts/bench_twist_join.py#L34)
+
+```sh
+sop-solve --solve-mode count-table --max-vars 4096 --format amplitude --trace csv input.qsop
+sop-solve --backend rankwidth --solve-mode count-table --max-vars 4096 --format amplitude --trace csv input.qsop
+```
+
+The release build used GCC 16.2.1 on an Intel i7-11850H. I sampled CPU time
+with `perf record -e cpu-clock:u -F 499` on commit `13129bd`. The table
+uses a second run with extra trace events in a scratch build to count operand
+rows, time conversion, and record both CRT passes. The default EPR runs
+were too short for CPU samples. All 11 successful runs printed the same
+amplitude output in both builds. A wall time of 0.00 s is below the
+resolution of the printed timing.
+
+| Input | Rank-width wall (s) | Rank-width peak RSS (KiB) | Default wall (s) | Default peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `qaoa-dense-22-p2-exact` | 20.75 | 818,956 | 75.22 | 14,292 |
+| `qaoa-complete-30-p2-exact` | 14.56 (allocation failed) | 5,005,424 | 1.31 | 9,516 |
+| `qaoa-dense-34-p1-exact` | 4.90 | 24,964 | 5.36 | 7,744 |
+| EPR k=18 | 0.66 | 61,580 | 0.00 | 2,940 |
+| EPR k=20 | 2.25 | 238,944 | 0.00 | 2,888 |
+| EPR k=22 | 17.16 | 953,116 | 0.00 | 2,952 |
+
+### Explicit rank-width
+
+The linear DP visits one variable at a time. Each step reads a signature
+row, chooses two destinations, and adds a length-eight count vector to
+each, with a cyclic residue shift on the selected branch. The shape below
+is input rows × choices → output rows at the slowest step. This path has
+no separate leaf tables or binary joins. [Linear count-table DP](../src/solve/rankwidth_dp_counts.c#L496)
+
+| Input | Linear DP (s) | Slowest step |
+| --- | ---: | --- |
+| Dense-22-p2 | 20.70 | 2,097,152 × 2 → 4,194,304 |
+| Complete-30-p2 | 8.50 in completed steps | 8,388,608 × 2 → 16,777,216 |
+| Dense-34-p1 | 4.90 | 65,536 × 2 → 65,536 |
+| EPR k=18 | 0.66 | 262,144 × 2 → 131,072 |
+| EPR k=20 | 2.23 | 1,048,576 × 2 → 524,288 |
+| EPR k=22 | 17.06 across two CRT passes | 4,194,304 × 2 → 2,097,152 |
+
+Signature interning, hash-table rebuilding and row indexing account for
+about 78% of sampled CPU time at EPR k=22 and at least 95% on the two
+completed QAOA inputs. Complete-30-p2 failed while growing the linear
+table under the memory cap. A lower-width variable order would reduce
+row counts and memory pressure. Compact GF(2) coordinates could also
+reduce the cost of indexing each row.
+
+### Default backend
+
+- **Dense-22-p2.** Branch sent 1,024 residuals to treewidth. Across
+  199,680 factor products, multiplication took 68.60 s, summing out
+  variables took 3.72 s, and building the initial factors took 9.4 ms.
+  The most expensive shape was 32,768 × 4 → 32,768 assignment rows,
+  at 23.44 s in total. Products with at most four right-hand rows
+  accounted for 60.67 s.
+- **Complete-30-p2.** Branch sent eight residuals to treewidth. Of the
+  1.31 s wall time, factor multiplication took 0.736 s and variable
+  selection took 0.438 s. Summing out variables took 39.7 ms and
+  building factors took 0.069 ms. The most expensive shape was
+  16,384 × 4 → 16,384 assignment rows, at 0.407 s in total.
+- **Dense-34-p1.** Branch sent 512 residuals to rank-width. The
+  delegates spent 2.70 s building transition maps, 0.625 s applying
+  the maps, 1.18 s sorting tables, and 3.0 ms building leaves. Across
+  12,288 joins, the largest child pair count was 8,192. The most
+  expensive shape was 4,096 × 2 → 2,048 signature rows, at 0.738 s
+  for mapping and accumulation. Every join had at least one child
+  with fewer than 64 signature rows.
+- **EPR k=18, 20, 22.** Branch split the graph into 27, 30 and 33
+  two-vertex components. The solver combined them with 27, 30 and
+  66 length-eight cyclic convolutions respectively, counting both
+  CRT passes at k=22. Convolutions took 5 to 13 µs per solve and
+  edge-free leaves took at most 1.5 µs.
+
+Converting counts to an amplitude took at most 46 µs across successful
+runs. At EPR k=22, CRT reconstruction took another 15 µs in rank-width
+and 6 µs in the default backend.
+
+### Product shapes
+
+Treewidth projects each union-scope assignment to one row of each factor
+and multiplies those two polynomials in `Z[x]/(x^8 - 1)`. The assignment
+rows give independent products. With residue-vector entries, fixing the
+shared variables gives an outer product with inner dimension one.
+Eliminating a variable sums two slices. The large row counts in the
+profile come from the number of assignments. Specializing the common
+unary and edge factors to residue shifts would target the hottest
+products and avoid much of the convolution work. [Treewidth factor product](../src/solve/treewidth.c#L525)
+
+The binary rank-width kernel maps each child signature pair to a parent
+row and cyclically convolves the residue vectors, shifted by four when
+the crossing parity is odd. A tripartite change of basis could expose
+matrix products for a suitable join. In the default dense-34-p1 runs,
+one child's cut rank is always at most five. That rank bounds the sum of
+the two EPR exponents incident to that child, so at least one of the
+three matrix dimensions is at most four. Reducing transition-map and
+sorting costs would target more of the delegate time. [Rank-width join](../src/solve/rankwidth_dp_counts.c#L958)
+
+The forced EPR decomposition used in the floating-point benchmark can
+expose a square product of side `2^(k/2)`. The ablation uses the left-deep
+rank-width route and the default component split, so it never executes
+that join.
