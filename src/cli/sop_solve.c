@@ -98,6 +98,7 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--branch-single-diagnose-conditioning",
       "--branch-single-kernel auto|scalar",
       "--rankwidth-single-kernel auto|pairwise|streaming|materialized|dense|twist|tripartite",
+      "--rankwidth-strassen-crossover N (0 for cubic, or a power of two from 2 to 4096)",
       "--rankwidth-fourier-kernel auto|streaming|hybrid-even-fwht|dense-reference",
       "--print-kernels",
   };
@@ -609,6 +610,7 @@ static void write_run_summary_jsonl(FILE *file, const char *instance, bool solve
           stats->rankwidth_tripartite_transform_ns);
   fprintf(file, ",\"rankwidth_tripartite_product_ns\":%" PRIu64,
           stats->rankwidth_tripartite_product_ns);
+  fprintf(file, ",\"rankwidth_strassen_crossover\":%" PRIu32, stats->rankwidth_strassen_crossover);
   fprintf(file, ",\"rankwidth_tripartite_simd_vectorized_ops\":%" PRIu64,
           stats->rankwidth_tripartite_simd_vectorized_ops);
   fprintf(file, ",\"rankwidth_tripartite_simd_scalar_fallback_ops\":%" PRIu64,
@@ -636,6 +638,7 @@ static void write_tripartite_stats(FILE *file, const qsop_solve_stats_t *stats) 
           stats->rankwidth_tripartite_transform_ns);
   fprintf(file, "rankwidth_tripartite_product_ns: %" PRIu64 "\n",
           stats->rankwidth_tripartite_product_ns);
+  fprintf(file, "rankwidth_strassen_crossover: %" PRIu32 "\n", stats->rankwidth_strassen_crossover);
   fprintf(file, "rankwidth_tripartite_simd_vectorized_ops: %" PRIu64 "\n",
           stats->rankwidth_tripartite_simd_vectorized_ops);
   fprintf(file, "rankwidth_tripartite_simd_scalar_fallback_ops: %" PRIu64 "\n",
@@ -1289,6 +1292,8 @@ int main(int argc, char **argv) {
   rankwidth_memory_policy_t rw_memory_policy = RW_MEMORY_POLICY_SKIP;
   qsop_rankwidth_join_strategy_t rw_join_strategy = QSOP_RANKWIDTH_JOIN_AUTO;
   qsop_rankwidth_single_kernel_t rw_single_kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO;
+  uint32_t rw_strassen_crossover = 0;
+  bool rw_strassen_crossover_set = false;
   bool rw_single_kernel_set = false;
   qsop_rankwidth_best_search_t rw_best_search = QSOP_RANKWIDTH_BEST_PROGRESSIVE;
   bool rw_best_search_set = false;
@@ -1451,6 +1456,22 @@ int main(int argc, char **argv) {
       if (!parse_u64_arg("--rankwidth-materialize-join-max-pairs", argv[++i],
                          &rw_materialize_join_max_pairs))
         return 2;
+      continue;
+    }
+    if (strcmp(argv[i], "--rankwidth-strassen-crossover") == 0) {
+      if (i + 1 >= argc) {
+        fputs("error: --rankwidth-strassen-crossover requires an integer value\n", stderr);
+        return 2;
+      }
+      if (!parse_u32_arg("--rankwidth-strassen-crossover", argv[++i], &rw_strassen_crossover)) {
+        return 2;
+      }
+      if (!rw_strassen_crossover_valid(rw_strassen_crossover)) {
+        fputs("error: --rankwidth-strassen-crossover requires 0 or a power of two from 2 to 4096\n",
+              stderr);
+        return 2;
+      }
+      rw_strassen_crossover_set = true;
       continue;
     }
     if (strcmp(argv[i], "--rankwidth-single-kernel") == 0) {
@@ -2266,6 +2287,11 @@ int main(int argc, char **argv) {
     fputs("error: --single-mode-precision requires --solve-mode single-fourier or auto\n", stderr);
     return 2;
   }
+  if (rw_strassen_crossover_set && (backend != SOLVE_BACKEND_RANKWIDTH || !single_fourier_mode)) {
+    fputs("error: --rankwidth-strassen-crossover requires --backend rankwidth "
+          "and --solve-mode single-fourier\n", stderr);
+    return 2;
+  }
   if (single_mode_precision_set && !branch_single_precision_set) {
     switch (single_mode_precision) {
     case SINGLE_MODE_PRECISION_AUTO:
@@ -2450,6 +2476,12 @@ int main(int argc, char **argv) {
       ok = qsop_solve_qpf_single_mode(qsop, fourier_target_mode, qpf_max_terms, &amplitude,
                                       &amp_stats, &error);
     } else if (backend == SOLVE_BACKEND_RANKWIDTH) {
+      const qsop_rankwidth_single_precision_t precision =
+          single_mode_precision == SINGLE_MODE_PRECISION_LONG_DOUBLE
+              ? QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE
+              : QSOP_RANKWIDTH_SINGLE_PRECISION_F64;
+      const uint32_t crossover = rw_strassen_crossover_set ? rw_strassen_crossover
+                                                          : rw_strassen_default_crossover(precision);
       qsop_rankwidth_decomposition_t *single_mode_decomposition = NULL;
       const uint64_t decomposition_start = qsop_trace_begin(trace_ptr);
       if (rankwidth_decomposition_path != NULL) {
@@ -2469,9 +2501,7 @@ int main(int argc, char **argv) {
       } else {
         const qsop_rankwidth_decomposition_options_t decomposition_options = {
             .kernel = rw_single_kernel,
-            .precision = single_mode_precision == SINGLE_MODE_PRECISION_LONG_DOUBLE
-                             ? QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE
-                             : QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+            .precision = precision,
             .best_search = rw_best_search,
             .even_target_mode = (fourier_target_mode % 2U) == 0U,
             .memory_budget_bytes = rw_memory_budget_bytes,
@@ -2479,6 +2509,8 @@ int main(int argc, char **argv) {
             .oum_max_k = rankwidth_oum_max_k,
             .oum_trace = trace_ptr,
             .exact_max_vars = rw_exact_max_vars,
+            .strassen_crossover = crossover,
+            .strassen_crossover_set = true,
         };
         ok = qsop_rankwidth_decomposition_generate_options(
             qsop, rankwidth_generator, &decomposition_options, &single_mode_decomposition, &error);
@@ -2524,6 +2556,8 @@ int main(int argc, char **argv) {
           .memory_budget_bytes = rw_memory_budget_bytes,
           .qpf_max_terms = qpf_max_terms,
           .simd = simd,
+          .strassen_crossover = crossover,
+          .strassen_crossover_set = true,
       };
       if (single_mode_precision != SINGLE_MODE_PRECISION_LONG_DOUBLE) {
         ok = qsop_solve_rankwidth_single_mode_f64_options(

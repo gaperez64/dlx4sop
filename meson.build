@@ -11,6 +11,16 @@ cli_inc = include_directories('src/cli')
 m_dep = cc.find_library('m', required: false)
 threads_dep = dependency('threads')
 simd_option = get_option('simd')
+foreach name : ['strassen_f64_crossover', 'strassen_long_double_crossover']
+  if get_option(name) not in [0, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
+    error(name + ' must be 0 or a power of two from 2 to 4096')
+  endif
+endforeach
+add_project_arguments(
+  '-DRW_STRASSEN_F64_CROSSOVER=' + get_option('strassen_f64_crossover').to_string(),
+  '-DRW_STRASSEN_LONG_DOUBLE_CROSSOVER=' + get_option('strassen_long_double_crossover').to_string(),
+  language: 'c',
+)
 
 libfuzzer = get_option('build_fuzzers') and cc.get_id() == 'clang'
 if libfuzzer
@@ -251,6 +261,23 @@ bench_kernels = executable(
   dependencies: dlx4sop_core_dep,
   install: false,
 )
+
+executable(
+  'bench-tripartite',
+  'tests/unit/bench_tripartite.c',
+  dependencies: dlx4sop_core_dep,
+  install: false,
+)
+
+bench_wrap = ['-Wl,--wrap=malloc', '-Wl,--wrap=free']
+if cc.has_multi_link_arguments(bench_wrap)
+  test('tripartite benchmark cleanup unit', executable(
+    'test-bench-tripartite',
+    'tests/unit/test_bench_tripartite.c',
+    dependencies: dlx4sop_core_dep,
+    link_args: bench_wrap,
+  ), suite: 'unit')
+endif
 
 # Memcheck over the C unit tests only. They drive every allocator in the library -- the treewidth
 # factor pool, the residual trail, the branch caches. The python tests exec the CLI, so an
@@ -736,17 +763,6 @@ if python3.found()
     timeout: 60,
   )
   test(
-    'rankwidth join strategy smoke',
-    python3,
-    args: [
-      files('tests/test_rankwidth_join_strategy.py'),
-      sop_solve.full_path(),
-    ],
-    depends: sop_solve,
-    env: ['DLX4SOP_TEST_LDBL_DECIMAL_DIG=' + cc.get_define('LDBL_DECIMAL_DIG', prefix: '#include <float.h>')],
-    timeout: 120,
-  )
-  test(
     'rankwidth family benchmark smoke',
     python3,
     args: [
@@ -763,6 +779,17 @@ if python3.found()
                                      include_directories: include_directories('include', 'src/solve'))]
     endif
   endif
+  test(
+    'rankwidth join strategy smoke',
+    python3,
+    args: [
+      files('tests/test_rankwidth_join_strategy.py'),
+      sop_solve.full_path(),
+    ] + dispatch_fault,
+    depends: [sop_solve] + dispatch_fault,
+    env: ['DLX4SOP_TEST_LDBL_DECIMAL_DIG=' + cc.get_define('LDBL_DECIMAL_DIG', prefix: '#include <float.h>')],
+    timeout: 120,
+  )
   test(
     'rankwidth dh',
     python3,

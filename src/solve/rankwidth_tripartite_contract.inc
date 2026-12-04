@@ -6,6 +6,8 @@
 #define SIMD_ARGS
 #endif
 
+#include "rankwidth_strassen.inc"
+
 static void TYPED(tripartite_gate)(rw_tripartite_gate_t gate, size_t n, REAL *restrict re,
                                    REAL *restrict im SIMD_PARAMS) {
   const size_t q = (size_t)1 << gate.q;
@@ -105,9 +107,9 @@ static void TYPED(tripartite_product_column)(size_t batches, size_t rows, size_t
   }
 }
 
-uint64_t TYPED(rw_tripartite_contract)(const rw_tripartite_t *plan, REAL *restrict ar,
-                                       REAL *restrict ai, REAL *restrict br, REAL *restrict bi,
-                                       REAL *restrict cr, REAL *restrict ci, uint64_t *transform_ns,
+uint64_t TYPED(rw_tripartite_contract)(rw_tripartite_t *plan, REAL *restrict ar, REAL *restrict ai,
+                                       REAL *restrict br, REAL *restrict bi, REAL *restrict cr,
+                                       REAL *restrict ci, uint64_t *transform_ns,
                                        uint64_t *product_ns SIMD_PARAMS) {
 #ifdef TRIPARTITE_SIMD
   const qsop_simd_vtable_t *scalar = qsop_simd_scalar_vtable();
@@ -116,55 +118,97 @@ uint64_t TYPED(rw_tripartite_contract)(const rw_tripartite_t *plan, REAL *restri
     simd = scalar;
   }
 #endif
-  uint64_t start = transform_ns ? qsop_trace_now_ns() : 0;
-  uint64_t ops = TYPED(tripartite_transform)(plan, 0, ar, ai SIMD_ARGS);
-  ops += TYPED(tripartite_transform)(plan, 1, br, bi SIMD_ARGS);
-  if (transform_ns) {
-    *transform_ns = qsop_trace_elapsed_ns(start);
-  }
-  start = product_ns ? qsop_trace_now_ns() : 0;
   const size_t nc = (size_t)1 << plan->dim[2];
   const size_t rows = (size_t)1 << plan->p_ac;
   const size_t inner = (size_t)1 << plan->p_ab;
   const size_t cols = (size_t)1 << plan->p_bc;
   const size_t batches = (size_t)1 << plan->g;
-  const size_t filled = cols == 1 ? batches * rows : 0;
-  memset(cr + filled, 0, (nc - filled) * sizeof(*cr));
-  memset(ci + filled, 0, (nc - filled) * sizeof(*ci));
-
-  /* Normal coordinates are row-major with local |0> bits high. Each GHZ assignment
-   * gives one contiguous pair of matrices, even when a party has local factors. */
-  const uint64_t product_ops = (uint64_t)batches * rows * inner * cols;
-  if (cols == 1) {
-    TYPED(tripartite_product_column)(batches, rows, inner, ar, ai, br, bi, cr, ci);
-  } else {
-#ifdef TRIPARTITE_SIMD
-    const bool wide = simd != scalar && cols >= simd->min_lanes;
-    (wide ? simd : scalar)
-        ->tripartite_product_f64(batches, rows, inner, cols, ar, ai, br, bi, cr, ci);
-    if (wide) {
-      *vectorized_ops += product_ops;
-    }
-#else
-    TYPED(tripartite_product)(batches, rows, inner, cols, ar, ai, br, bi, cr, ci);
-#endif
+  const size_t side = rw_strassen_side(rows, inner, cols);
+  const size_t bytes = rw_strassen_workspace(side, inner, plan->strassen_leaf, sizeof(REAL));
+  uint64_t start = product_ns ? qsop_trace_now_ns() : 0;
+  REAL *work = bytes ? malloc(bytes) : NULL;
+  if (bytes && !work) {
+    return 0;
   }
-  ops += product_ops;
   if (product_ns) {
     *product_ns = qsop_trace_elapsed_ns(start);
   }
   start = transform_ns ? qsop_trace_now_ns() : 0;
-  ops += TYPED(tripartite_transform)(plan, 2, cr, ci SIMD_ARGS);
-  const REAL gr = (REAL)plan->gamma_re, gi = (REAL)plan->gamma_im;
-  for (size_t w = 0; w < nc; w++) {
-    const REAL re = cr[w], im = ci[w];
-    cr[w] = gr * re - gi * im;
-    ci[w] = gr * im + gi * re;
+  uint64_t ops = TYPED(tripartite_transform)(plan, 0, ar, ai SIMD_ARGS);
+  ops += TYPED(tripartite_transform)(plan, 1, br, bi SIMD_ARGS);
+  if (transform_ns) {
+    *transform_ns = qsop_trace_elapsed_ns(start);
+  }
+
+  /* Normal coordinates are row-major with local |0> bits high. Each GHZ assignment
+   * gives one contiguous pair of matrices, even when a party has local factors. */
+  for (;;) {
+    start = product_ns ? qsop_trace_now_ns() : 0;
+    const size_t filled = cols == 1 ? batches * rows : 0;
+    memset(cr + filled, 0, (nc - filled) * sizeof(*cr));
+    memset(ci + filled, 0, (nc - filled) * sizeof(*ci));
+    uint64_t product_ops = (uint64_t)batches * rows * inner * cols;
+    if (work) {
+      for (size_t g = 0; g < batches; g++) {
+        const size_t a = g * rows * inner, b = g * inner * cols, c = g * rows * cols;
+        TYPED(strassen_tiles)(rows, inner, cols, side, plan->strassen_leaf,
+                              (TYPED(strassen_matrix)){ar + a, ai + a, inner},
+                              (TYPED(strassen_matrix)){br + b, bi + b, cols},
+                              (TYPED(strassen_matrix)){cr + c, ci + c, cols}, work SIMD_ARGS);
+      }
+      for (size_t n = side; n > plan->strassen_leaf; n /= 2) {
+        product_ops = (product_ops / 8) * 7;
+      }
+    } else if (cols == 1) {
+      TYPED(tripartite_product_column)(batches, rows, inner, ar, ai, br, bi, cr, ci);
+    } else {
+#ifdef TRIPARTITE_SIMD
+      const bool wide = simd != scalar && cols >= simd->min_lanes;
+      (wide ? simd : scalar)
+          ->tripartite_product_f64(batches, rows, inner, cols, ar, ai, br, bi, cr, ci);
+      if (wide) {
+        *vectorized_ops += product_ops;
+      }
+#else
+      TYPED(tripartite_product)(batches, rows, inner, cols, ar, ai, br, bi, cr, ci);
+#endif
+    }
+    free(work);
+    work = NULL;
+    ops += product_ops;
+    if (product_ns) {
+      *product_ns += qsop_trace_elapsed_ns(start);
+    }
+
+    start = transform_ns ? qsop_trace_now_ns() : 0;
+    ops += TYPED(tripartite_transform)(plan, 2, cr, ci SIMD_ARGS);
+    const REAL gr = (REAL)plan->gamma_re, gi = (REAL)plan->gamma_im;
+    for (size_t w = 0; w < nc; w++) {
+      const REAL re = cr[w], im = ci[w];
+      cr[w] = gr * re - gi * im;
+      ci[w] = gr * im + gi * re;
+    }
+    ops += nc;
+    if (!plan->strassen_leaf || !plan->strassen_radius) {
+      break;
+    }
+    long double norm = 0;
+    for (size_t w = 0; w < nc; w++) {
+      norm += fabsl(cr[w]) + fabsl(ci[w]);
+    }
+    /* Leave room for summation and the subsequent binary renormalization. */
+    if (isfinite(norm) && plan->strassen_radius < norm / 2) {
+      break;
+    }
+    if (transform_ns) {
+      *transform_ns += qsop_trace_elapsed_ns(start);
+    }
+    plan->strassen_leaf = 0;
   }
   if (transform_ns) {
     *transform_ns += qsop_trace_elapsed_ns(start);
   }
-  return ops + nc;
+  return ops;
 }
 
 #undef SIMD_ARGS

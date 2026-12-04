@@ -303,7 +303,19 @@ The three EPR counts set the shape of the product. For each of the `2^g` GHZ
 assignments, a `2^p_AC × 2^p_AB` matrix multiplies a `2^p_AB × 2^p_BC`
 matrix. The kernel transforms each child table in place with the transposed
 local Clifford gates, then restores the parent basis and scalar. It uses the
-selected floating-point precision throughout the table operations.
+selected floating-point precision throughout the table operations. For a large
+product the kernel divides the rectangle into square tiles with side equal to
+its smallest dimension. Strassen splits each tile into seven products and
+reuses one scratch buffer across the tiles and GHZ assignments. The existing
+blocked kernel multiplies the leaves.
+
+The default crossover is 128 for double and 64 for long double.
+`--rankwidth-strassen-crossover N` overrides it for one rank-width
+single-Fourier solve. Use zero for cubic or a power of two from 2 to 4096.
+The Meson options `strassen_f64_crossover` and `strassen_long_double_crossover`
+set the build defaults. With tripartite forced, the planner reserves scratch
+for splits that fit the memory budget and have a faster product forecast than
+cubic. Failure to allocate selected scratch ends the solve with an error.
 
 Each table carries an absolute error bound. The solver checks the computed input
 and constant phases against a Taylor expansion after exact modular reduction.
@@ -312,6 +324,50 @@ and the final scalar. It also propagates each child's error through multiplicati
 by the other child. The solver rescales the bound with the table and reports it
 in units of the unnormalized Fourier sum. The CLI includes the rounding needed
 to normalize and print the amplitude.
+
+For Strassen, let `L` be the actual split depth, `b` the leaf side and `t`
+the number of tiles along the inner dimension. Each scalar term passes through
+at most `D = b + 2 + 6L + (t if t > 1 else 0)` rounded operations. This counts
+the dot product, one input addition per operand and up to four output additions
+per split, and the sum of tiles when needed. Copies are exact.
+
+To bound the magnitude of the expanded terms, replace the quadrants of each
+operand by their Frobenius norms and replace every sign in the seven products
+by a plus. Each output quadrant then has a bilinear form in the two vectors of
+four norms. The four coefficient matrices have squared Frobenius norms
+`22, 6, 6, 22`. Cauchy-Schwarz bounds the combined norm by
+`sqrt(56) ||A||_F ||B||_F`, so each split costs at most a factor of eight.
+The same inequality on the tile norms combines the rectangles and GHZ batches.
+
+Writing `eps` for machine epsilon, the relative error along a term is at most
+`2D eps` when `D eps <= 1/2`. Each real and imaginary component of an
+unsigned complex product is bounded by the product of the operand magnitudes.
+The code allows `16 eps D 8^L` for their combined contribution. Both products
+use the smaller of the input's sum of absolute components and the square root
+of twice that sum as a Frobenius norm bound. Each stored component has magnitude
+below two. The bound includes the Hadamard and final scalar factors. The factor
+`|gamma| sqrt(2^c)`, rounded up to a power of two, converts the error to the
+parent table's sum of magnitudes. Child errors propagate through the exact
+signed join.
+
+The join compares both radii with the same child errors and output scale.
+It limits the increase over cubic to one sixteenth of the cubic radius.
+It tries fewer splits or uses cubic to meet that limit. If the Strassen
+radius reaches half the computed output's sum of absolute components, the
+join retries with cubic using the already transformed inputs. If the solve
+kept a Strassen product and the final certificate cannot exclude zero after
+allowing for output rounding, it retries the same tree with cubic throughout.
+
+Underflow adds at most one minimum normal per rounded operation. With at most
+22 bits per register, a Hadamard contributes at most `2^16` minimum normals
+in Frobenius norm. The input gate sequence gains at most two under the
+rounding-layer bound. The at most 11 Strassen splits amplify input errors by
+at most `2^22`, and operand components stay below `2^28`. This gives at
+most `2^70` minimum normals per leaf multiply, times one plus the gate
+count. The leaf dot, output additions, tile sums and final transform and
+scaling amplify that allowance by at most `2^26`, `2^44`, `2^24` and
+`2^60`, respectively. The code allows `2^256` minimum normals times one
+plus the gate count, then rounds the combined radius outwards.
 
 Treewidth tracks rounding in each factor. QPF tracks it in each complex scalar.
 When the CLI converts a count table, it subtracts counts for opposite phases
@@ -322,8 +378,11 @@ To force this kernel, pass `--rankwidth-single-kernel tripartite`. Each
 register can hold up to 22 bits. AUTO compares the kernels at the same parent
 rank and budgets their workspace after accounting for live tables and signatures.
 It chooses tripartite when it fits and beats both eligible alternatives.
-The product rate of 12 ns per complex multiply-add comes from GHZ-only joins.
-The model also uses it for blocked matrix products, whose rate has yet to be measured.
+The Strassen forecast charges seven subproducts plus tile packing and additions
+at each split. BEST also charges the cubic product that may follow a rejected
+split when tripartite is forced. AUTO uses cubic directly to avoid this retry
+cost. See [join benchmarks](join-benchmarks.md#strassen-crossover) for the
+crossover measurements.
 In a CSV trace, `rankwidth.single_join.r_A`, `r_B`, and `r_C` give the
 entangled bits at each register. The same prefix covers `p_AB`, `p_AC`,
 `p_BC`, and `g`. When the signature geometry is unavailable, the join emits
@@ -331,6 +390,12 @@ entangled bits at each register. The same prefix covers `p_AB`, `p_AC`,
 For tripartite joins, the `elapsed_ns` column records
 coordinate setup under `coordinates`, normal-form compilation under `compile`,
 basis changes and scaling under `transforms`, and multiplication under `products`.
+The `rankwidth.strassen_crossover` event and `rankwidth_strassen_crossover`
+stat report the effective threshold. The `strassen_leaf` event reports the
+leaf side kept at that join. `strassen_bound_limited` reports the forecast
+leaf when the error check chose a shallower split or cubic. A whole-tree
+retry emits `rankwidth.strassen_certificate_retry`. Phase timings include
+both passes.
 
 ## Single-Fourier fallback and conditioning
 

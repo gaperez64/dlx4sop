@@ -489,7 +489,9 @@ static int test_cost_policy(void) {
 
   /* The two 1024-entry complex inputs already occupy live table storage. */
   rw_single_join_forecast_t triangle = full_crossing;
-  rw_consider_tripartite(&triangle, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 10, 10, 10, 15,
+  const rw_tripartite_profile_t profile = {.p_ab = 5, .p_ac = 5, .p_bc = 5};
+  const qsop_rankwidth_single_precision_t f64 = QSOP_RANKWIDTH_SINGLE_PRECISION_F64;
+  rw_consider_tripartite(&triangle, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 10, 10, 10, &profile, f64, 0,
                          UINT64_C(65536));
   if (triangle.selected != RW_SINGLE_JOIN_TRIPARTITE || triangle.selected_ns >= triangle.twist_ns ||
       triangle.selected_ns >= triangle.pairwise_ns) {
@@ -497,11 +499,49 @@ static int test_cost_policy(void) {
     return 1;
   }
   rw_single_join_forecast_t limited = full_crossing;
-  rw_consider_tripartite(&limited, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 10, 10, 10, 15, 1024);
+  rw_consider_tripartite(&limited, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, 10, 10, 10, &profile, f64, 0,
+                         1024);
   if (limited.selected != full_crossing.selected ||
       limited.selected_ns != full_crossing.selected_ns) {
     fputs("cost policy: tripartite exceeded its workspace budget\n", stderr);
     return 1;
+  }
+  rw_single_join_forecast_t strassen = full_crossing, cubic = full_crossing, tight = full_crossing;
+  rw_consider_tripartite(&strassen, QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE, 16, 16, 16,
+                         &(rw_tripartite_profile_t){.p_ab = 8, .p_ac = 8, .p_bc = 8}, f64, 128,
+                         UINT64_MAX);
+  rw_consider_tripartite(&cubic, QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE, 16, 16, 16,
+                         &(rw_tripartite_profile_t){.p_ab = 8, .p_ac = 8, .p_bc = 8}, f64, 0,
+                         UINT64_MAX);
+  rw_consider_tripartite(&tight, QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE, 16, 16, 16,
+                         &(rw_tripartite_profile_t){.p_ab = 8, .p_ac = 8, .p_bc = 8}, f64, 128,
+                         cubic.selected_workspace_bytes);
+  const uint64_t trial_ns = rw_tripartite_product_ns(256, 256, UINT64_C(1) << 24, 64, f64);
+  if (!strassen.feasible || strassen.strassen_leaf != 64 || !cubic.feasible ||
+      !tight.feasible || tight.strassen_leaf || tight.selected_ns != cubic.selected_ns ||
+      strassen.selected_ns != cubic.selected_ns + trial_ns) {
+    fputs("cost policy: Strassen forecast or workspace fallback is wrong\n", stderr);
+    return 1;
+  }
+  const rw_tripartite_profile_t shapes[] = {
+      {.p_ab = 1, .p_ac = 1, .p_bc = 1},
+      {.p_ab = 9, .p_ac = 7, .p_bc = 7},
+      {.p_ab = 10, .p_ac = 10, .p_bc = 10}, /* Cancelling rank-20 EPR triangle. */
+  };
+  for (size_t i = 0; i < sizeof(shapes) / sizeof(*shapes); i++) {
+    const rw_tripartite_profile_t *p = &shapes[i];
+    const uint32_t a = p->p_ab + p->p_ac, b = p->p_ab + p->p_bc, c = p->p_ac + p->p_bc;
+    cubic = strassen = (rw_single_join_forecast_t){.pairwise_ns = UINT64_MAX};
+    rw_consider_tripartite(&cubic, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, a, b, c, p, f64, 0,
+                           UINT64_MAX);
+    rw_consider_tripartite(&strassen, QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO, a, b, c, p, f64,
+                           i == 0 ? 2 : 128, UINT64_MAX);
+    if (strassen.selected != RW_SINGLE_JOIN_TRIPARTITE || strassen.strassen_leaf ||
+        strassen.selected_ns != cubic.selected_ns ||
+        strassen.selected_workspace_bytes != cubic.selected_workspace_bytes) {
+      fputs("cost policy: AUTO reserved a speculative Strassen product\n", stderr);
+      return 1;
+    }
   }
 
   /* The transform at this root is small, but its two bases alone need 278528 bytes. */

@@ -1,6 +1,7 @@
 #include "cli_common.h"
 #include "version.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -29,14 +30,11 @@ void dlx4sop_cli_print_usage(FILE *file, const char *usage,
 }
 
 bool dlx4sop_cli_parse_u32(const char *flag, const char *text, uint32_t *out) {
-  if (text == NULL || text[0] == '-' || text[0] == '\0') {
-    fprintf(stderr, "error: %s must be a non-negative integer\n", flag);
+  uint64_t value;
+  if (!dlx4sop_cli_parse_u64(flag, text, &value)) {
     return false;
   }
-  errno = 0;
-  char *end = NULL;
-  const unsigned long long value = strtoull(text, &end, 10);
-  if (errno != 0 || end == text || *end != '\0' || value > UINT32_MAX) {
+  if (value > UINT32_MAX) {
     fprintf(stderr, "error: %s must be a non-negative integer\n", flag);
     return false;
   }
@@ -45,6 +43,9 @@ bool dlx4sop_cli_parse_u32(const char *flag, const char *text, uint32_t *out) {
 }
 
 bool dlx4sop_cli_parse_u64(const char *flag, const char *text, uint64_t *out) {
+  while (text != NULL && isspace((unsigned char)*text)) {
+    text++;
+  }
   if (text == NULL || text[0] == '-' || text[0] == '\0') {
     fprintf(stderr, "error: %s must be a non-negative integer\n", flag);
     return false;
@@ -52,7 +53,7 @@ bool dlx4sop_cli_parse_u64(const char *flag, const char *text, uint64_t *out) {
   errno = 0;
   char *end = NULL;
   const unsigned long long value = strtoull(text, &end, 10);
-  if (errno != 0 || end == text || *end != '\0') {
+  if (errno != 0 || end == text || *end != '\0' || value > UINT64_MAX) {
     fprintf(stderr, "error: %s must be a non-negative integer\n", flag);
     return false;
   }

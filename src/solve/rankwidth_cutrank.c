@@ -9,6 +9,7 @@
 #include "dlx4sop/residue.h"
 #include "dlx4sop/simd.h"
 #include "rankwidth_internal.h"
+#include "rankwidth_tripartite.h"
 #include "trace.h"
 
 #include <float.h>
@@ -280,8 +281,15 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
     return false;
   }
   const qsop_rankwidth_decomposition_options_t o = normalize_single_decomposition_options(options);
+  const uint32_t crossover = o.strassen_crossover_set ? o.strassen_crossover
+                                                     : rw_strassen_default_crossover(o.precision);
+  if (!rw_strassen_crossover_valid(crossover)) {
+    qsop_set_error(error, "invalid rankwidth Strassen crossover");
+    return false;
+  }
   if (decomposition->single_score_cached && decomposition->cached_single_kernel == o.kernel &&
       decomposition->cached_single_precision == o.precision &&
+      decomposition->cached_single_strassen_crossover == crossover &&
       decomposition->cached_single_even_target_mode == o.even_target_mode &&
       decomposition->cached_single_memory_budget_bytes == o.memory_budget_bytes) {
     *out = (rw_decomposition_score_t){
@@ -299,7 +307,8 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
   }
 
   const size_t value_size = rw_single_value_size(o.precision);
-  uint64_t join_ns = 0U;
+  uint64_t join_ns = 0U, cubic_join_ns = 0U, leaf_ns = 0U;
+  bool may_retry = false;
   if (qsop->nvars == 0U || qsop->nedges == 0U) {
     /* The edge-free product never allocates a DP table. */
     *out = (rw_decomposition_score_t){
@@ -366,11 +375,9 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
     uint64_t workspace_limit;
     if (!rw_single_workspace_limit(o.memory_budget_bytes, live, &workspace_limit)) {
       score.single_feasible = false;
-      score.single_predicted_ns = UINT64_MAX;
     }
     if (node->kind == RW_NODE_LEAF) {
-      score.single_predicted_ns = qsop_saturating_add_u64(
-          score.single_predicted_ns, qsop_saturating_mul_u64(signatures, UINT64_C(35)));
+      leaf_ns = qsop_saturating_add_u64(leaf_ns, qsop_saturating_mul_u64(signatures, UINT64_C(35)));
     } else {
       const uint64_t left_count = rw_binary_signature_bound(cut_ranks[node->left]);
       const uint64_t right_count = rw_binary_signature_bound(cut_ranks[node->right]);
@@ -390,7 +397,8 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
           UINT64_MAX);
       const uint32_t dims[] = {cut_ranks[node->left], cut_ranks[node->right], cut_rank};
       rw_single_join_forecast_t trial = join;
-      rw_consider_tripartite(&trial, o.kernel, dims[0], dims[1], dims[2], 0U, workspace_limit);
+      rw_consider_tripartite(&trial, o.kernel, dims[0], dims[1], dims[2], NULL, o.precision,
+                             crossover, workspace_limit);
       if (trial.selected == RW_SINGLE_JOIN_TRIPARTITE && !trial.feasible) {
         join = trial;
       } else if (trial.selected == RW_SINGLE_JOIN_TRIPARTITE) {
@@ -405,9 +413,13 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
         if (structural_tripartite_profile(adj, qsop->nvars, decomposition->words, shores, dims,
                                           o.even_target_mode, &profile, budget,
                                           require_profile ? error : NULL)) {
-          const uint32_t product_dim = profile.p_ab + profile.p_ac + profile.p_bc + profile.g;
-          rw_consider_tripartite(&join, o.kernel, dims[0], dims[1], dims[2], product_dim,
-                                 workspace_limit);
+          rw_consider_tripartite(&join, o.kernel, dims[0], dims[1], dims[2], &profile, o.precision,
+                                 crossover, workspace_limit);
+          if (join.strassen_leaf) {
+            may_retry = true;
+            rw_consider_tripartite(&trial, o.kernel, dims[0], dims[1], dims[2], &profile,
+                                   o.precision, 0, workspace_limit);
+          }
         } else if (require_profile) {
           ok = false;
           break;
@@ -415,11 +427,10 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
       }
       if (!join.feasible) {
         score.single_feasible = false;
-        score.single_predicted_ns = UINT64_MAX;
       } else if (score.single_feasible) {
-        score.single_predicted_ns =
-            qsop_saturating_add_u64(score.single_predicted_ns, join.selected_ns);
         join_ns = qsop_saturating_add_u64(join_ns, join.selected_ns);
+        cubic_join_ns = qsop_saturating_add_u64(
+            cubic_join_ns, join.strassen_leaf ? trial.selected_ns : join.selected_ns);
       }
       live = qsop_saturating_add_u64(live, join.selected_workspace_bytes);
       if (live_rows != UINT64_MAX) {
@@ -448,6 +459,14 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
   if (!ok) {
     return false;
   }
+  if (may_retry) {
+    /* A rejected final certificate reruns the tree after freeing the first pass.
+     * The cubic pass has the same live tables and no Strassen scratch. */
+    join_ns = qsop_saturating_add_u64(join_ns, cubic_join_ns);
+    leaf_ns = qsop_saturating_add_u64(leaf_ns, leaf_ns);
+  }
+  score.single_predicted_ns =
+      score.single_feasible ? qsop_saturating_add_u64(join_ns, leaf_ns) : UINT64_MAX;
   *out = score;
 
 cache:
@@ -459,6 +478,7 @@ cache:
   decomposition->cached_single_feasible = out->single_feasible;
   decomposition->cached_single_kernel = o.kernel;
   decomposition->cached_single_precision = o.precision;
+  decomposition->cached_single_strassen_crossover = crossover;
   decomposition->cached_single_even_target_mode = o.even_target_mode;
   decomposition->cached_single_memory_budget_bytes = o.memory_budget_bytes;
   decomposition->cached_single_predicted_ns = out->single_predicted_ns;

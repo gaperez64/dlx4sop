@@ -115,6 +115,7 @@ typedef struct qsop_solve_stats {
   uint64_t rankwidth_tripartite_compile_ns;
   uint64_t rankwidth_tripartite_transform_ns;
   uint64_t rankwidth_tripartite_product_ns;
+  uint32_t rankwidth_strassen_crossover;
   uint64_t rankwidth_predicted_solve_ns;
   uint64_t rankwidth_predicted_peak_bytes;
   uint64_t rankwidth_predicted_pairwise_join_events;
@@ -296,6 +297,8 @@ typedef struct qsop_rankwidth_decomposition_options {
   struct qsop_solve_trace *oum_trace;
   bool oum_legacy_score; /* Use the count-table forecast for Oum. */
   uint32_t exact_max_vars; /* Per-component limit for exact. Zero selects 16. */
+  uint32_t strassen_crossover;
+  bool strassen_crossover_set; /* False uses the precision's default. True with zero uses cubic. */
 } qsop_rankwidth_decomposition_options_t;
 
 typedef enum qsop_treewidth_order {
@@ -333,6 +336,8 @@ typedef struct qsop_rankwidth_single_mode_options {
   /* Used by contiguous complex kernels and rankwidth's integer bitset work. Signature-keyed CSR
    * gathers remain scalar because their output writes are scattered. */
   const qsop_simd_vtable_t *simd;
+  uint32_t strassen_crossover;
+  bool strassen_crossover_set; /* False uses the precision's default. True with zero uses cubic. */
 } qsop_rankwidth_single_mode_options_t;
 
 /* Policy for how the branch solver sources a rank decomposition when considering
