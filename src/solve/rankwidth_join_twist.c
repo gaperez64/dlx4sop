@@ -29,14 +29,11 @@ void rw_twist_plan_free(rw_twist_plan_t *plan) {
   *plan = (rw_twist_plan_t){0};
 }
 
-rw_twist_feasibility_t rw_twist_plan_build(uint32_t nvars, const uint64_t *adj,
-                                           const rw_signature_pool_t *pool,
-                                           const uint32_t *left_signatures, size_t left_len,
-                                           const uint32_t *right_signatures, size_t right_len,
-                                           const uint64_t *left_vars, const uint64_t *right_vars,
-                                           const uint64_t *outside, size_t words, bool want_twist,
-                                           uint32_t max_dim, rw_twist_plan_t *plan,
-                                           qsop_error_t *error) {
+rw_twist_feasibility_t
+rw_twist_plan_build(uint32_t nvars, const uint64_t *adj, rw_signature_view_t left, size_t left_len,
+                    rw_signature_view_t right, size_t right_len, const uint64_t *left_vars,
+                    const uint64_t *right_vars, const uint64_t *outside, size_t words,
+                    bool want_twist, uint32_t max_dim, rw_twist_plan_t *plan, qsop_error_t *error) {
   *plan = (rw_twist_plan_t){0};
   if (max_dim > RW_TWIST_MAX_DIM) {
     max_dim = RW_TWIST_MAX_DIM;
@@ -90,9 +87,9 @@ rw_twist_feasibility_t rw_twist_plan_build(uint32_t nvars, const uint64_t *adj,
   plan->c = plan->cross_basis.dim;
 
   for (size_t i = 0; i < left_len + right_len; i++) {
-    const uint32_t signature =
-        i < left_len ? left_signatures[i] : right_signatures[i - left_len];
-    qsop_bitset_copy(masked, rw_signature_bits(pool, signature), words);
+    const uint64_t *bits = i < left_len ? rw_signature_view_bits(left, i)
+                                        : rw_signature_view_bits(right, i - left_len);
+    qsop_bitset_copy(masked, bits, words);
     qsop_bitset_and(masked, outside, words);
     if (!rw_dense_basis_add(&plan->parent_basis, masked, scratch, NULL)) {
       status = RW_TWIST_TOO_LARGE;

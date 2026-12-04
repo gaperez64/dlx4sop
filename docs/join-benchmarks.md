@@ -388,3 +388,84 @@ The forced EPR decomposition used in the floating-point benchmark can
 expose a square product of side `2^(k/2)`. The ablation uses the left-deep
 rank-width route and the default component split, so it never executes
 that join.
+
+### GF(2) indexes for floating tables
+
+On the i7-11850H, `perf record -F 199 -e cycles:u` sampled the first five
+seconds of each baseline solve or the whole solve if it finished sooner.
+The shares below sum samples attributed to signature interning and hash
+index functions. Inline lookup code can also appear under its caller.
+
+| Input | Double | Long double | Other hot code |
+| --- | ---: | ---: | --- |
+| `qaoa-complete-22-p2-exact` | 88% | 56% | Tripartite transforms |
+| `qaoa-dense-22-p2-exact` | 89% | 59% | Tripartite transforms |
+| `qaoa-complete-30-p2-exact` | 61% | 37% | Pair joins and tripartite transforms |
+| `qaoa-dense-34-p1-exact` | 97% | 96% | Walsh-Hadamard transforms |
+| `binary-tree-7-12` | <1% | <1% | Cut-rank calculation (84% in each precision) |
+| EPR k=18 | 47% | 38% | Walsh-Hadamard transforms |
+| EPR k=20 | 43% | 29% | Walsh-Hadamard transforms |
+| EPR k=22 | 24% | 19% | Walsh-Hadamard transforms and reachability in double, plus tripartite transforms in long double |
+
+Pair joins use a cut coordinate to find the first-seen parent row. Twist
+joins scatter in their existing coordinate order. The tripartite path
+keeps signatures and witnesses for the generators, then expands them by
+XOR when a later join needs all rows. Floating tables store witnesses
+without per-row assignment weights. Local signatures are freed with
+their child tables. The dense allocation cap is 1 GiB. Sparse pair joins
+and tables above the cap keep the hashed path.
+
+The default left-deep generator tries the count-table pairing order on
+graphs with at most 64 vertices when the largest table is forecast to
+exceed the cap or a smaller user budget. It uses the new order when it
+fits the configured budget and lowers both the cut rank and predicted
+peak memory. An explicit generator or decomposition file takes priority.
+
+The GCC 16.2.1 release builds ran one solve at a time on logical CPU 4.
+The four HEAD timeouts come from the original benchmark runs with the
+same limits. A disk excludes zero if the magnitude of the printed
+center exceeds the radius after multiplying the radius by `2^(-norm_h/2)`.
+
+```sh
+ulimit -v 6291456
+taskset -c 4 /usr/bin/time -f '%e %M %x' timeout 300 sop-solve \
+    --backend rankwidth --solve-mode single-fourier --single-mode-precision double \
+    --max-vars 4096 --format amplitude input.qsop
+```
+
+| Input | Precision | Before wall (s), `4967f8f` | Before RSS (KiB) | Before excludes zero | After wall (s) | After RSS (KiB) | After excludes zero |
+| --- | --- | ---: | ---: | :---: | ---: | ---: | :---: |
+| `qaoa-complete-22-p2-exact` | double | 300.01 (timeout) | 179,424 | n/a | 2.94 | 454,204 | no |
+| `qaoa-complete-22-p2-exact` | long-double | 300.01 (timeout) | 243,172 | n/a | 6.16 | 716,860 | no |
+| `qaoa-dense-22-p2-exact` | double | 300.01 (timeout) | 200,300 | n/a | 2.91 | 454,136 | no |
+| `qaoa-dense-22-p2-exact` | long-double | 300.01 (timeout) | 260,072 | n/a | 6.01 | 716,776 | no |
+| `qaoa-complete-30-p2-exact` | double | 30.34 (allocation failed) | 4,902,056 | n/a | 0.00 | 3,220 | yes |
+| `qaoa-complete-30-p2-exact` | long-double | 30.82 (allocation failed) | 5,225,328 | n/a | 0.00 | 3,072 | yes |
+| `qaoa-dense-34-p1-exact` | double | 2.91 | 29,924 | no | 0.06 | 15,104 | no |
+| `qaoa-dense-34-p1-exact` | long-double | 2.98 | 37,472 | yes | 0.12 | 22,428 | yes |
+| `binary-tree-7-12` | double | 7.25 | 35,044 | no | 7.16 | 10,436 | no |
+| `binary-tree-7-12` | long-double | 7.25 | 34,956 | no | 7.15 | 10,428 | no |
+| EPR k=18 | double | 0.79 | 67,788 | no | 0.40 | 42,648 | no |
+| EPR k=18 | long-double | 1.25 | 88,828 | no | 0.77 | 62,288 | no |
+| EPR k=20 | double | 3.51 | 265,676 | no | 1.85 | 161,284 | no |
+| EPR k=20 | long-double | 5.27 | 349,316 | no | 3.73 | 233,332 | no |
+| EPR k=22 | double | 16.56 | 1,172,668 | no | 9.63 | 707,680 | no |
+| EPR k=22 | long-double | 20.45 | 1,191,412 | no | 15.13 | 814,484 | no |
+
+All ten solves that finished in both builds printed byte-identical
+amplitudes and error bounds. Their combined wall time fell from 68.22 s
+to 46.00 s. All sixteen completed runs with GF(2) indexing enclosed the
+exact count-table value. Pairing reduced complete-30-p2's cut rank from
+30 to 3 and changed the floating-point summation order. Both disks
+enclosed the exact value and excluded zero.
+
+Explicit generator runs on `qaoa-complete-30-p2-exact` used the same
+limits. The unpaired left-deep order needs 16 GiB for the double value
+planes alone. BEST reached cut rank 7 in both builds.
+
+| Generator | Precision | Before wall (s), `4967f8f` | Before RSS (KiB) | Before excludes zero | After wall (s) | After RSS (KiB) | After excludes zero |
+| --- | --- | ---: | ---: | :---: | ---: | ---: | :---: |
+| `left-deep` | double | 30.34 (allocation failed) | 4,902,056 | n/a | 27.75 (allocation failed) | 5,115,144 | n/a |
+| `left-deep` | long-double | 30.82 (allocation failed) | 5,225,328 | n/a | 28.47 (allocation failed) | 4,983,832 | n/a |
+| `best` | double | 0.01 | 3,616 | yes | 0.01 | 3,068 | yes |
+| `best` | long-double | 0.01 | 3,396 | yes | 0.01 | 3,360 | yes |

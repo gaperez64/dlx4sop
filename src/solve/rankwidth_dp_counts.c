@@ -417,14 +417,6 @@ static uint64_t count_nonzero_entries(const uint64_t *counts, size_t rows, uint3
   return count;
 }
 
-typedef struct rw_count_basis {
-  uint64_t *bits;
-  uint32_t *positions;                 /* inverse solve order, if built */
-  uint32_t pivots[RW_COUNT_MAX_RANK];  /* positions in decreasing solve order */
-  uint32_t rank;
-  uint32_t cap;
-} rw_count_basis_t;
-
 /* Incoming parity is the dot product with the old coordinates. The zero branch
  * projects and inserts a zero bit if the basis grows. The one branch then XORs
  * select in the new coordinates. */
@@ -436,7 +428,7 @@ typedef struct rw_linear_step {
   uint32_t select;
 } rw_linear_step_t;
 
-static uint32_t linear_basis_pivot(const rw_count_basis_t *basis, const uint32_t *order,
+static uint32_t linear_basis_pivot(const rw_coordinate_basis_t *basis, const uint32_t *order,
                                    uint32_t nvars, size_t words, uint32_t pos,
                                    const uint64_t *row) {
   if (basis->positions == NULL) {
@@ -461,41 +453,11 @@ static uint32_t linear_basis_pivot(const rw_count_basis_t *basis, const uint32_t
   return pivot;
 }
 
-static uint32_t count_basis_reduce(const rw_count_basis_t *basis, const uint32_t *order,
-                                   size_t words, uint64_t *row) {
-  uint32_t coord = 0;
-  for (uint32_t i = 0; i < basis->rank; i++) {
-    const uint32_t pivot = order == NULL ? basis->pivots[i] : order[basis->pivots[i]];
-    if (qsop_bitset_get(row, pivot)) {
-      qsop_bitset_xor(row, qsop_bitset_const_row(basis->bits, words, i), words);
-      coord |= UINT32_C(1) << i;
-    }
-  }
-  return coord;
-}
-
-static bool count_basis_reserve(rw_count_basis_t *basis, size_t words) {
-  if (basis->rank < basis->cap) {
-    return true;
-  }
-  if (basis->rank == RW_COUNT_MAX_RANK ||
-      words > SIZE_MAX / (basis->rank + 1U) / sizeof(uint64_t)) {
-    return false;
-  }
-  uint64_t *bits = realloc(basis->bits, (basis->rank + 1U) * words * sizeof(*bits));
-  if (bits == NULL) {
-    return false;
-  }
-  basis->bits = bits;
-  basis->cap++;
-  return true;
-}
-
 /* Pivot on the last nonzero column in solve order. When that column leaves the
  * suffix, its basis vector projects to zero, so projection just drops a bit. */
-static bool linear_basis_step(rw_count_basis_t *basis, const uint64_t *adj, const uint32_t *order,
-                              uint32_t nvars, size_t words, uint32_t pos, const uint64_t *suffix,
-                              uint64_t *row, rw_linear_step_t *step) {
+static bool linear_basis_step(rw_coordinate_basis_t *basis, const uint64_t *adj,
+                              const uint32_t *order, uint32_t nvars, size_t words, uint32_t pos,
+                              const uint64_t *suffix, uint64_t *row, rw_linear_step_t *step) {
   const uint32_t v = order[pos];
   *step = (rw_linear_step_t){.low_mask = UINT32_MAX};
   for (uint32_t i = 0; i < basis->rank; i++) {
@@ -512,12 +474,12 @@ static bool linear_basis_step(rw_count_basis_t *basis, const uint64_t *adj, cons
   for (size_t w = 0; w < words; w++) {
     row[w] = neighbors[w] & suffix[w];
   }
-  step->select = count_basis_reduce(basis, order, words, row);
+  step->select = rw_coordinate_basis_reduce(basis, order, words, row);
   const uint32_t pivot = linear_basis_pivot(basis, order, nvars, words, pos, row);
   if (pivot == pos) {
     return true;
   }
-  if (!count_basis_reserve(basis, words)) {
+  if (!rw_coordinate_basis_reserve(basis, words)) {
     return false;
   }
 
@@ -540,14 +502,14 @@ static bool linear_basis_step(rw_count_basis_t *basis, const uint64_t *adj, cons
   return true;
 }
 
-static bool linear_dense_prepare(rw_count_basis_t *basis, const uint64_t *adj,
+static bool linear_dense_prepare(rw_coordinate_basis_t *basis, const uint64_t *adj,
                                  const uint32_t *order, uint32_t nvars, uint32_t r, size_t words,
                                  uint64_t *suffix, uint64_t *row, rw_linear_table_t *current,
                                  rw_linear_table_t *next, bool *over_budget,
                                  rw_decomposition_score_t *score, qsop_work_budget_t *budget) {
   /* Each cut reaches every row of its span, even if some modular counts cancel.
    * The two buffer capacities therefore fit inside the old count buffers. */
-  const uint64_t row_budget = RW_COUNT_DENSE_BYTES / sizeof(*row) / r;
+  const uint64_t row_budget = RW_COORDINATE_DENSE_BYTES / sizeof(*row) / r;
   size_t caps[2] = {1U, 0U};
   uint32_t insertions = 0;
   *over_budget = false;
@@ -622,7 +584,7 @@ bool rw_linear_count_structure(const qsop_instance_t *qsop,
   }
   uint64_t *adj = rw_adjacency_bitsets_bounded(qsop, words, budget, NULL);
   uint64_t *scratch = calloc(2U * words, sizeof(*scratch));
-  rw_count_basis_t basis = {0};
+  rw_coordinate_basis_t basis = {0};
   rw_decomposition_score_t linear = {0};
   bool over_budget;
   const bool ok =
@@ -638,36 +600,6 @@ bool rw_linear_count_structure(const qsop_instance_t *qsop,
     *score = linear;
   }
   return ok;
-}
-
-/* Try keeping linked groups together when the given order needs too many rows.
- * Pair each vertex with an unplaced neighbor that shares the fewest neighbors. */
-static void linear_pair_order(const uint64_t *adj, const uint32_t *order, uint32_t nvars,
-                              uint32_t *paired) {
-  uint64_t remaining = UINT64_MAX >> (64U - nvars);
-  uint32_t len = 0;
-  for (uint32_t i = 0; i < nvars; i++) {
-    const uint32_t v = order[i];
-    if (!qsop_bitset_get(&remaining, v)) {
-      continue;
-    }
-    qsop_bitset_clear(&remaining, v);
-    paired[len++] = v;
-    uint32_t partner = nvars;
-    uint32_t fewest = UINT32_MAX;
-    for (uint64_t candidates = adj[v] & remaining; candidates != 0; candidates &= candidates - 1U) {
-      const uint32_t u = rw_ctz_u64(candidates);
-      const uint32_t shared = qsop_popcount_u64(adj[v] & adj[u]);
-      if (shared < fewest) {
-        fewest = shared;
-        partner = u;
-      }
-    }
-    if (partner != nvars) {
-      qsop_bitset_clear(&remaining, partner);
-      paired[len++] = partner;
-    }
-  }
 }
 
 static bool count_parity(uint32_t bits) {
@@ -775,7 +707,7 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   rw_signature_pool_t pool = {0};
   rw_linear_table_t current = {0};
   rw_linear_table_t next = {0};
-  rw_count_basis_t basis = {0};
+  rw_coordinate_basis_t basis = {0};
   uint64_t *suffix = calloc(w, sizeof(*suffix));
   uint64_t *zero_bits = calloc(w, sizeof(*zero_bits));
   uint64_t *one_bits = calloc(w, sizeof(*one_bits));
@@ -791,7 +723,7 @@ static bool solve_rankwidth_linear_count_table_mod_once(
                                     &current, &next, &over_budget, NULL, NULL);
   uint32_t paired_order[64];
   if (over_budget && words == 1U) {
-    linear_pair_order(adj, order, qsop->nvars, paired_order);
+    rw_pair_linear_order(adj, order, qsop->nvars, paired_order);
     dense = linear_dense_prepare(&basis, adj, paired_order, qsop->nvars, r, words, suffix,
                                  zero_bits, &current, &next, &over_budget, NULL, NULL);
     if (dense) {
@@ -960,7 +892,7 @@ cleanup:
 static bool count_tree_geometry(const uint64_t *adj, const uint64_t *inside, size_t words,
                                 const rw_count_tree_table_t *left,
                                 const rw_count_tree_table_t *right, rw_count_tree_table_t *out,
-                                rw_count_basis_t *basis, uint64_t *row, rw_join_plan_t *plan) {
+                                rw_coordinate_basis_t *basis, uint64_t *row, rw_join_plan_t *plan) {
   uint32_t lifts[RW_COUNT_MAX_RANK];
   basis->rank = 0;
   for (uint32_t i = 0; i < left->rank + right->rank; i++) {
@@ -969,22 +901,13 @@ static bool count_tree_geometry(const uint64_t *adj, const uint64_t *inside, siz
     for (size_t w = 0; w < words; w++) {
       row[w] = neighbors[w] & ~inside[w];
     }
-    uint32_t reduced = count_basis_reduce(basis, NULL, words, row);
-    uint32_t coord = 0;
-    for (; reduced != 0; reduced &= reduced - 1U) {
-      coord ^= lifts[rw_ctz_u64(reduced)];
+    const uint32_t before = basis->rank;
+    uint32_t coord;
+    if (!rw_coordinate_basis_add(basis, lifts, words, row, &coord)) {
+      return false;
     }
-    uint32_t pivot;
-    if (rw_bitset_first_set_limited(row, words, UINT32_MAX, &pivot)) {
-      if (!count_basis_reserve(basis, words)) {
-        return false;
-      }
-      const uint32_t unit = UINT32_C(1) << basis->rank;
-      basis->pivots[basis->rank] = pivot;
-      lifts[basis->rank] = coord ^ unit;
-      out->generators[basis->rank] = v;
-      qsop_bitset_copy(qsop_bitset_row(basis->bits, words, basis->rank++), row, words);
-      coord = unit;
+    if (basis->rank != before) {
+      out->generators[before] = v;
     }
     if (i < left->rank) {
       plan->pleft[i] = coord;
@@ -1062,7 +985,7 @@ static bool count_tree_mod_once(const qsop_instance_t *qsop,
   if (r > RW_COUNT_TREE_MAX_RESIDUES) {
     return false;
   }
-  const uint64_t limit = RW_COUNT_DENSE_BYTES;
+  const uint64_t limit = RW_COORDINATE_DENSE_BYTES;
   uint64_t live = (uint64_t)decomposition->nnodes * sizeof(rw_count_tree_table_t) +
                   (RW_COUNT_MAX_RANK + 1U) * words * sizeof(uint64_t);
   if (live > limit) {
@@ -1071,7 +994,7 @@ static bool count_tree_mod_once(const qsop_instance_t *qsop,
   const uint64_t start = qsop_trace_begin(trace);
   rw_count_tree_table_t *tables = calloc(decomposition->nnodes, sizeof(*tables));
   uint64_t *row = malloc(words * sizeof(*row));
-  rw_count_basis_t basis = {0};
+  rw_coordinate_basis_t basis = {0};
   uint64_t pairs = 0, signature_pairs = 0, entries = 0, signatures = 0, max_entries = 0, joins = 0;
   uint32_t width = 0;
   bool ok = false;
@@ -1287,29 +1210,24 @@ bool rw_compute_join_transition_sign(uint32_t nvars, const uint64_t *adj, rw_sig
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
   const uint32_t sign = r / 2U;
   uint32_t parity;
-  uint32_t parent_sig = 0;
+  uint32_t *memo = NULL;
   if (plan != NULL && plan->active) {
-    /* Coordinate fast path (audit step 2): O(1) word ops per pair; the full-width intern runs
-     * only once per distinct parent coordinate.  Debug builds cross-check against the cached
-     * half-product, which itself asserts against the original adjacency sweep. */
+    /* The coordinate memo interns each distinct signature once. */
     parity = rw_join_plan_parity(plan, plan_i, plan_j);
     assert(parity == cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep,
                                          right_weight, rw_signature_bits(pool, right_signature),
                                          words, simd));
-    if (!rw_join_plan_parent_signature(plan, pool, rw_join_plan_parent_coord(plan, plan_i, plan_j),
-                                       left_signature, right_signature, outside, scratch_sig,
-                                       words, &parent_sig, error)) {
-      return false;
-    }
+    memo = &plan->sig_memo[rw_join_plan_parent_coord(plan, plan_i, plan_j)];
   } else {
     parity = cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep, right_weight,
                                  rw_signature_bits(pool, right_signature), words, simd);
-    qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, left_signature), words);
-    qsop_bitset_xor_simd(scratch_sig, rw_signature_bits(pool, right_signature), words, simd);
-    qsop_bitset_and_simd(scratch_sig, outside, words, simd);
-    if (!rw_signature_pool_intern(pool, scratch_sig, &parent_sig, error)) {
-      return false;
-    }
+  }
+  const rw_signature_view_t left = {.pool = pool, .ids = &left_signature};
+  const rw_signature_view_t right = {.pool = pool, .ids = &right_signature};
+  uint32_t parent_sig;
+  if (!rw_join_parent_signature(pool, memo, left, 0, right, 0, outside, words, scratch_sig,
+                                &parent_sig, error)) {
+    return false;
   }
   *out = (rw_transition_eval_t){
       .valid = true,

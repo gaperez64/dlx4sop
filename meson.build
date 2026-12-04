@@ -475,7 +475,8 @@ if cc.has_link_argument('-Wl,--wrap=calloc')
     dependencies: dlx4sop_core_dep,
     link_args: ['-Wl,--wrap=calloc', '-Wl,--wrap=malloc',
                 '-Wl,--wrap=rw_join_plan_pair_arrays', '-Wl,--wrap=rw_twist_plan_build',
-                '-Wl,--wrap=rw_tripartite_compile'],
+                '-Wl,--wrap=rw_tripartite_compile', '-Wl,--wrap=rw_complex_slots_rehash',
+                '-Wl,--wrap=rw_complex64_slots_rehash'],
   ), args: files('tests/golden/solve_tripartite_auto.qsop',
                  'tests/golden/solve_tripartite_auto.rwdec'), suite: 'unit')
 endif

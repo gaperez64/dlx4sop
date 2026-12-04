@@ -794,6 +794,36 @@ static uint32_t build_cut_rank_nodes(qsop_rankwidth_decomposition_t *decompositi
   };
   return node;
 }
+/* Try keeping linked groups together when the given order needs too many rows.
+ * Pair each vertex with an unplaced neighbor that shares the fewest neighbors. */
+void rw_pair_linear_order(const uint64_t *adj, const uint32_t *order, uint32_t nvars,
+                          uint32_t *paired) {
+  uint64_t remaining = UINT64_MAX >> (64U - nvars);
+  uint32_t len = 0;
+  for (uint32_t i = 0; i < nvars; i++) {
+    const uint32_t v = order[i];
+    if (!qsop_bitset_get(&remaining, v)) {
+      continue;
+    }
+    qsop_bitset_clear(&remaining, v);
+    paired[len++] = v;
+    uint32_t partner = nvars;
+    uint32_t fewest = UINT32_MAX;
+    for (uint64_t candidates = adj[v] & remaining; candidates != 0; candidates &= candidates - 1U) {
+      const uint32_t u = rw_ctz_u64(candidates);
+      const uint32_t shared = qsop_popcount_u64(adj[v] & adj[u]);
+      if (shared < fewest) {
+        fewest = shared;
+        partner = u;
+      }
+    }
+    if (partner != nvars) {
+      qsop_bitset_clear(&remaining, partner);
+      paired[len++] = partner;
+    }
+  }
+}
+
 static bool fill_left_deep_from_order(qsop_rankwidth_decomposition_t *decomposition,
                                       const uint32_t *order, qsop_work_budget_t *budget,
                                       qsop_error_t *error) {
@@ -2137,6 +2167,48 @@ bool qsop_rankwidth_decomposition_generate_options(
     const qsop_rankwidth_decomposition_options_t *options, qsop_rankwidth_decomposition_t **out,
     qsop_error_t *error) {
   return generate_decomposition(qsop, generator, options, false, NULL, NULL, NULL, out, error);
+}
+
+void rw_decomposition_try_paired_order(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_options_t *options,
+                                       qsop_rankwidth_decomposition_t **tree) {
+  qsop_rankwidth_decomposition_t *original = *tree;
+  const uint64_t rows = rw_binary_signature_bound(original->cached_cutrank_width);
+  const uint64_t table_bytes =
+      rw_single_live_bytes(0, rows, original->words, rw_single_value_size(options->precision));
+  uint64_t limit = RW_COORDINATE_DENSE_BYTES;
+  if (options->memory_budget_bytes != 0) {
+    limit = min_u64(limit, options->memory_budget_bytes);
+  }
+  if (original->words != 1U || table_bytes <= limit) {
+    return;
+  }
+
+  uint64_t *adj = rw_adjacency_bitsets_bounded(qsop, 1, NULL, NULL);
+  if (!adj) {
+    return;
+  }
+  uint32_t order[64], paired[64];
+  if (!rw_extract_left_deep_order(original, order)) {
+    free(adj);
+    return;
+  }
+  rw_pair_linear_order(adj, order, qsop->nvars, paired);
+  free(adj);
+
+  qsop_rankwidth_decomposition_t *candidate = NULL;
+  rw_decomposition_score_t score;
+  if (qsop_rankwidth_decomposition_generate(qsop, QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP, &candidate,
+                                            NULL) &&
+      fill_left_deep_from_order(candidate, paired, NULL, NULL) &&
+      rw_decomposition_single_score(qsop, candidate, options, &score, NULL) &&
+      score.single_feasible && score.cutrank_width < original->cached_cutrank_width &&
+      score.single_peak_bytes < original->cached_single_peak_bytes) {
+    *tree = candidate;
+    qsop_rankwidth_decomposition_free(original);
+  } else {
+    qsop_rankwidth_decomposition_free(candidate);
+  }
 }
 
 bool rw_decomposition_generate_count_best(const qsop_instance_t *qsop,

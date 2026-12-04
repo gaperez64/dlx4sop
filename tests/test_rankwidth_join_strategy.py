@@ -382,6 +382,8 @@ def run_tests(sop_solve, tmp, fault_lib):
     check_dense_profile(sop_solve)
     check_dense_nonzero_pair_limit(sop_solve)
     check_dense_high_parent_rank(sop_solve)
+    check_paired_default(sop_solve, tmp)
+    check_single_coordinate_certificates(sop_solve)
 
     return all_passed
 
@@ -902,6 +904,70 @@ def check_dense_high_parent_rank(sop_solve):
             assert int(fields["rankwidth_cutrank_width"]) == k, fields
             assert Decimal(fields["amplitude_re"]) in (exact, rounded), fields
             assert Decimal(fields["amplitude_im"]) == 0, fields
+
+
+def check_paired_default(sop_solve, tmpdir):
+    k = 25
+    qsop = f"p qsop-sign 4 {2 * k} {k}\nn 0\n"
+    qsop += "".join(f"e {i} {i + k}\n" for i in range(k))
+    args = [sop_solve, "--backend", "rankwidth", "--max-vars", str(2 * k)]
+    exact = subprocess.run(args + ["--solve-mode", "count-table", "--format", "residue-vector", "-"],
+                           input=qsop, text=True, capture_output=True, check=True, timeout=30)
+    c0, c1, c2, c3 = map(int, next(line for line in exact.stdout.splitlines()
+                                  if line.startswith("counts ")).split()[1:])
+    single = args + ["--solve-mode", "single-fourier", "--format", "stats"]
+    for precision in ("double", "long-double"):
+        result = subprocess.run(single + ["--single-mode-precision", precision, "-"],
+                                input=qsop, text=True, capture_output=True, check=True, timeout=30)
+        fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+        assert fields["rankwidth_cutrank_width"] == "1", fields
+        re, im = Decimal(fields["amplitude_re"]), Decimal(fields["amplitude_im"])
+        radius = Decimal(fields["numeric_error_bound"])
+        assert (re - (c0 - c2))**2 + (im - (c1 - c3))**2 <= radius**2, fields
+
+    result = subprocess.run(single + ["--rankwidth-generate", "left-deep", "--trace", "csv",
+                                      "--rankwidth-dump-only", str(tmpdir / "left-deep.rwdec"), "-"],
+                            input=qsop, text=True, capture_output=True, check=True, timeout=30)
+    assert f"rankwidth.cutrank_width_probe,0,{k}," in result.stderr, result.stderr
+
+
+def check_single_coordinate_certificates(sop_solve):
+    rng = random.Random(2179)
+    graphs = []
+    for n in range(7, 16, 2):
+        edges = [(i, j) for i in range(n) for j in range(i + 1, n)
+                 if rng.randrange(3) == 0]
+        graphs.append((n, edges, [rng.randrange(4) for _ in range(n)], rng.randrange(4)))
+    # Cancellation and coincident signatures. The high-numbered endpoints span a second word.
+    graphs.append((8, [(0, 1), (2, 1), (3, 5), (5, 6), (0, 7)], [0] * 8, 1))
+    graphs.append((70, [(i, i + 1) for i in range(69)] + [(0, 67), (3, 69)],
+                   [i % 4 for i in range(70)], 2))
+    args = [sop_solve, "--backend", "rankwidth", "--rankwidth-generate", "balanced",
+            "--max-vars", "70"]
+
+    def solve(qsop, *options):
+        return subprocess.run(args + list(options) + ["-"], input=qsop, text=True,
+                              capture_output=True, check=True, timeout=30).stdout
+
+    for n, edges, unary, constant in graphs:
+        qsop = "\n".join([f"p qsop-sign 4 {n} {len(edges)}", "n 0", f"cst {constant}",
+                          *(f"u {i} {a}" for i, a in enumerate(unary)),
+                          *(f"e {i} {j}" for i, j in edges), ""])
+        counts = solve(qsop, "--solve-mode", "count-table", "--format", "residue-vector")
+        c0, c1, c2, c3 = map(int, next(line for line in counts.splitlines()
+                                      if line.startswith("counts ")).split()[1:])
+        exact_re, exact_im = c0 - c2, c1 - c3
+        for precision in ("double", "long-double"):
+            for kernel in ("auto", "pairwise", "materialized", "dense", "twist", "tripartite"):
+                result = solve(qsop, "--solve-mode", "single-fourier", "--format", "amplitude",
+                               "--single-mode-precision", precision,
+                               "--rankwidth-single-kernel", kernel)
+                fields = dict(line.split(": ", 1) for line in result.splitlines())
+                re = Decimal(fields["amplitude_re"])
+                im = Decimal(fields["amplitude_im"])
+                radius = Decimal(fields["numeric_error_bound"])
+                assert radius.is_finite() and (re - exact_re)**2 + (im - exact_im)**2 <= radius**2, (
+                    n, precision, kernel, exact_re, exact_im, fields)
 
 
 def main():

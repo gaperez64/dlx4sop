@@ -130,8 +130,9 @@ static int test_factorization(uint64_t *state) {
 
     rw_twist_plan_t plan = {0};
     const rw_twist_feasibility_t status = rw_twist_plan_build(
-        nvars, adj, &pool, left_signatures, TP_ASSIGNMENTS, right_signatures, TP_ASSIGNMENTS,
-        &left_vars, &right_vars, &outside, words, true, RW_TWIST_MAX_DIM, &plan, &error);
+        nvars, adj, (rw_signature_view_t){.pool = &pool, .ids = left_signatures}, TP_ASSIGNMENTS,
+        (rw_signature_view_t){.pool = &pool, .ids = right_signatures}, TP_ASSIGNMENTS, &left_vars,
+        &right_vars, &outside, words, true, RW_TWIST_MAX_DIM, &plan, &error);
     if (status != RW_TWIST_FEASIBLE) {
       fprintf(stderr, "factorization: plan build refused (status %d) at nvars=%" PRIu32 "\n",
               (int)status, nvars);
@@ -200,9 +201,11 @@ static int test_factorization(uint64_t *state) {
 
     /* Untwisted build: no cross basis, no generators. */
     rw_twist_plan_t even_plan = {0};
-    if (rw_twist_plan_build(nvars, adj, &pool, left_signatures, TP_ASSIGNMENTS, right_signatures,
-                            TP_ASSIGNMENTS, &left_vars, &right_vars, &outside, words, false,
-                            RW_TWIST_MAX_DIM, &even_plan, &error) != RW_TWIST_FEASIBLE) {
+    if (rw_twist_plan_build(
+            nvars, adj, (rw_signature_view_t){.pool = &pool, .ids = left_signatures},
+            TP_ASSIGNMENTS, (rw_signature_view_t){.pool = &pool, .ids = right_signatures},
+            TP_ASSIGNMENTS, &left_vars, &right_vars, &outside, words, false, RW_TWIST_MAX_DIM,
+            &even_plan, &error) != RW_TWIST_FEASIBLE) {
       fprintf(stderr, "factorization: even-mode plan build refused\n");
       rc = 1;
     } else if (even_plan.c != 0 || even_plan.gen_vertex != NULL) {
@@ -422,9 +425,10 @@ static int test_too_large(void) {
   rw_twist_plan_t plan = {0};
   if (rc == 0) {
     /* Crossing rank is 3 > max_dim = 2: must refuse while building the cross basis. */
-    const rw_twist_feasibility_t status =
-        rw_twist_plan_build(nvars, adj, &pool, left_signatures, 3U, right_signatures, 1U,
-                            &left_vars, &right_vars, &outside, words, true, 2U, &plan, &error);
+    const rw_twist_feasibility_t status = rw_twist_plan_build(
+        nvars, adj, (rw_signature_view_t){.pool = &pool, .ids = left_signatures}, 3U,
+        (rw_signature_view_t){.pool = &pool, .ids = right_signatures}, 1U, &left_vars, &right_vars,
+        &outside, words, true, 2U, &plan, &error);
     if (status != RW_TWIST_TOO_LARGE) {
       fprintf(stderr, "too-large: crossing-rank cap not enforced (status %d)\n", (int)status);
       rc = 1;
@@ -433,9 +437,10 @@ static int test_too_large(void) {
   }
   if (rc == 0) {
     /* c = 3 and the three left signatures span 3 parent dimensions: p + c = 6 > 5. */
-    const rw_twist_feasibility_t status =
-        rw_twist_plan_build(nvars, adj, &pool, left_signatures, 3U, right_signatures, 1U,
-                            &left_vars, &right_vars, &outside, words, true, 5U, &plan, &error);
+    const rw_twist_feasibility_t status = rw_twist_plan_build(
+        nvars, adj, (rw_signature_view_t){.pool = &pool, .ids = left_signatures}, 3U,
+        (rw_signature_view_t){.pool = &pool, .ids = right_signatures}, 1U, &left_vars, &right_vars,
+        &outside, words, true, 5U, &plan, &error);
     if (status != RW_TWIST_TOO_LARGE) {
       fprintf(stderr, "too-large: joint p+c cap not enforced (status %d)\n", (int)status);
       rc = 1;
@@ -444,9 +449,10 @@ static int test_too_large(void) {
   }
   if (rc == 0) {
     /* The same geometry fits a cap of 6. */
-    const rw_twist_feasibility_t status =
-        rw_twist_plan_build(nvars, adj, &pool, left_signatures, 3U, right_signatures, 1U,
-                            &left_vars, &right_vars, &outside, words, true, 6U, &plan, &error);
+    const rw_twist_feasibility_t status = rw_twist_plan_build(
+        nvars, adj, (rw_signature_view_t){.pool = &pool, .ids = left_signatures}, 3U,
+        (rw_signature_view_t){.pool = &pool, .ids = right_signatures}, 1U, &left_vars, &right_vars,
+        &outside, words, true, 6U, &plan, &error);
     if (status != RW_TWIST_FEASIBLE || plan.c != 3U || plan.p != 3U) {
       fprintf(stderr,
               "too-large: feasible geometry refused (status %d, p=%" PRIu32 ", c=%" PRIu32 ")\n",
@@ -584,15 +590,16 @@ static int test_wide_profile(void) {
   }
   rw_signature_pool_t pool = {.bits = rows, .words = 1};
   rw_join_plan_t plan = {0};
-  if (!rw_single_join_geometry(&pool, lsigs, lassign, 1U << 12, false, rsigs, 1U << 11, false,
-                               &outside, &plan) ||
+  if (!rw_single_join_geometry((rw_signature_view_t){.pool = &pool, .ids = lsigs}, lassign,
+                               1U << 12, false, (rw_signature_view_t){.pool = &pool, .ids = rsigs},
+                               1U << 11, false, &outside, &plan) ||
       !plan.active || plan.pdim != 23) {
     return 1;
   }
   const rw_tripartite_profile_t profile =
       rw_tripartite_profile(plan.ldim, plan.rdim, plan.pdim, plan.pleft, plan.pright, plan.brow);
   if (profile.r_c != 23 || profile.p_ac != 12 || profile.p_bc != 11 ||
-      !rw_join_plan_pair_arrays(&plan, NULL) || plan.active) {
+      !rw_join_plan_pair_arrays(&plan, RW_DENSE_REFERENCE_MAX_DIM, NULL) || plan.active) {
     fputs("rank-23 profile or extrinsic fallback failed\n", stderr);
     return 1;
   }

@@ -2514,6 +2514,10 @@ int main(int argc, char **argv) {
         };
         ok = qsop_rankwidth_decomposition_generate_options(
             qsop, rankwidth_generator, &decomposition_options, &single_mode_decomposition, &error);
+        if (ok && !rankwidth_generator_set) {
+          rw_decomposition_try_paired_order(qsop, &decomposition_options,
+                                            &single_mode_decomposition);
+        }
       }
       qsop_trace_emit_elapsed(trace_ptr, "rankwidth.decomposition_generation", 0, qsop->nvars,
                               decomposition_start);
