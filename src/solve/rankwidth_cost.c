@@ -4,6 +4,7 @@
  * different algorithms. */
 #include "../core/qsop_internal.h"
 #include "rankwidth_internal.h"
+#include "rankwidth_tripartite.h"
 
 #include <limits.h>
 
@@ -260,9 +261,42 @@ rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel, uint64_t left_ent
   return out;
 }
 
+/* Product-only fit to the pinned square and inner-tiled sweeps in join-benchmarks.md. */
+static uint64_t tripartite_product_ps(size_t side, bool f64) {
+  if (f64) {
+    return side < 256 ? 240 : side == 256 ? 305 : side == 512 ? 350 : 365;
+  }
+  return side < 512 ? 4350 : side == 512 ? 4450 : 4540;
+}
+
+uint64_t rw_tripartite_product_ns(size_t side, size_t inner, uint64_t products, size_t leaf,
+                                  qsop_rankwidth_single_precision_t precision) {
+  const bool f64 = precision == QSOP_RANKWIDTH_SINGLE_PRECISION_F64;
+  if (!leaf) {
+    if (side == 1) {
+      return 9 * products; /* Keep the preexisting estimate for the skinny products. */
+    }
+    const uint64_t ps = tripartite_product_ps(side, f64) + (inner > side ? (f64 ? 20 : 150) : 0);
+    return (products * ps + 999) / 1000;
+  }
+  uint64_t tile_ps = tripartite_product_ps(leaf, f64) * leaf * leaf * leaf;
+  for (size_t h = leaf; h < side; h *= 2) {
+    const size_t n = 2 * h;
+    const uint64_t combine_ns = f64 ? (n < 256 ? 11 + n / 32 : 10 + n / 13)
+                                    : (n < 256 ? 55 + n / 2 : 65 + n * 2 / 5);
+    tile_ps = 7 * tile_ps + 1000 * combine_ns * h * h;
+  }
+  if (inner > side) {
+    tile_ps += 1000 * (f64 ? 4 : 12 + side / 16) * side * side;
+  }
+  return (tile_ps * (products / ((uint64_t)side * side * side)) + 999) / 1000;
+}
+
 void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
                             qsop_rankwidth_single_kernel_t kernel, uint32_t a, uint32_t b,
-                            uint32_t c, uint32_t product_dim, uint64_t workspace_limit) {
+                            uint32_t c, const rw_tripartite_profile_t *profile,
+                            qsop_rankwidth_single_precision_t precision, size_t crossover,
+                            uint64_t workspace_limit) {
   const bool force = kernel == QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE;
   if (a > RW_DENSE_REFERENCE_MAX_DIM || b > RW_DENSE_REFERENCE_MAX_DIM ||
       c > RW_DENSE_REFERENCE_MAX_DIM) {
@@ -272,28 +306,53 @@ void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
   const uint64_t states = left + right + parent;
   const uint64_t d = (uint64_t)a + b + c + 1U;
   const uint64_t square = d * d;
-  /* Controlled f64 central joins: compile p90 at k = 3..22, transform and
-   * product medians at k = 8..22. */
-  uint64_t ns = RW_COST_JOIN_FIXED_NS + square * square / 4U + square * states / 135U;
-  ns = add_cost(ns, 9U, pow2_saturating(product_dim));
+  const uint64_t limit =
+      force ? workspace_limit : min_u64(workspace_limit, RW_TWIST_AUTO_MAX_BYTES);
+  /* The gate list and product scratch coexist. On a tight budget use the cubic product. */
+  uint64_t bytes = UINT64_C(32768) + 20U * square;
+  size_t leaf = 0, scratch = 0;
+  uint64_t product_ns = 0;
+  if (profile) {
+    const uint64_t products = pow2_saturating(
+        profile->p_ab + profile->p_ac + profile->p_bc + profile->g);
+    const size_t inner = (size_t)1 << profile->p_ab;
+    const size_t side =
+        rw_strassen_side((size_t)1 << profile->p_ac, inner, (size_t)1 << profile->p_bc);
+    product_ns = rw_tripartite_product_ns(side, inner, products, 0, precision);
+    /* A rejected product adds a full cubic product. AUTO uses cubic directly. */
+    if (force && crossover >= 2 && bytes <= limit) {
+      uint64_t fastest = product_ns;
+      for (size_t trial = crossover / 2; trial < side; trial *= 2) {
+        const uint64_t ns = rw_tripartite_product_ns(side, inner, products, trial, precision);
+        const size_t needed =
+            rw_strassen_workspace(side, inner, trial, rw_single_value_size(precision));
+        if (ns < fastest && needed <= limit - bytes) {
+          fastest = ns;
+          leaf = trial;
+          scratch = needed;
+        }
+      }
+      if (leaf) {
+        product_ns = qsop_saturating_add_u64(product_ns, fastest);
+      }
+    }
+  }
+  bytes += scratch;
+  /* Controlled f64 central joins: compile p90 at k = 3..22 and transform medians at k = 8..22. */
+  uint64_t ns = RW_COST_JOIN_FIXED_NS + square * square / 4U + square * states / 135U + product_ns;
   ns = add_cost(ns, 192U, states);
   forecast->tripartite_ns = ns;
   if (!force && kernel != QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO) {
     return;
   }
 
-  /* Geometry and compilation use fixed stack scratch. The gate list survives
-   * into the contraction, which transforms the child planes in place. */
-  const uint64_t gates = 20U * square;
-  const uint64_t bytes = UINT64_C(32768) + gates;
-  const uint64_t limit =
-      force ? workspace_limit : min_u64(workspace_limit, RW_TWIST_AUTO_MAX_BYTES);
   const bool feasible = bytes <= limit;
   if (force || (feasible && ns < forecast->pairwise_ns &&
                 (!forecast->twist_feasible || ns < forecast->twist_ns))) {
     forecast->selected = RW_SINGLE_JOIN_TRIPARTITE;
     forecast->selected_ns = ns;
     forecast->selected_workspace_bytes = bytes;
+    forecast->strassen_leaf = leaf;
     forecast->feasible = feasible;
   }
 }

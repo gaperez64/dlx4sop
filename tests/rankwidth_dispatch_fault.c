@@ -8,6 +8,20 @@
 #include "rankwidth_internal.h"
 
 extern void *__libc_calloc(size_t count, size_t size);
+extern void *__libc_malloc(size_t size);
+
+void *malloc(size_t size) {
+  const char *scratch = (size == 4128768 || size == 3145728)
+                            ? getenv("DLX_TEST_FAIL_RW_STRASSEN_SCRATCH")
+                            : NULL;
+  if (scratch != NULL && size == strtoul(scratch, NULL, 10)) {
+    static const char message[] = "injected Strassen scratch allocation failure\n";
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1U);
+    errno = ENOMEM;
+    return NULL;
+  }
+  return __libc_malloc(size);
+}
 
 void *calloc(size_t count, size_t size) {
   const char *forecast =

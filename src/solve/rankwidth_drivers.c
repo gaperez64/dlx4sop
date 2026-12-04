@@ -195,12 +195,39 @@ bool qsop_solve_rankwidth_mode_trace_stats(const qsop_instance_t *qsop,
   return qsop_solve_rankwidth_options_mode_trace_stats(qsop, decomposition, max_vars, mode, NULL,
                                                        out, stats, trace, error);
 }
-bool qsop_solve_rankwidth_single_mode_options(const qsop_instance_t *qsop,
-                                              const qsop_rankwidth_decomposition_t *decomposition,
-                                              uint32_t max_vars, uint32_t target_mode,
-                                              const qsop_rankwidth_single_mode_options_t *options,
-                                              qsop_amplitude_t *out, qsop_solve_stats_t *stats,
-                                              qsop_solve_trace_t *trace, qsop_error_t *error) {
+static bool configure_strassen(const qsop_rankwidth_single_mode_options_t *options,
+                               qsop_rankwidth_single_precision_t precision, uint32_t *crossover,
+                               qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                               qsop_error_t *error) {
+  *crossover = options->strassen_crossover_set ? options->strassen_crossover
+                                             : rw_strassen_default_crossover(precision);
+  if (!rw_strassen_crossover_valid(*crossover)) {
+    qsop_set_error(error, "invalid rankwidth Strassen crossover");
+    return false;
+  }
+  if (stats) {
+    stats->rankwidth_strassen_crossover = *crossover;
+  }
+  qsop_trace_emit(trace, "rankwidth.strassen_crossover", 0, *crossover, 0);
+  return true;
+}
+
+static bool rankwidth_certificate_excludes_zero(const qsop_amplitude_t *amp, uint64_t norm_h) {
+  long double re, im;
+  if (!qsop_amplitude_normalized(amp, norm_h, &re, &im) ||
+      (amp->re && !isnormal(re)) || (amp->im && !isnormal(im))) {
+    return false;
+  }
+  const long double norm = ldexpl(fabsl(amp->re) + fabsl(amp->im), amp->scale_exp2);
+  /* Leave room for rounding the norm and for the CLI's normalization and printing. */
+  return isnormal(norm) && amp->numeric_error_bound < norm * (1 - 64 * LDBL_EPSILON);
+}
+
+static bool solve_rankwidth_single_mode(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    uint32_t max_vars, uint32_t target_mode, const qsop_rankwidth_single_mode_options_t *options,
+    qsop_rankwidth_single_precision_t precision, qsop_amplitude_t *out, qsop_solve_stats_t *stats,
+    qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (stats != NULL) {
     *stats = (qsop_solve_stats_t){0};
   }
@@ -223,6 +250,10 @@ bool qsop_solve_rankwidth_single_mode_options(const qsop_instance_t *qsop,
   }
   const qsop_rankwidth_single_mode_options_t o =
       options != NULL ? *options : (qsop_rankwidth_single_mode_options_t){0};
+  uint32_t crossover;
+  if (!configure_strassen(&o, precision, &crossover, stats, trace, error)) {
+    return false;
+  }
   if (qsop->nvars > max_vars) {
     bool handled = false;
     if (!rankwidth_try_qpf_single(qsop, decomposition, target_mode, o.qpf_max_terms, &handled,
@@ -249,22 +280,58 @@ bool qsop_solve_rankwidth_single_mode_options(const qsop_instance_t *qsop,
     }
   }
 
-  long double re = 0.0L;
-  long double im = 0.0L;
-  long double numeric_error_bound = 0.0L;
-  int scale_exp2 = 0;
-  const bool ok = rw_solve_single_mode_once(
-      qsop, decomposition, adj, target_mode, &scale_exp2, &re, &im, &numeric_error_bound, o.kernel,
-      o.materialize_join_max_pairs, o.memory_budget_bytes, stats, trace, error);
-  free(adj);
-  if (!ok) {
-    return false;
+  qsop_solve_stats_t initial_stats;
+  if (stats) {
+    initial_stats = *stats;
   }
-  out->re = re;
-  out->im = im;
-  out->scale_exp2 = scale_exp2;
-  out->numeric_error_bound = numeric_error_bound;
-  return true;
+  bool ok;
+  for (;;) {
+    qsop_amplitude_t amplitude = {0};
+    int scale_exp2 = 0;
+    bool used_strassen = false;
+    if (precision == QSOP_RANKWIDTH_SINGLE_PRECISION_F64) {
+      ok = rw_solve_single_mode_once_f64(
+          qsop, decomposition, adj, target_mode, &scale_exp2, &amplitude.re, &amplitude.im,
+          &amplitude.numeric_error_bound, o.kernel, o.materialize_join_max_pairs,
+          o.memory_budget_bytes, crossover, &used_strassen, o.simd, stats, trace, error);
+    } else {
+      ok = rw_solve_single_mode_once(
+          qsop, decomposition, adj, target_mode, &scale_exp2, &amplitude.re, &amplitude.im,
+          &amplitude.numeric_error_bound, o.kernel, o.materialize_join_max_pairs,
+          o.memory_budget_bytes, crossover, &used_strassen, stats, trace, error);
+    }
+    if (!ok) {
+      break;
+    }
+    amplitude.scale_exp2 = scale_exp2;
+    if (!used_strassen || rankwidth_certificate_excludes_zero(&amplitude, qsop->norm_h)) {
+      *out = amplitude;
+      break;
+    }
+    qsop_trace_emit(trace, "rankwidth.strassen_certificate_retry", 0, crossover, 0);
+    crossover = 0;
+    if (stats) {
+      /* Keep the work timings from both passes and report the retry's join counts. */
+      initial_stats.rankwidth_tripartite_coordinate_ns = stats->rankwidth_tripartite_coordinate_ns;
+      initial_stats.rankwidth_tripartite_compile_ns = stats->rankwidth_tripartite_compile_ns;
+      initial_stats.rankwidth_tripartite_transform_ns = stats->rankwidth_tripartite_transform_ns;
+      initial_stats.rankwidth_tripartite_product_ns = stats->rankwidth_tripartite_product_ns;
+      *stats = initial_stats;
+    }
+  }
+  free(adj);
+  return ok;
+}
+
+bool qsop_solve_rankwidth_single_mode_options(const qsop_instance_t *qsop,
+                                              const qsop_rankwidth_decomposition_t *decomposition,
+                                              uint32_t max_vars, uint32_t target_mode,
+                                              const qsop_rankwidth_single_mode_options_t *options,
+                                              qsop_amplitude_t *out, qsop_solve_stats_t *stats,
+                                              qsop_solve_trace_t *trace, qsop_error_t *error) {
+  return solve_rankwidth_single_mode(qsop, decomposition, max_vars, target_mode, options,
+                                      QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE, out, stats,
+                                      trace, error);
 }
 bool qsop_solve_rankwidth_single_mode(const qsop_instance_t *qsop,
                                       const qsop_rankwidth_decomposition_t *decomposition,
@@ -279,70 +346,9 @@ bool qsop_solve_rankwidth_single_mode_f64_options(
     uint32_t max_vars, uint32_t target_mode, const qsop_rankwidth_single_mode_options_t *options,
     qsop_amplitude_t *out, qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
     qsop_error_t *error) {
-  if (stats != NULL) {
-    *stats = (qsop_solve_stats_t){0};
-  }
-  if (out == NULL) {
-    qsop_set_error(error, "internal error: null amplitude result pointer");
-    return false;
-  }
-  *out = (qsop_amplitude_t){0};
-  if (qsop == NULL || decomposition == NULL) {
-    qsop_set_error(error, "internal error: null rankwidth solve argument");
-    return false;
-  }
-  if (qsop->r == 0) {
-    qsop_set_error(error, "internal error: QSOP instance has a zero modulus");
-    return false;
-  }
-  if (qsop->nvars != decomposition->nvars) {
-    qsop_set_error(error, "rankwidth decomposition variable count does not match QSOP");
-    return false;
-  }
-  const qsop_rankwidth_single_mode_options_t o =
-      options != NULL ? *options : (qsop_rankwidth_single_mode_options_t){0};
-  if (qsop->nvars > max_vars) {
-    bool handled = false;
-    if (!rankwidth_try_qpf_single(qsop, decomposition, target_mode, o.qpf_max_terms, &handled,
-                                  out, stats, error)) {
-      return false;
-    }
-    if (handled) {
-      return true;
-    }
-    qsop_set_error(error,
-                   "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
-                   qsop->nvars);
-    return false;
-  }
-  if (!rw_record_decomposition_diagnostics(qsop, decomposition, stats, trace, error)) {
-    return false;
-  }
-
-  uint64_t *adj = NULL;
-  if (qsop->nedges != 0) {
-    adj = rw_adjacency_bitsets(qsop, decomposition->words, error);
-    if (adj == NULL) {
-      return false;
-    }
-  }
-
-  long double re = 0.0L;
-  long double im = 0.0L;
-  long double numeric_error_bound = 0.0L;
-  int scale_exp2 = 0;
-  const bool ok = rw_solve_single_mode_once_f64(
-      qsop, decomposition, adj, target_mode, &scale_exp2, &re, &im, &numeric_error_bound, o.kernel,
-      o.materialize_join_max_pairs, o.memory_budget_bytes, o.simd, stats, trace, error);
-  free(adj);
-  if (!ok) {
-    return false;
-  }
-  out->re = re;
-  out->im = im;
-  out->scale_exp2 = scale_exp2;
-  out->numeric_error_bound = numeric_error_bound;
-  return true;
+  return solve_rankwidth_single_mode(qsop, decomposition, max_vars, target_mode, options,
+                                      QSOP_RANKWIDTH_SINGLE_PRECISION_F64, out, stats, trace,
+                                      error);
 }
 bool qsop_solve_rankwidth_single_mode_f64(const qsop_instance_t *qsop,
                                           const qsop_rankwidth_decomposition_t *decomposition,

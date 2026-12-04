@@ -132,6 +132,90 @@ static bool test_best_work_budget(void) {
   return passed;
 }
 
+static bool test_best_strassen_retry_score(void) {
+  /* The rank-16 EPR triangle from the certificate retry smoke test. */
+  enum { k = 16, n = 3 * k, nnodes = 2 * n - 1 };
+  uint32_t u[n / 2], v[n / 2];
+  for (uint32_t i = 0; i < k / 2; i++) {
+    u[3 * i] = i;
+    v[3 * i] = k + i;
+    u[3 * i + 1] = k / 2 + i;
+    v[3 * i + 1] = 2 * k + i;
+    u[3 * i + 2] = k + k / 2 + i;
+    v[3 * i + 2] = 2 * k + k / 2 + i;
+  }
+  const qsop_instance_t qsop = {
+      .r = 1U << 24, .nvars = n, .nedges = n / 2, .edge_u = u, .edge_v = v};
+  rw_node_t nodes[nnodes];
+  uint64_t shores[nnodes];
+  uint32_t postorder[nnodes], next = 0;
+  for (uint32_t var = 0; var < n; var++) {
+    if (var == 2 * k) {
+      nodes[next] = (rw_node_t){.kind = RW_NODE_JOIN, .left = 2 * k - 2, .right = next - 1};
+      shores[next] = shores[2 * k - 2] | shores[next - 1];
+      next++;
+    }
+    const uint32_t leaf = next++;
+    nodes[leaf] = (rw_node_t){.kind = RW_NODE_LEAF, .var = var};
+    shores[leaf] = UINT64_C(1) << var;
+    if (var != 0 && var != k) {
+      nodes[next] = (rw_node_t){.kind = RW_NODE_JOIN, .left = leaf - 1, .right = leaf};
+      shores[next] = shores[leaf - 1] | shores[leaf];
+      next++;
+    }
+  }
+  for (uint32_t i = 0; i < nnodes; i++) {
+    postorder[i] = i;
+  }
+  qsop_rankwidth_decomposition_t tree = {.nvars = n,
+                                         .nnodes = nnodes,
+                                         .root = nnodes - 1,
+                                         .words = 1,
+                                         .nodes = nodes,
+                                         .node_vars = shores,
+                                         .postorder = postorder,
+                                         .postorder_len = nnodes};
+  qsop_rankwidth_decomposition_options_t options = {
+      .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE,
+      .precision = QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+      .strassen_crossover_set = true,
+  };
+  const rw_tripartite_profile_t profile = {.p_ab = k / 2, .p_ac = k / 2, .p_bc = k / 2};
+  rw_single_join_forecast_t cubic_join = {0}, strassen_join = {0};
+  rw_consider_tripartite(&cubic_join, options.kernel, k, k, k, &profile, options.precision, 0,
+                         UINT64_MAX);
+  rw_consider_tripartite(&strassen_join, options.kernel, k, k, k, &profile, options.precision, 128,
+                         UINT64_MAX);
+
+  rw_decomposition_score_t cubic, strassen, tight;
+  qsop_error_t error = {0};
+  if (!rw_decomposition_single_score(&qsop, &tree, &options, &cubic, &error)) {
+    fprintf(stderr, "cubic tree score failed: %s\n", error.message);
+    return false;
+  }
+  const uint64_t cubic_join_ns = tree.cached_single_predicted_join_ns;
+  const uint64_t extra_ns = strassen_join.selected_ns - cubic_join.selected_ns;
+  const uint64_t scratch =
+      strassen_join.selected_workspace_bytes - cubic_join.selected_workspace_bytes;
+  options.strassen_crossover = 128;
+  const bool retry_charged =
+      rw_decomposition_single_score(&qsop, &tree, &options, &strassen, &error) &&
+      cubic.single_feasible && strassen_join.strassen_leaf && strassen.single_feasible &&
+      tree.cached_single_predicted_join_ns == 2 * cubic_join_ns + extra_ns &&
+      strassen.single_predicted_ns == 2 * cubic.single_predicted_ns + extra_ns &&
+      strassen.single_peak_bytes == cubic.single_peak_bytes + scratch;
+  options.memory_budget_bytes = cubic.single_peak_bytes;
+  const bool cubic_only = rw_decomposition_single_score(&qsop, &tree, &options, &tight, &error) &&
+                          tight.single_feasible &&
+                          tight.single_peak_bytes == cubic.single_peak_bytes &&
+                          tight.single_predicted_ns == cubic.single_predicted_ns;
+  if (!retry_charged || !cubic_only) {
+    fprintf(stderr, "expected BEST to price a full cubic retry within the Strassen peak: %s\n",
+            error.message);
+  }
+  return retry_charged && cubic_only;
+}
+
 static bool test_dispatch_work_budget(void) {
   enum { n = 7, edges = 10 };
   uint32_t u[edges] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 5};
@@ -464,7 +548,7 @@ static bool test_best_keeps_incumbent_on_optional_failure(bool fail_profile) {
 int main(void) {
   if (!test_sparse_fill_exhaustion() || !test_best_work_budget() || !test_dispatch_work_budget() ||
       !test_exact_work_budget() || !test_oum_separator_work_budget() ||
-      !test_dh_simple_adjacency()) {
+      !test_dh_simple_adjacency() || !test_best_strassen_retry_score()) {
     return 1;
   }
 #ifdef TEST_WRAP_ALLOC

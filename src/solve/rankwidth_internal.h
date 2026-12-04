@@ -83,6 +83,7 @@ struct qsop_rankwidth_decomposition {
   bool cached_single_feasible;
   qsop_rankwidth_single_kernel_t cached_single_kernel;
   qsop_rankwidth_single_precision_t cached_single_precision;
+  size_t cached_single_strassen_crossover;
   bool cached_single_even_target_mode;
   uint64_t cached_single_memory_budget_bytes;
   uint64_t cached_single_predicted_ns;
@@ -290,6 +291,7 @@ typedef struct rw_single_join_forecast {
   uint64_t pairwise_workspace_bytes;
   uint64_t twist_workspace_bytes;
   uint64_t selected_workspace_bytes;
+  size_t strassen_leaf;
   uint64_t dense_pairs;
   uint64_t twist_ops;
   uint64_t left_entries;
@@ -471,6 +473,14 @@ static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t prec
                                                                   : sizeof(double);
 }
 
+static inline bool rw_strassen_crossover_valid(uint32_t crossover) {
+  return crossover == 0 || (crossover >= 2 && crossover <= 4096 &&
+                           (crossover & (crossover - 1)) == 0);
+}
+uint32_t rw_strassen_default_crossover(qsop_rankwidth_single_precision_t precision);
+uint64_t rw_tripartite_product_ns(size_t side, size_t inner, uint64_t products, size_t leaf,
+                                  qsop_rankwidth_single_precision_t precision);
+
 uint64_t rw_single_minimum_join_ns(uint32_t nvars);
 bool rw_speedup_margin_wins(uint64_t candidate, uint64_t baseline);
 uint64_t rw_single_live_bytes(uint64_t pool_rows, uint64_t table_rows, size_t words,
@@ -487,7 +497,9 @@ rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel, uint64_t left_ent
 
 void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
                             qsop_rankwidth_single_kernel_t kernel, uint32_t a, uint32_t b,
-                            uint32_t c, uint32_t product_dim, uint64_t workspace_limit);
+                            uint32_t c, const rw_tripartite_profile_t *profile,
+                            qsop_rankwidth_single_precision_t precision, size_t crossover,
+                            uint64_t workspace_limit);
 
 rw_tripartite_profile_t rw_tripartite_profile(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p,
                                               const uint64_t *q, const uint64_t *brows);
@@ -661,6 +673,7 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
                                long double *out_numeric_error_bound,
                                qsop_rankwidth_single_kernel_t kernel,
                                uint64_t materialize_join_max_pairs, uint64_t memory_budget_bytes,
+                               size_t strassen_crossover, bool *used_strassen,
                                qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
                                qsop_error_t *error);
 
@@ -669,7 +682,9 @@ bool rw_solve_single_mode_once_f64(
     const uint64_t *adj, uint32_t target_mode, int *out_scale_exp2, long double *out_re,
     long double *out_im, long double *out_numeric_error_bound,
     qsop_rankwidth_single_kernel_t kernel, uint64_t materialize_join_max_pairs,
-    uint64_t memory_budget_bytes, const qsop_simd_vtable_t *simd, qsop_solve_stats_t *stats,
+    uint64_t memory_budget_bytes, size_t strassen_crossover, bool *used_strassen,
+    const qsop_simd_vtable_t *simd,
+    qsop_solve_stats_t *stats,
     qsop_solve_trace_t *trace, qsop_error_t *error);
 
 bool rw_table_add_entry(rw_table_t *table, uint32_t signature, uint32_t residue, uint64_t count,

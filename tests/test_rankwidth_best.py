@@ -36,12 +36,15 @@ def run_solver(exe: pathlib.Path, qsop_text: str, generator: str,
 
 
 def run_single_best(exe: pathlib.Path, qsop_text: str, kernel: str,
-                    search: str, budget: int = 0, *, max_vars: int = 64) -> subprocess.CompletedProcess:
+                    search: str, budget: int = 0, *, max_vars: int = 64,
+                    crossover: int | None = None) -> subprocess.CompletedProcess:
     args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
             "--max-vars", str(max_vars), "--rankwidth-generate", "best",
             "--rankwidth-single-kernel", kernel, "--rankwidth-best-search", search,
-            "--rankwidth-memory-budget-bytes", str(budget), "--format", "stats", "-"]
-    return subprocess.run(args, input=qsop_text, capture_output=True, text=True)
+            "--rankwidth-memory-budget-bytes", str(budget), "--format", "stats"]
+    if crossover is not None:
+        args += ["--rankwidth-strassen-crossover", str(crossover)]
+    return subprocess.run(args + ["-"], input=qsop_text, capture_output=True, text=True)
 
 
 def parse_stats(text: str) -> dict[str, str]:
@@ -180,11 +183,16 @@ def test_tripartite_best_keeps_min_fill_cut(exe: pathlib.Path) -> None:
     edges = [(0, 7), (0, 9), (0, 11), (1, 7), (1, 11), (2, 7),
              (5, 10), (7, 8), (7, 10), (8, 9), (9, 11)]
     graph = "p qsop-sign 8 12 11\nn 0\ncst 0\n" + "".join(f"e {u} {v}\n" for u, v in edges)
-    result = run_single_best(exe, graph, "tripartite", "progressive")
-    assert result.returncode == 0, result.stderr
-    stats = parse_stats(result.stdout)
-    assert int(stats["rankwidth_cutrank_width"]) == 2
-    assert int(stats["rankwidth_predicted_solve_ns"]) <= 43905
+    for kernel in ("auto", "tripartite"):
+        baseline = run_single_best(exe, graph, kernel, "progressive", crossover=0)
+        result = run_single_best(exe, graph, kernel, "progressive", crossover=2)
+        assert baseline.returncode == result.returncode == 0, (baseline.stderr, result.stderr)
+        stats = parse_stats(result.stdout)
+        assert int(stats["rankwidth_cutrank_width"]) <= (2 if kernel == "tripartite" else 3)
+        assert int(stats["rankwidth_predicted_solve_ns"]) <= 43905
+        assert stats["rankwidth_strassen_crossover"] == "2"
+        for field in ("rankwidth_predicted_solve_ns", "rankwidth_predicted_peak_bytes"):
+            assert stats[field] == parse_stats(baseline.stdout)[field]
 
 
 def test_tripartite_best_bounds_dense_fill(exe: pathlib.Path) -> None:

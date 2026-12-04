@@ -23,3 +23,8 @@ option('simd',
        choices: ['auto', 'scalar', 'neon', 'avx2', 'avx512'],
        value: 'auto',
        description: 'SIMD kernels to compile in; the best one this CPU supports is selected at run time. "auto" compiles every kernel the compiler can emit for the target')
+
+option('strassen_f64_crossover', type: 'integer', min: 0, max: 4096, value: 128,
+       description: 'First Strassen tile size for double. Zero uses cubic products.')
+option('strassen_long_double_crossover', type: 'integer', min: 0, max: 4096, value: 64,
+       description: 'First Strassen tile size for long double. Zero uses cubic products.')

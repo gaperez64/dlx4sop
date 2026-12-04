@@ -11,10 +11,14 @@ Usage: python3 tests/test_rankwidth_join_strategy.py <sop-solve>
 
 import os
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
 from decimal import Decimal
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+from bench_twist_join import build_decomposition, build_epr_triangle
 
 # Synthetic sign-edge 4-cycle QSOP: 4 variables in a ring, r=8 (sign coeff = 4).
 # Produces 3 join nodes when rankwidth-generated, which will use the CSR path.
@@ -110,7 +114,7 @@ def _residue_vector(result):
     return result.stdout.decode(errors="replace").strip()
 
 
-def run_tests(sop_solve, tmp):
+def run_tests(sop_solve, tmp, fault_lib):
     files = _write_synthetic_fixtures(tmp)
 
     all_passed = True
@@ -371,6 +375,8 @@ def run_tests(sop_solve, tmp):
     if not check_twist_auto_adoption(sop_solve, tmp):
         all_passed = False
     check_tripartite_auto_handoff(sop_solve)
+    check_strassen_certificates(sop_solve, tmp)
+    check_strassen_epr(sop_solve, tmp, fault_lib)
     check_single_join_trace(sop_solve, tmp)
     check_edge_free_certificates(sop_solve)
     check_dense_profile(sop_solve)
@@ -459,6 +465,205 @@ def check_tripartite_auto_handoff(sop_solve):
                 residual = abs(Decimal(fields["amplitude_re"])) + abs(Decimal(fields["amplitude_im"]))
                 assert bound.is_finite() and residual <= bound, fields
                 assert residual < Decimal("1e-8"), fields
+
+
+def check_strassen_certificates(sop_solve, tmp):
+    # 4 x 8 times 8 x 8, in two GHZ batches. The forecast keeps cubic at this size.
+    k = 8
+    pairs = [(i, k + i) for i in range(3)]
+    pairs += [(3 + i, 2 * k + i) for i in range(2)]
+    pairs += [(k + 3 + i, 2 * k + 2 + i) for i in range(3)]
+    triple = (5, k + 6, 2 * k + 5)
+    edges = pairs + [(triple[0], triple[2]), (triple[1], triple[2])]
+    groups = [*pairs, triple]
+    groups += [(v,) for v in range(3 * k) if all(v not in g for g in groups)]
+    tree = tmp / "strassen.rwdec"
+    tree.write_text(_make_crossing_join_rwdec(k))
+    args = [sop_solve, "--backend", "rankwidth", "--solve-mode", "single-fourier",
+            "--rankwidth-single-kernel", "tripartite", "--rankwidth-decomposition", tree,
+            "--fourier-target-mode", "1", "--format", "stats", "--trace", "csv"]
+    rng = random.Random(20261201)
+    for trial in range(8):
+        unary = [rng.choice((1, 3)) for _ in range(3 * k)]
+        for u, v in pairs:
+            unary[v] = unary[u]
+        if trial == 0:
+            # Opposite phases on one EPR pair cancel the entire amplitude.
+            u, v = pairs[0]
+            unary[v] = 4 - unary[u]
+        exact = 1j
+        for group in groups:
+            component = 0j
+            for mask in range(1 << len(group)):
+                active = {v for i, v in enumerate(group) if mask & (1 << i)}
+                phase = sum(unary[v] for v in active) + 2 * sum(
+                    u in active and v in active for u, v in edges
+                )
+                component += (1, 1j, -1, -1j)[phase % 4]
+            exact *= component  # All Gaussian integers fit in 25 bits.
+        assert (exact == 0) == (trial == 0)
+        lines = [f"p qsop-sign 4 {3 * k} {len(edges)}", "n 0", "cst 1"]
+        lines += [f"u {i} {phase}" for i, phase in enumerate(unary)]
+        lines += [f"e {u} {v}" for u, v in edges]
+        qsop = "\n".join(lines) + "\n"
+        central = 4 * k - 2
+        for precision in ("double", "long-double"):
+            outputs = []
+            for crossover in ("0", "2", "2"):
+                result = subprocess.run(
+                    args + ["--single-mode-precision", precision,
+                            "--rankwidth-strassen-crossover", crossover, "-"], input=qsop,
+                    text=True, capture_output=True, check=True, timeout=30,
+                )
+                assert f"rankwidth.single_join.strassen_leaf,{central}," not in result.stderr
+                fields = dict(line.split(": ", 1) for line in result.stdout.splitlines()
+                              if ": " in line)
+                re, im, radius = (Decimal(fields[key]) for key in
+                                  ("amplitude_re", "amplitude_im", "numeric_error_bound"))
+                residual = abs(re - int(exact.real)) + abs(im - int(exact.imag))
+                assert radius.is_finite() and residual <= radius, (precision, trial, fields)
+                outputs.append(tuple(fields[key] for key in
+                                     ("amplitude_re", "amplitude_im", "numeric_error_bound")))
+            assert outputs[0] == outputs[1] == outputs[2], (precision, trial, outputs)
+
+    k = 18
+    tree.write_text(build_decomposition(k))
+    edges = [tuple(map(int, line.split()[1:])) for line in build_epr_triangle(k).splitlines()
+             if line.startswith("e ")]
+    edges = edges[:1] + edges[3:]  # Keep the inner dimension twice the tile side.
+    rng = random.Random(20261201)
+    unary = [0] * (3 * k)
+    for u, v in edges:
+        unary[u] = unary[v] = rng.choice((1, 7))
+    lines = [f"p qsop-sign 8 {3 * k} {len(edges)}", f"n {2 * k}", "cst 0"]
+    lines += [f"u {v} {phase}" for v, phase in enumerate(unary)]
+    lines += [f"e {u} {v}" for u, v in edges]
+    qsop = "\n".join(lines) + "\n"
+    for precision in ("double", "long-double"):
+        result = subprocess.run(
+            args + ["--single-mode-precision", precision, "--rankwidth-strassen-crossover", "64", "-"],
+            input=qsop, text=True, capture_output=True, check=True, timeout=30,
+        )
+        assert f"rankwidth.single_join.strassen_leaf,{4 * k - 2}," in result.stderr
+        assert "rankwidth.strassen_certificate_retry" not in result.stderr
+        fields = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+        re, im, radius = (Decimal(fields[key]) for key in
+                          ("amplitude_re", "amplitude_im", "numeric_error_bound"))
+        assert_epr_enclosure(k, edges, unary, re, im, radius)
+
+
+def assert_epr_enclosure(k, edges, unary, re, im, radius):
+    # Sum each edge's four assignments separately. Unpaired vertices have phase zero.
+    s = Decimal(1) / Decimal(2).sqrt()
+    roots = ((1, 0), (s, s), (0, 1), (-s, s), (-1, 0), (-s, -s), (0, -1), (s, -s))
+    exact_re, exact_im = Decimal(2) ** (2 * k - 2 * len(edges)), 0
+    for u, v in edges:
+        ur, ui = roots[unary[u]]
+        vr, vi = roots[unary[v]]
+        both_re, both_im = roots[(unary[u] + unary[v] + 4) % 8]
+        a, b = 1 + ur + vr + both_re, ui + vi + both_im
+        exact_re, exact_im = a * exact_re - b * exact_im, a * exact_im + b * exact_re
+    residual = abs(re - exact_re) + abs(im - exact_im)
+    assert radius.is_finite() and residual <= radius / 2**k, (re, im, radius, exact_re, exact_im)
+
+
+def check_strassen_epr(sop_solve, tmp, fault_lib):
+    tree = tmp / "epr.rwdec"
+    args = [sop_solve, "--backend", "rankwidth", "--solve-mode", "single-fourier",
+            "--rankwidth-single-kernel", "tripartite", "--rankwidth-decomposition", tree,
+            "--fourier-target-mode", "1", "--format", "stats", "--trace", "csv"]
+
+    def run(crossover=None, *, precision="double", **env):
+        extra = [] if crossover is None else ["--rankwidth-strassen-crossover", str(crossover)]
+        return subprocess.run(args + ["--single-mode-precision", precision] + extra + ["-"],
+                              input=graph, text=True, capture_output=True,
+                              env={**os.environ, **env}, timeout=45)
+
+    def fields(result, crossover=None):
+        assert result.returncode == 0, result.stderr
+        stats = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+        effective = stats["rankwidth_strassen_crossover"]
+        assert crossover is None or effective == str(crossover), stats
+        assert f"rankwidth.strassen_crossover,0,{effective},0\n" in result.stderr
+        return tuple(Decimal(stats[key]) for key in
+                     ("amplitude_re", "amplitude_im", "numeric_error_bound"))
+
+    tree.write_text(build_decomposition(14))
+    graph = build_epr_triangle(14).splitlines()
+    edges = [tuple(map(int, line.split()[1:])) for line in graph if line.startswith("e ")]
+    unary = {v: phase for a, b in edges[:4] for v, phase in ((a, 7), (b, 2))}
+    graph = "\n".join([line for line in graph if not line.startswith("u ")] +
+                      [f"u {i} {phase}" for i, phase in unary.items()]) + "\n"
+    s = 1 - Decimal(2).sqrt()
+    exact_re, exact_im = 8 * (1 - 6 * s**2 + s**4), 32 * (s - s**3)
+    baseline = fields(run(0), 0)
+    for crossover in (2, 128):
+        result = run(crossover)
+        assert "rankwidth.single_join.strassen_bound_limited,54,64,0\n" in result.stderr
+        re, im, radius = fields(result, crossover)
+        assert radius <= baseline[2] * Decimal("1.0625")
+        radius /= 2**14
+        assert abs(re - exact_re) + abs(im - exact_im) <= radius < abs(im)
+    assert fields(run(DLX4SOP_STRASSEN_CROSSOVER="0")) == fields(
+        run(DLX4SOP_STRASSEN_CROSSOVER="2"))
+    for value in ("-1", " -18446744073709551614", "\t-0", "1", "3", "8192", "2x",
+                  "99999999999999", "18446744073709551616"):
+        result = run(value)
+        assert result.returncode == 2 and "--rankwidth-strassen-crossover" in result.stderr
+    assert fields(run(" \t+2"), 2) == fields(run(2), 2)
+
+    graph = build_epr_triangle(14)
+    baseline = fields(run(0), 0)
+    result = run(128)
+    assert "rankwidth.single_join.strassen_leaf,54,64,0\n" in result.stderr
+    assert "rankwidth.strassen_certificate_retry" not in result.stderr
+    re, im, radius = fields(result, 128)
+    assert radius <= baseline[2] * Decimal("1.0625")
+    unary = [int(line.split()[-1]) for line in graph.splitlines() if line.startswith("u ")]
+    assert_epr_enclosure(14, edges, unary, re, im, radius)
+
+    tree.write_text(build_decomposition(16))
+    lines = build_epr_triangle(16).splitlines()
+    lines[0] = lines[0].replace("qsop-sign 8", f"qsop-sign {2**24}")
+    phases = {8: 2**22, 32: 3 * 2**22 + 29}
+    for i, line in enumerate(lines):
+        if line.startswith("u "):
+            _, v, phase = line.split()
+            lines[i] = f"u {v} {phases.get(int(v), int(phase) * 2**21)}"
+    graph = "\n".join(lines) + "\n"
+    baseline = fields(run(0), 0)
+    result = run(128)
+    assert "rankwidth.single_join.strassen_leaf,62,128,0\n" in result.stderr
+    assert "rankwidth.strassen_certificate_retry,0,128,0\n" in result.stderr
+    re, im, radius = fields(result, 128)
+    # Linux lands near 2**16 here; macOS arm64 has no wider long double, so allow 2**17.
+    assert (re, im, radius) == baseline and radius / 2**17 < abs(re) + abs(im), (re, im, radius, baseline)
+
+    # A witness pair cancels above the recursive join in both precisions.
+    lines = build_epr_triangle(16).splitlines()
+    u, v = map(int, lines[-2].split()[1:])
+    lines[3 + u], lines[3 + v] = f"u {u} 2", f"u {v} 6"
+    graph = "\n".join(lines) + "\n"
+    for precision in ("double", "long-double"):
+        baseline = fields(run(0, precision=precision), 0)
+        result = run(128, precision=precision)
+        assert "rankwidth.single_join.strassen_leaf,62," in result.stderr
+        assert "rankwidth.strassen_certificate_retry,0,128,0\n" in result.stderr
+        re, im, radius = fields(result, 128)
+        assert (re, im, radius) == baseline and abs(re) + abs(im) <= radius / 2**16
+
+    if fault_lib:
+        tree.write_text(build_decomposition(18))
+        graph = build_epr_triangle(18)
+        clean = run(128)
+        assert "rankwidth.single_join.strassen_leaf,70,256,0\n" in clean.stderr
+        # The old three-level scratch request is now excluded by the error budget.
+        old = run(128, LD_PRELOAD=fault_lib, DLX_TEST_FAIL_RW_STRASSEN_SCRATCH="4128768")
+        assert fields(clean, 128) == fields(old, 128)
+        fault = run(128, LD_PRELOAD=fault_lib, DLX_TEST_FAIL_RW_STRASSEN_SCRATCH="3145728")
+        assert fault.returncode != 0 and not fault.stdout
+        assert "injected Strassen scratch allocation failure" in fault.stderr
+        assert "out of memory while allocating rankwidth Strassen scratch" in fault.stderr
 
 
 def check_twist_auto_adoption(sop_solve: pathlib.Path, tmp: pathlib.Path) -> bool:
@@ -708,7 +913,8 @@ def main():
         print(f"error: {sop_solve} not found", file=sys.stderr)
         sys.exit(1)
     with tempfile.TemporaryDirectory() as td:
-        ok = run_tests(sop_solve, pathlib.Path(td))
+        fault_lib = str(pathlib.Path(sys.argv[2]).resolve()) if len(sys.argv) > 2 else None
+        ok = run_tests(sop_solve, pathlib.Path(td), fault_lib)
     sys.exit(0 if ok else 1)
 
 
