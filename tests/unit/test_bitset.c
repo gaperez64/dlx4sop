@@ -1,3 +1,4 @@
+#include "../../src/core/qsop_internal.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/simd.h"
 
@@ -201,8 +202,20 @@ static int run_for_kernel(const qsop_simd_vtable_t *simd, const char *name) {
   return failures;
 }
 
+static int test_pivot_budget(void) {
+  /* The column consumes the last unit. No pivot row may be read. */
+  qsop_work_budget_t work = {.left = 1U};
+  const uint32_t rank = qsop_gf2_rank_bitsets_bounded(NULL, 100000U, 2U, 1U, NULL, &work);
+  if (rank != UINT32_MAX || !work.exhausted || work.left != 0U) {
+    fprintf(stderr, "expected GF(2) rank to stop before probing for a pivot\n");
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
   int failures = 0;
+  failures += test_pivot_budget();
   failures += test_scalar_fallback_wrappers();
   failures += run_for_kernel(qsop_simd_scalar_vtable(), "scalar");
 

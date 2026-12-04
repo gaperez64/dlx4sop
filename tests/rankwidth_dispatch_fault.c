@@ -3,8 +3,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "rankwidth_internal.h"
@@ -32,16 +30,4 @@ void *calloc(size_t count, size_t size) {
     return NULL;
   }
   return __libc_calloc(count, size);
-}
-
-int clock_gettime(clockid_t clock_id, struct timespec *time) {
-  const char *tick = clock_id == CLOCK_MONOTONIC ? getenv("DLX_TEST_RW_CLOCK_NS") : NULL;
-  if (tick != NULL) {
-    static uint64_t ns = 1U;
-    ns += strtoul(tick, NULL, 10);
-    time->tv_sec = (time_t)(ns / UINT64_C(1000000000));
-    time->tv_nsec = (long)(ns % UINT64_C(1000000000));
-    return 0;
-  }
-  return (int)syscall(SYS_clock_gettime, clock_id, time);
 }

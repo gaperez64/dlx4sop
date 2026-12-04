@@ -189,10 +189,10 @@ uint64_t qsop_bitset_fingerprint(const uint64_t *bits, size_t words) {
 
 static inline uint32_t gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t ncols,
                                         size_t words, const qsop_simd_vtable_t *simd,
-                                        uint64_t deadline) {
+                                        qsop_work_budget_t *budget) {
   uint32_t rank = 0;
   for (uint32_t col = 0; col < ncols && rank < nrows; col++) {
-    if (col % 16U == 0U && qsop_deadline_expired(deadline)) {
+    if (!qsop_charge_work(budget, 1U)) {
       return UINT32_MAX;
     }
     /* The column bit is fixed across all rows this iteration: hoist its word + mask out of
@@ -200,11 +200,33 @@ static inline uint32_t gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t
     const size_t col_word = (size_t)(col / 64U);
     const uint64_t col_mask = UINT64_C(1) << (col % 64U);
     uint32_t pivot = rank;
-    while (pivot < nrows && (rows[(size_t)pivot * words + col_word] & col_mask) == 0) {
-      pivot++;
+    while (pivot < nrows) {
+      uint32_t end = nrows;
+      if (budget != NULL) {
+        uint32_t batch = nrows - pivot < 64U ? nrows - pivot : 64U;
+        if (budget->left < batch) {
+          batch = budget->left == 0U ? 1U : (uint32_t)budget->left;
+        }
+        if (!qsop_charge_work(budget, batch)) {
+          return UINT32_MAX;
+        }
+        end = pivot + batch;
+      }
+      while (pivot < end && (rows[(size_t)pivot * words + col_word] & col_mask) == 0U) {
+        pivot++;
+      }
+      if (pivot < end) {
+        if (budget != NULL) {
+          budget->left += end - pivot - 1U;
+        }
+        break;
+      }
     }
     if (pivot == nrows) {
       continue;
+    }
+    if (!qsop_charge_work(budget, nrows + (pivot != rank ? words : 0U))) {
+      return UINT32_MAX;
     }
     uint64_t *rank_row = rows + (size_t)rank * words;
     if (pivot != rank) {
@@ -220,6 +242,9 @@ static inline uint32_t gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t
       if (row == rank || (target[col_word] & col_mask) == 0) {
         continue;
       }
+      if (!qsop_charge_work(budget, words)) {
+        return UINT32_MAX;
+      }
       qsop_bitset_xor_simd(target, rank_row, words, simd);
     }
     rank++;
@@ -227,14 +252,14 @@ static inline uint32_t gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t
   return rank;
 }
 
-uint32_t qsop_gf2_rank_bitsets_until(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
-                                     const qsop_simd_vtable_t *simd, uint64_t deadline) {
-  return gf2_rank_bitsets(rows, nrows, ncols, words, simd, deadline);
+uint32_t qsop_gf2_rank_bitsets_bounded(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
+                                       const qsop_simd_vtable_t *simd, qsop_work_budget_t *budget) {
+  return gf2_rank_bitsets(rows, nrows, ncols, words, simd, budget);
 }
 
 uint32_t qsop_gf2_rank_bitsets_simd(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
                                     const qsop_simd_vtable_t *simd) {
-  return gf2_rank_bitsets(rows, nrows, ncols, words, simd, 0U);
+  return gf2_rank_bitsets(rows, nrows, ncols, words, simd, NULL);
 }
 
 uint32_t qsop_gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words) {

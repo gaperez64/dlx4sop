@@ -10,6 +10,7 @@
 typedef struct oum_graph {
   uint32_t n;
   size_t words;
+  qsop_work_budget_t *budget;
   uint64_t *adj, *pivoted, *rows;
   uint64_t *all, *shore, *unseen, *row;
   uint32_t *witness, *pivots, *a, *b, *indices, *queue, *parent, *order;
@@ -31,9 +32,12 @@ static void swap_vertices(uint32_t *a, uint32_t *b) {
 
 /* Definition 2.3 and Proposition 2.4: pivoting preserves every full cut-rank.
  * The row of v stays fixed while we toggle the edges among its neighbors. */
-static void local_complement(const oum_graph_t *g, uint32_t v) {
+static bool local_complement(const oum_graph_t *g, uint32_t v) {
   const uint64_t *neighbors = qsop_bitset_const_row(g->pivoted, g->words, v);
   for (size_t w = 0; w < g->words; w++) {
+    if (!qsop_charge_work(g->budget, g->words * (1U + qsop_popcount_u64(neighbors[w])))) {
+      return false;
+    }
     for (uint64_t bits = neighbors[w]; bits != 0; bits &= bits - 1U) {
       const uint32_t u = (uint32_t)(64U * w + rw_ctz_u64(bits));
       uint64_t *row = qsop_bitset_row(g->pivoted, g->words, u);
@@ -41,12 +45,16 @@ static void local_complement(const oum_graph_t *g, uint32_t v) {
       qsop_bitset_clear(row, u);
     }
   }
+  return true;
 }
 
 /* Reduce A[ A, B ] by row operations on the entire rows. The first rank rows
  * of a[] and pivots[] identify the pivot block used in Algorithm 3.2. */
 static uint32_t reduce_terminals(const oum_graph_t *g, const uint64_t *adj, uint32_t na,
                                  uint32_t nb, uint32_t k) {
+  if (!qsop_charge_work(g->budget, na * g->words)) {
+    return UINT32_MAX;
+  }
   for (uint32_t i = 0; i < na; i++) {
     const uint32_t v = g->a[i];
     qsop_bitset_copy(qsop_bitset_row(g->rows, g->words, v), qsop_bitset_const_row(adj, g->words, v),
@@ -54,6 +62,9 @@ static uint32_t reduce_terminals(const oum_graph_t *g, const uint64_t *adj, uint
   }
   uint32_t rank = 0;
   for (uint32_t j = 0; j < nb && rank < na; j++) {
+    if (!qsop_charge_work(g->budget, na * (1U + g->words))) {
+      return UINT32_MAX;
+    }
     const uint32_t col = g->b[j];
     uint32_t i = rank;
     while (i < na && !qsop_bitset_get(qsop_bitset_const_row(g->rows, g->words, g->a[i]), col)) {
@@ -78,9 +89,15 @@ static uint32_t reduce_terminals(const oum_graph_t *g, const uint64_t *adj, uint
   return rank;
 }
 
-static void enqueue_neighbors(const oum_graph_t *g, uint32_t from, uint32_t *tail) {
+static bool enqueue_neighbors(const oum_graph_t *g, uint32_t from, uint32_t *tail) {
   for (size_t w = 0; w < g->words; w++) {
+    if (!qsop_charge_work(g->budget, 1U)) {
+      return false;
+    }
     uint64_t bits = g->unseen[w] & g->row[w];
+    if (!qsop_charge_work(g->budget, 2U * qsop_popcount_u64(bits))) {
+      return false;
+    }
     g->unseen[w] ^= bits;
     for (; bits != 0; bits &= bits - 1U) {
       const uint32_t v = (uint32_t)(64U * w + rw_ctz_u64(bits));
@@ -88,6 +105,7 @@ static void enqueue_neighbors(const oum_graph_t *g, uint32_t from, uint32_t *tai
       g->queue[(*tail)++] = v;
     }
   }
+  return true;
 }
 
 /* Proposition 3.1 and Algorithm 3.2: BFS in the auxiliary digraph. Reduce an
@@ -96,6 +114,9 @@ static void enqueue_neighbors(const oum_graph_t *g, uint32_t from, uint32_t *tai
  * every column that raises the rank of A[ A, B ] is already in the queue. */
 static uint32_t blocking_sequence(const oum_graph_t *g, const uint64_t *adj, uint32_t na,
                                   uint32_t nb, uint32_t rank) {
+  if (!qsop_charge_work(g->budget, g->words * (na - rank + 2ULL) + na + nb)) {
+    return UINT32_MAX;
+  }
   qsop_bitset_copy(g->unseen, g->all, g->words);
   qsop_bitset_zero(g->row, g->words);
   for (uint32_t i = 0; i < na; i++) {
@@ -109,8 +130,13 @@ static uint32_t blocking_sequence(const oum_graph_t *g, const uint64_t *adj, uin
   }
 
   uint32_t tail = 0;
-  enqueue_neighbors(g, UINT32_MAX, &tail);
+  if (!enqueue_neighbors(g, UINT32_MAX, &tail)) {
+    return UINT32_MAX;
+  }
   for (uint32_t head = 0; head < tail; head++) {
+    if (!qsop_charge_work(g->budget, g->words * (rank + 1U) + rank + nb)) {
+      return UINT32_MAX;
+    }
     const uint32_t v = g->queue[head];
     qsop_bitset_copy(g->row, qsop_bitset_const_row(adj, g->words, v), g->words);
     for (uint32_t i = 0; i < rank; i++) {
@@ -123,7 +149,12 @@ static uint32_t blocking_sequence(const oum_graph_t *g, const uint64_t *adj, uin
         return v;
       }
     }
-    enqueue_neighbors(g, v, &tail);
+    if (!enqueue_neighbors(g, v, &tail)) {
+      return UINT32_MAX;
+    }
+  }
+  if (!qsop_charge_work(g->budget, g->words + na + tail)) {
+    return UINT32_MAX;
   }
   qsop_bitset_zero(g->shore, g->words);
   for (uint32_t i = 0; i < na; i++) {
@@ -148,26 +179,35 @@ static bool separate_terminals(const oum_graph_t *g, uint32_t na, uint32_t nb, u
     }
     uint32_t v = blocking_sequence(g, adj, na, nb, rank);
     if (v == UINT32_MAX) {
-      return true;
+      return g->budget == NULL || !g->budget->exhausted;
     }
     if (rank == k) {
       return false; /* Proposition 3.1 already proves the minimum exceeds k. */
     }
     if (!*pivoted) {
-      memcpy(g->pivoted, g->adj, (size_t)g->n * g->words * sizeof(*g->adj));
+      for (uint32_t i = 0; i < g->n; i++) {
+        if (i % 64U == 0U && !qsop_charge_work(g->budget, min_u64(64U, g->n - i) * g->words)) {
+          return false;
+        }
+        qsop_bitset_copy(qsop_bitset_row(g->pivoted, g->words, i),
+                         qsop_bitset_const_row(g->adj, g->words, i), g->words);
+      }
       adj = g->pivoted;
       *pivoted = true;
     }
     for (; v != UINT32_MAX; v = g->parent[v]) {
+      if (!qsop_charge_work(g->budget, nb)) {
+        return false;
+      }
       const uint64_t *row = qsop_bitset_const_row(adj, g->words, v);
       uint32_t i = 0;
       while (!qsop_bitset_get(row, g->b[i])) {
         i++;
       }
       const uint32_t w = g->b[i];
-      local_complement(g, w);
-      local_complement(g, v);
-      local_complement(g, w);
+      if (!local_complement(g, w) || !local_complement(g, v) || !local_complement(g, w)) {
+        return false;
+      }
     }
   }
 }
@@ -177,6 +217,9 @@ static bool separate_terminals(const oum_graph_t *g, uint32_t na, uint32_t nb, u
 static uint32_t outside_basis(const oum_graph_t *g, uint32_t limit) {
   uint32_t rank = 0;
   for (uint32_t v = 0; v < g->n && rank < limit; v++) {
+    if (!qsop_charge_work(g->budget, 1ULL + rank + g->words * (rank + 3U))) {
+      return UINT32_MAX;
+    }
     if (qsop_bitset_get(g->shore, v)) {
       continue;
     }
@@ -196,6 +239,9 @@ static uint32_t outside_basis(const oum_graph_t *g, uint32_t limit) {
 }
 
 static uint32_t range_rank(const oum_graph_t *g, uint32_t begin, uint32_t end, uint32_t limit) {
+  if (!qsop_charge_work(g->budget, g->words + end - begin)) {
+    return UINT32_MAX;
+  }
   qsop_bitset_zero(g->shore, g->words);
   for (uint32_t i = begin; i < end; i++) {
     qsop_bitset_set(g->shore, g->order[i]);
@@ -209,8 +255,10 @@ static int compare_leaves(const void *a, const void *b) {
 }
 
 /* The non-leaf cuts of the left-deep tree are prefixes of the input order. */
-static uint32_t left_deep_width(const oum_graph_t *g, const oum_leaf_t *leaves) {
-  const uint32_t limit = g->n / 2U;
+static uint32_t left_deep_width(const oum_graph_t *g, const oum_leaf_t *leaves, uint32_t limit) {
+  if (!qsop_charge_work(g->budget, g->words + g->n)) {
+    return UINT32_MAX;
+  }
   uint32_t width = 1U;
   qsop_bitset_zero(g->shore, g->words);
   for (uint32_t i = 0; i < g->n - 1U && width < limit; i++) {
@@ -238,10 +286,16 @@ static bool split_witness(const oum_graph_t *g, uint32_t size, uint32_t k) {
   /* The pivoted graph has the same cut-rank function for the next partition. */
   bool pivoted = false;
   for (uint32_t na = k + 1U; na <= size / 2U; na++) {
+    if (!qsop_charge_work(g->budget, na)) {
+      return false;
+    }
     for (uint32_t i = 0; i < na; i++) {
       g->indices[i] = i;
     }
     for (;;) {
+      if (!qsop_charge_work(g->budget, size)) {
+        return false;
+      }
       uint32_t a = 0, b = 0;
       for (uint32_t i = 0; i < size; i++) {
         if (a < na && i == g->indices[a]) {
@@ -254,6 +308,9 @@ static bool split_witness(const oum_graph_t *g, uint32_t size, uint32_t k) {
         return true;
       }
       /* Enumerate combinations, keeping index 0 on the first shore for ties. */
+      if (!qsop_charge_work(g->budget, na)) {
+        return false;
+      }
       uint32_t i = na;
       while (i != 0 && g->indices[i - 1U] == size - na + i - 1U) {
         i--;
@@ -277,12 +334,18 @@ static bool within_width(const oum_graph_t *g, uint32_t begin, uint32_t end, uin
 
 static bool build_component(const oum_graph_t *g, const uint32_t *vertices, uint32_t width,
                             uint32_t k, rw_node_t *nodes, oum_part_t *stack, uint32_t *next_node) {
+  if (!qsop_charge_work(g->budget, g->n)) {
+    return false;
+  }
   for (uint32_t i = 0; i < g->n; i++) {
     g->order[i] = i;
   }
   uint32_t pending = 0;
   stack[pending++] = (oum_part_t){0, g->n, (*next_node)++};
   while (pending != 0) {
+    if (!qsop_charge_work(g->budget, 1U)) {
+      return false;
+    }
     const oum_part_t part = stack[--pending];
     uint32_t mid = part.begin + (part.end - part.begin) / 2U;
     if (!within_width(g, part.begin, mid, width) || !within_width(g, mid, part.end, width)) {
@@ -290,7 +353,7 @@ static bool build_component(const oum_graph_t *g, const uint32_t *vertices, uint
       if (range_rank(g, part.begin, part.end, width) < width) {
         mid = part.begin + 1U;
       } else {
-        if (!split_witness(g, width, k)) {
+        if (!split_witness(g, width, k) || !qsop_charge_work(g->budget, part.end - part.begin)) {
           return false;
         }
         mid = part.begin;
@@ -319,9 +382,12 @@ static bool build_component(const oum_graph_t *g, const uint32_t *vertices, uint
 static bool generate_component(const uint64_t *adj, size_t words, const uint32_t *vertices,
                                const uint32_t *input_var_ids, uint32_t n, rw_node_t *nodes,
                                uint32_t *next_node, uint32_t *component_root, uint32_t *k,
-                               bool search, uint32_t max_k,
+                               bool search, uint32_t max_k, qsop_work_budget_t *budget,
                                qsop_solve_trace_t *trace, qsop_error_t *error) {
-  oum_graph_t g = {.n = n, .words = qsop_bitset_words(n)};
+  oum_graph_t g = {.n = n, .words = qsop_bitset_words(n), .budget = budget};
+  if (!qsop_charge_work(budget, (uint64_t)n * (n + 3ULL * g.words + 10U))) {
+    return false;
+  }
   g.adj = calloc(n, g.words * sizeof(*g.adj));
   g.pivoted = calloc(n, g.words * sizeof(*g.pivoted));
   g.rows = calloc(n, g.words * sizeof(*g.rows));
@@ -361,18 +427,32 @@ static bool generate_component(const uint64_t *adj, size_t words, const uint32_t
 
   uint32_t cheap_width = UINT32_MAX;
   if (try_left_deep) {
+    uint64_t sort_work = n;
+    for (uint32_t remaining = n - 1U; remaining != 0U; remaining /= 2U) {
+      sort_work += 2ULL * n;
+    }
+    if (!qsop_charge_work(budget, sort_work)) {
+      goto done;
+    }
     for (uint32_t i = 0; i < n; i++) {
       leaves[i] = (oum_leaf_t){vertices[i], i};
     }
     qsort(leaves, n, sizeof(*leaves), compare_leaves);
-    cheap_width = left_deep_width(&g, leaves);
+    const uint32_t limit = (uint32_t)min_u64(n / 2U, max_k == 0U ? UINT64_MAX : 3ULL * max_k + 2U);
+    cheap_width = left_deep_width(&g, leaves, limit);
   }
 
   const uint32_t root = *next_node;
   for (;;) {
+    if (!qsop_charge_work(budget, 1U)) {
+      break;
+    }
     const uint32_t width = (uint32_t)min_u64(3ULL * *k + 1U, n / 2U);
     *next_node = root;
     if (cheap_width <= width) {
+      if (!qsop_charge_work(budget, n)) {
+        break;
+      }
       for (uint32_t i = 0; i < n; i++) {
         g.order[i] = leaves[i].vertex;
       }
@@ -383,6 +463,9 @@ static bool generate_component(const uint64_t *adj, size_t words, const uint32_t
     if (build_component(&g, vertices, width, *k, nodes, stack, next_node)) {
       *component_root = root;
       ok = true;
+      break;
+    }
+    if (!qsop_charge_work(budget, 1U)) {
       break;
     }
     qsop_trace_emit(trace, "rankwidth.oum_certificate", *k, width, 0);
@@ -413,11 +496,15 @@ done:
 }
 
 bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d, uint32_t *k,
-                  uint32_t max_k, qsop_solve_trace_t *trace, qsop_error_t *error) {
+                  uint32_t max_k, qsop_work_budget_t *budget, qsop_solve_trace_t *trace,
+                  qsop_error_t *error) {
   const uint32_t n = d->nvars;
   const bool search = *k == 0;
   if (search) {
     *k = 1U;
+  }
+  if (!qsop_charge_work(budget, (uint64_t)n * (2U * d->words + 5U) + 4ULL * qsop->nedges)) {
+    return false;
   }
   uint64_t *adj = rw_adjacency_bitsets(qsop, d->words, error);
   uint8_t *seen = calloc(n, sizeof(*seen));
@@ -449,27 +536,15 @@ bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d
       }
     }
     roots[nroots] = start;
-    if (count > 1U && !generate_component(adj, d->words, vertices, qsop->input_var_ids, count,
-                                          d->nodes, &next_node, &roots[nroots], k, search, max_k,
-                                          trace, error)) {
+    if (count > 1U &&
+        !generate_component(adj, d->words, vertices, qsop->input_var_ids, count, d->nodes,
+                            &next_node, &roots[nroots], k, search, max_k, budget, trace, error)) {
       goto done;
     }
     nroots++;
   }
   /* Reuse components built at smaller k. Each component join has cut-rank zero. */
-  while (nroots > 1U) {
-    uint32_t joined = 0;
-    for (uint32_t i = 0; i + 1U < nroots; i += 2U) {
-      d->nodes[next_node] =
-          (rw_node_t){.kind = RW_NODE_JOIN, .left = roots[i], .right = roots[i + 1U]};
-      roots[joined++] = next_node++;
-    }
-    if (nroots % 2U != 0) {
-      roots[joined++] = roots[nroots - 1U];
-    }
-    nroots = joined;
-  }
-  d->root = roots[0];
+  d->root = rw_join_component_roots(d->nodes, roots, nroots, &next_node);
   ok = true;
 
 done:

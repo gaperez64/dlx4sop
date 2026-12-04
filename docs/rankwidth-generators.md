@@ -114,19 +114,23 @@ rank-width delegations.
 
 ## Planner change
 
-Progressive BEST keeps the baseline candidate order and estimates. It sets
-the optional budget from the input-order winner's solve forecast (20%, up
-to five seconds). When the baseline estimate excludes `from-treewidth`,
-BEST can use the remaining budget to try the sparse order at
+Progressive BEST sets the optional budget from the input-order winner's
+solve forecast (20%, up to five seconds). Each packed trial runs within
+its reserved estimate. If the packed `from-treewidth` trial did not produce
+a score, BEST can try the sparse order at
 `16 * n * n * ceil(n / 64)` estimated ns. Half that estimate caps sparse
 elimination work, including scans of adjacency lists enlarged by fill.
-One deadline covers the extra order, replay and scoring, including
-cut-rank scans. BEST rounds the remaining allowance up to a millisecond
-and keeps its current winner if either cap runs out. Baseline BEST
-candidates use packed min-fill. Standalone generators that try sparse
-min-fill fall back to the packed order when the work cap runs out.
-A completed extra candidate must beat the baseline winner under BEST's
-scoring rule and have an equal or lower solve forecast.
+Sparse replay and scoring can draw on the remaining budget. The planner
+counts work such as fill-in scans and words processed during cut-rank
+elimination. If a trial runs out of work, BEST keeps its current winner.
+Standalone generators that try sparse min-fill fall back to the packed order
+when the sparse order runs out of work.
+
+DH, Oum and exact share the balance left after the packed and sparse
+trials. BEST caps Oum's separator work and skips exact when the cost of
+the component subset searches exceeds the possible solve-time savings. BEST
+compares solve forecast first, then peak memory, table pressure, join pairs
+and cut-rank width.
 
 ## Corpus rerun after the review
 

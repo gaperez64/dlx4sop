@@ -37,6 +37,7 @@ typedef struct dh_graph {
   uint32_t *pending;
   size_t pending_count;
   uint32_t n;
+  qsop_work_budget_t *budget;
 } dh_graph_t;
 
 static uint64_t mix64(uint64_t v) {
@@ -144,6 +145,9 @@ static bool are_twins(const dh_graph_t *graph, uint32_t u, uint32_t v, bool adja
   if (a->degree != b->degree) {
     return false;
   }
+  if (!qsop_charge_work(graph->budget, 3ULL * a->degree)) {
+    return false;
+  }
   for (size_t i = a->first; i < a->first + a->degree; i++) {
     qsop_bitset_set(graph->marked, graph->arcs[i].to);
   }
@@ -168,7 +172,7 @@ static uint32_t find_anchor(const dh_graph_t *graph, uint32_t v) {
   for (unsigned closed = 0; closed < 2; closed++) {
     const uint64_t hash = neighborhood_hash(vertex, closed);
     uint32_t entry = graph->buckets[hash % graph->n][closed];
-    while (entry != 0) {
+    while (entry != 0 && qsop_charge_work(graph->budget, 1U)) {
       const uint32_t u = entry - 1U;
       const dh_vertex_t *other = &graph->vertices[u];
       if (u != v && neighborhood_hash(other, closed) == hash &&
@@ -318,8 +322,11 @@ static void reroot_at_centroid(qsop_rankwidth_decomposition_t *decomposition, ui
 }
 
 bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *decomposition,
-                 qsop_error_t *error) {
+                 qsop_work_budget_t *budget, qsop_error_t *error) {
   const uint32_t n = decomposition->nvars;
+  if (!qsop_charge_work(budget, 24ULL * n + 14ULL * qsop->nedges)) {
+    return false;
+  }
   dh_graph_t graph = {
       .vertices = calloc(n, sizeof(*graph.vertices)),
       .arcs = calloc(qsop->nedges == 0 ? 1U : qsop->nedges, 2U * sizeof(*graph.arcs)),
@@ -327,6 +334,7 @@ bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *de
       .marked = calloc(decomposition->words, sizeof(*graph.marked)),
       .pending = calloc(n, sizeof(*graph.pending)),
       .n = n,
+      .budget = budget,
   };
   dh_step_t *steps = calloc(n, sizeof(*steps));
   uint32_t **leaf_link = calloc(n, sizeof(*leaf_link));
@@ -340,7 +348,8 @@ bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *de
 
   rw_node_t *nodes = decomposition->nodes;
   uint32_t next_join = n;
-  uint32_t combined_root = UINT32_MAX;
+  uint32_t *roots = decomposition->postorder;
+  uint32_t nroots = 0U;
   for (uint32_t seed = 0; seed < n; seed++) {
     if (graph.vertices[seed].seen) {
       continue;
@@ -351,6 +360,9 @@ bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *de
     uint32_t root = seed;
     /* Check pending vertices in ID order. */
     while (remaining > 1U && graph.pending_count != 0) {
+      if (!qsop_charge_work(budget, 1U)) {
+        goto done;
+      }
       const uint32_t vertex = pop_pending(&graph);
       const uint32_t anchor = find_anchor(&graph, vertex);
       if (anchor != UINT32_MAX) {
@@ -379,16 +391,12 @@ bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *de
       leaf_link[anchor] = &nodes[join].left;
       leaf_link[vertex] = &nodes[join].right;
     }
-    if (combined_root == UINT32_MAX) {
-      combined_root = root;
-    } else {
-      const uint32_t join = next_join++;
-      nodes[join] = (rw_node_t){.kind = RW_NODE_JOIN, .left = combined_root, .right = root};
-      combined_root = join;
-    }
+    roots[nroots++] = root;
   }
-  reroot_at_centroid(decomposition, combined_root);
-  decomposition->root = combined_root;
+  decomposition->root = rw_join_component_roots(nodes, roots, nroots, &next_join);
+  if (nroots == 1U) {
+    reroot_at_centroid(decomposition, decomposition->root);
+  }
   ok = true;
 
 done:

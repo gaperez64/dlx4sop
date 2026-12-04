@@ -60,7 +60,7 @@ def main() -> int:
         "solve_mode_kernel": "single-fourier",
         "rankwidth_delegations": "1",
         "treewidth_delegations": "0",
-        "rankwidth_cutrank_width": "10",
+        "rankwidth_cutrank_width": "1",
     }
     for key, value in expected.items():
         if branch.get(key) != value:
@@ -81,9 +81,16 @@ def main() -> int:
             )
     else:
         raise AssertionError(f"branch reported unknown bitset kernel {bitset_kernel!r}")
-    if int(branch["rankwidth_tripartite_simd_scalar_fallback_ops"]) <= 0:
+    elimination = run(
+        exe, fixture, ["--format", "stats", "--include-result", "--branch-rw-source",
+                       "from-treewidth"],
+    )
+    if (elimination.get("rankwidth_delegations") != "1" or
+            elimination.get("rankwidth_cutrank_width") != "10"):
+        raise AssertionError(f"expected a width-10 elimination delegation: {elimination}")
+    if int(elimination["rankwidth_tripartite_simd_scalar_fallback_ops"]) <= 0:
         raise AssertionError("branch did not report delegated tripartite scalar work")
-    if bitset_kernel == "scalar" and int(branch["rankwidth_tripartite_simd_vectorized_ops"]) != 0:
+    if bitset_kernel == "scalar" and int(elimination["rankwidth_tripartite_simd_vectorized_ops"]) != 0:
         raise AssertionError("scalar branch reported tripartite vector work")
     for key in ("rankwidth_table_forecast", "rankwidth_join_pair_forecast", "join_pairs"):
         if int(branch.get(key, "0")) <= 0:
@@ -105,6 +112,7 @@ def main() -> int:
             "single-fourier", "--max-vars", "2000",
         ],
     )
+    assert_within_bounds("DH vs elimination tree", branch, elimination)
     assert_within_bounds("branch vs direct rankwidth", branch, rankwidth)
     assert_within_bounds("branch vs direct treewidth", branch, treewidth)
     print("InferQ branch delegation regression passed")
