@@ -2693,6 +2693,18 @@ int main(int argc, char **argv) {
     } else if (backend == SOLVE_BACKEND_RANKWIDTH) {
       const uint64_t decomposition_start = qsop_trace_begin(trace_ptr);
       uint64_t forecast_bytes = 0U;
+      rw_decomposition_score_t count_score = {0};
+      const bool count_best =
+          rankwidth_mode == QSOP_RANKWIDTH_SOLVE_COUNT_TABLE && qsop->nedges != 0 &&
+          qsop->nvars <= max_vars && qsop->r <= UINT32_MAX &&
+          rankwidth_decomposition_path == NULL &&
+          (!rankwidth_generator_set || rankwidth_generator == QSOP_RANKWIDTH_GENERATOR_BEST);
+      const qsop_rankwidth_solve_options_t rankwidth_options = {
+          .join_strategy = rw_join_strategy,
+          .materialize_join_max_pairs = rw_materialize_join_max_pairs,
+          .fourier_kernel = rw_fourier_kernel,
+          .qpf_max_terms = qpf_max_terms,
+      };
       if (rankwidth_decomposition_path != NULL) {
         FILE *decomposition_file = fopen(rankwidth_decomposition_path, "r");
         if (decomposition_file == NULL) {
@@ -2715,6 +2727,10 @@ int main(int argc, char **argv) {
           }
           return 1;
         }
+      } else if (count_best) {
+        ok = rw_decomposition_generate_count_best(qsop, &rankwidth_options, trace_ptr,
+                                                  &rankwidth_decomposition, &count_score, &error);
+        rankwidth_decomposition_label = "best";
       } else if (rankwidth_generator == QSOP_RANKWIDTH_GENERATOR_OUM) {
         ok = qsop_rankwidth_decomposition_generate_options(
             qsop, rankwidth_generator,
@@ -2763,11 +2779,10 @@ int main(int argc, char **argv) {
       }
       /* Check the solve forecast after generation has passed its own budget check. */
       if (ok && rw_memory_budget_bytes > 0) {
-        uint64_t fe = 0;
-        uint64_t jp = 0;
+        uint64_t fe = count_score.table_forecast;
         qsop_error_t fe_err = {0};
-        if (qsop_rankwidth_decomposition_forecast(qsop, rankwidth_decomposition, &fe, &jp,
-                                                  &fe_err)) {
+        if (fe != 0U || qsop_rankwidth_decomposition_forecast(qsop, rankwidth_decomposition, &fe,
+                                                              NULL, &fe_err)) {
           forecast_bytes = fe * (uint64_t)qsop->r * sizeof(uint64_t);
         }
       }
@@ -2810,15 +2825,9 @@ int main(int argc, char **argv) {
         }
       }
       if (ok) {
-        ok = qsop_solve_rankwidth_options_mode_trace_stats(
-            qsop, rankwidth_decomposition, max_vars, rankwidth_mode,
-            &(qsop_rankwidth_solve_options_t){
-                .join_strategy = rw_join_strategy,
-                .materialize_join_max_pairs = rw_materialize_join_max_pairs,
-                .fourier_kernel = rw_fourier_kernel,
-                .qpf_max_terms = qpf_max_terms,
-            },
-            &result, &solve_stats, trace_ptr, &error);
+        ok = rw_solve_with_decomposition_score(
+            qsop, rankwidth_decomposition, max_vars, rankwidth_mode, &rankwidth_options,
+            count_best ? &count_score : NULL, &result, &solve_stats, trace_ptr, &error);
       }
     rankwidth_done:;
     } else {

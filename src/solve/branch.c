@@ -1379,8 +1379,12 @@ static branch_qpf_applicability_t branch_qpf_applicability(
 
 /* Nanoseconds for the rankwidth solve. probe_ns is the cost of the decomposition probe: charged
  * before the probe has run, zero afterwards. */
-static uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *pol, uint64_t rw_table,
-                                             uint64_t rw_join, uint64_t rw_sig, uint64_t probe_ns) {
+uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *pol, uint64_t rw_table,
+                                      uint64_t rw_join, uint64_t rw_sig, uint64_t probe_ns) {
+  const qsop_branch_policy_t defaults = branch_policy_normalize(NULL);
+  if (pol == NULL) {
+    pol = &defaults;
+  }
   uint64_t est = qsop_saturating_mul_u64(pol->C_rw_table, rw_table);
   qsop_add_saturating_u64(&est, qsop_saturating_mul_u64(pol->C_rw_join, rw_join));
   qsop_add_saturating_u64(&est, qsop_saturating_mul_u64(pol->C_rw_sig, rw_sig));
@@ -1494,10 +1498,11 @@ bool qsop_branch_single_treewidth_clearly_preferred(uint32_t prefix_cut_rank, ui
  * primary decomposition came from the from-treewidth generator. On success it may replace
  * *decomposition and update the forecasts in place; native-generation failure is silently ignored
  * (the primary decomposition is kept, and the caller's error stays untouched). */
-static void branch_rankwidth_maybe_prefer_native(
-    qsop_instance_t *sub, qsop_rankwidth_generator_t primary_gen, uint32_t cutrank_width,
-    branch_search_stats_t *stats, qsop_rankwidth_decomposition_t **decomposition,
-    uint64_t *table_forecast, uint64_t *join_forecast) {
+static void branch_rankwidth_maybe_prefer_native(qsop_instance_t *sub,
+                                                 qsop_rankwidth_generator_t primary_gen,
+                                                 branch_search_stats_t *stats,
+                                                 qsop_rankwidth_decomposition_t **decomposition,
+                                                 rw_decomposition_score_t *score) {
   if (stats->rw_source != QSOP_BRANCH_RW_SOURCE_BOTH ||
       primary_gen != QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH) {
     return;
@@ -1508,17 +1513,16 @@ static void branch_rankwidth_maybe_prefer_native(
                                              &native_error)) {
     return;
   }
-  uint64_t native_table = qsop_saturating_mul_u64(binary_assignment_forecast(cutrank_width), sub->r);
-  uint64_t native_join = 0;
-  if (qsop_rankwidth_decomposition_forecast(sub, native_dec, &native_table, &native_join, NULL) &&
-      (native_table < *table_forecast ||
-       (native_table == *table_forecast && native_join < *join_forecast))) {
+  rw_decomposition_score_t native;
+  if (rw_decomposition_legacy_score(sub, native_dec, NULL, &native, NULL, NULL) &&
+      (native.table_forecast < score->table_forecast ||
+       (native.table_forecast == score->table_forecast &&
+        native.join_pair_forecast < score->join_pair_forecast))) {
     qsop_rankwidth_decomposition_free(*decomposition);
     *decomposition = native_dec;
     native_dec = NULL;
-    *table_forecast = native_table;
-    *join_forecast = native_join;
-    branch_trace_event(stats, "branch.rankwidth_source_native_preferred", native_table);
+    *score = native;
+    branch_trace_event(stats, "branch.rankwidth_source_native_preferred", native.table_forecast);
   }
   qsop_rankwidth_decomposition_free(native_dec);
 }
@@ -1602,29 +1606,23 @@ static bool branch_try_rankwidth_delegate(
     return false;
   }
 
-  uint32_t cutrank_width = 0;
-  if (!qsop_rankwidth_decomposition_width(sub, decomposition, &cutrank_width, error)) {
+  rw_decomposition_score_t score;
+  if (!rw_decomposition_legacy_score(sub, decomposition, NULL, &score, NULL, error)) {
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
   }
+  const uint32_t cutrank_width = score.cutrank_width;
   qsop_trace_emit_elapsed(stats->trace, "branch.rankwidth_probe", stats->depth, cutrank_width,
                           generate_start);
   branch_trace_event(stats, "branch.rankwidth_cutrank_probe", cutrank_width);
   max_u32(&stats->rankwidth_cutrank_width, cutrank_width);
-  uint64_t rankwidth_table_forecast =
-      qsop_saturating_mul_u64(binary_assignment_forecast(cutrank_width), sub->r);
-  uint64_t rankwidth_join_pair_forecast = 0;
-  if (!qsop_rankwidth_decomposition_forecast(sub, decomposition, &rankwidth_table_forecast,
-                                             &rankwidth_join_pair_forecast, error)) {
-    qsop_rankwidth_decomposition_free(decomposition);
-    return false;
-  }
   const uint64_t generation_ns = qsop_trace_elapsed_ns(generate_start_ns);
-  branch_trace_event(stats, "branch.rankwidth_table_forecast", rankwidth_table_forecast);
-  branch_trace_event(stats, "branch.rankwidth_join_pair_forecast", rankwidth_join_pair_forecast);
+  branch_trace_event(stats, "branch.rankwidth_table_forecast", score.table_forecast);
+  branch_trace_event(stats, "branch.rankwidth_join_pair_forecast", score.join_pair_forecast);
 
-  branch_rankwidth_maybe_prefer_native(sub, primary_gen, cutrank_width, stats, &decomposition,
-                                       &rankwidth_table_forecast, &rankwidth_join_pair_forecast);
+  branch_rankwidth_maybe_prefer_native(sub, primary_gen, stats, &decomposition, &score);
+  const uint64_t rankwidth_table_forecast = score.table_forecast;
+  const uint64_t rankwidth_join_pair_forecast = score.join_pair_forecast;
 
   if (rankwidth_table_forecast > stats->rankwidth_table_forecast) {
     stats->rankwidth_table_forecast = rankwidth_table_forecast;
@@ -1679,14 +1677,13 @@ static bool branch_try_rankwidth_delegate(
     return true;
   }
   const bool ok =
-      use_fourier
-          ? qsop_solve_rankwidth_mode_trace_stats(sub, decomposition, sub->nvars,
-                                                  QSOP_RANKWIDTH_SOLVE_FOURIER, &part_result,
-                                                  &delegated, stats->trace, error)
-          : (qsop_counts_alloc((uint32_t)sub->r, &part_counts, error) &&
-             qsop_solve_rankwidth_count_table_mod_stats(sub, decomposition, stats->count_modulus,
-                                                        part_counts, &delegated, stats->trace,
-                                                        error));
+      use_fourier ? rw_solve_with_decomposition_score(sub, decomposition, sub->nvars,
+                                                      QSOP_RANKWIDTH_SOLVE_FOURIER, NULL, &score,
+                                                      &part_result, &delegated, stats->trace, error)
+                  : (qsop_counts_alloc((uint32_t)sub->r, &part_counts, error) &&
+                     rw_solve_count_mod_with_decomposition_score(sub, decomposition, &score,
+                                                                 stats->count_modulus, part_counts,
+                                                                 &delegated, stats->trace, error));
   qsop_trace_emit_elapsed(stats->trace, "branch.rankwidth_delegate", stats->depth, sub->nvars,
                           solve_start);
   qsop_rankwidth_decomposition_free(decomposition);

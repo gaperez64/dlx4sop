@@ -325,6 +325,43 @@ the public count-table API gave median wall times of 0.29 s before and
 0.05 s after. Median peak RSS fell from 12,788 to 9,104 KiB. The residue
 vectors matched byte for byte.
 
+### Tree decompositions for exact counts
+
+For count-table solves on graphs with edges, BEST starts with the linear
+order. It adopts a candidate only if the branch solver's count cost estimate
+is lower. If the estimate is unavailable, the solve stays with the linear
+order. An explicit decomposition or generator takes precedence.
+
+The dense tree join shares GF(2) reduction and the 1 GiB dense allocation cap
+with the linear solver. The hashed join handles wider residue vectors, trees
+above the cap, and dense allocation failures.
+
+The GCC 16.2.1 release builds ran on an i7-11850H, one solve at a time under
+`timeout 300` and `ulimit -v 6291456`.
+
+```sh
+sop-solve --backend rankwidth --solve-mode count-table --max-vars 4096 --format amplitude input.qsop
+```
+
+| Input | `cb2f4f6` wall (s) | Peak RSS (KiB) | Round 3 wall (s) | Peak RSS (KiB) | Current wall (s) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qaoa-dense-22-p2-exact` | 0.53 | 395,764 | 0.24 | 133,936 | 0.24 | 134,108 |
+| `qaoa-complete-30-p2-exact` | <0.01 | 3,028 | <0.01 | 3,060 | 0.01 | 3,044 |
+| `qaoa-dense-34-p1-exact` | 0.01 | 10,872 | 0.01 | 9,196 | 0.01 | 9,116 |
+| `qaoa-dense-34-p2-exact` | 13.14 (allocation failed) | 5,148,192 | 12.87 (allocation failed) | 5,194,760 | 12.76 (allocation failed) | 5,210,032 |
+| `binary-tree-7-12` | 7.04 | 7,760 | 0.11 | 6,920 | 0.13 | 7,340 |
+| EPR k=18 | 0.04 | 27,256 | <0.01 | 3,268 | <0.01 | 3,152 |
+| EPR k=20 | 0.19 | 100,984 | <0.01 | 2,888 | <0.01 | 3,088 |
+| EPR k=22 | 1.63 | 395,824 | <0.01 | 3,060 | <0.01 | 3,288 |
+
+All three builds printed byte-identical amplitudes on seven inputs.
+Dense 34-p2 exhausted the signature pool in all three under the 6 GiB limit.
+
+DHAT measured 10,480 bytes of peak live heap on the 24-variable band
+graph both before and after the change. On the 160-variable near-path,
+peak live heap fell from 47,492 to 44,284 bytes. Both cases used the
+linear DP and produced identical residue vectors.
+
 ### Product shapes
 
 Treewidth projects each union-scope assignment to one row of each factor
@@ -345,7 +382,7 @@ matrix products for a suitable join. In the default dense-34-p1 runs,
 one child's cut rank is always at most five. That rank bounds the sum of
 the two EPR exponents incident to that child, so at least one of the
 three matrix dimensions is at most four. Reducing transition-map and
-sorting costs would target more of the delegate time. [Rank-width join](../src/solve/rankwidth_dp_counts.c#L1392)
+sorting costs would target more of the delegate time. [Rank-width join](../src/solve/rankwidth_dp_counts.c#L1001)
 
 The forced EPR decomposition used in the floating-point benchmark can
 expose a square product of side `2^(k/2)`. The ablation uses the left-deep

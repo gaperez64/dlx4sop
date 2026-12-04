@@ -24,6 +24,12 @@ void *malloc(size_t size) {
 }
 
 void *calloc(size_t count, size_t size) {
+  const char *count_tree =
+      size == sizeof(rw_count_tree_table_t) ? getenv("DLX_TEST_TRACE_RW_COUNT_TREE_TABLES") : NULL;
+  if (count_tree != NULL && count == strtoul(count_tree, NULL, 10)) {
+    static const char message[] = "allocated dense count-tree descriptors\n";
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1U);
+  }
   static int dense_failed;
   if (!dense_failed && count == 4096 && size == sizeof(uint64_t) &&
       getenv("DLX_TEST_FAIL_RW_DENSE_COUNTS") != NULL) {
@@ -36,8 +42,11 @@ void *calloc(size_t count, size_t size) {
   const char *forecast =
       size == sizeof(uint64_t) ? getenv("DLX_TEST_FAIL_RW_FORECAST_NODES") : NULL;
   if (forecast != NULL && count == strtoul(forecast, NULL, 10)) {
-    errno = ENOMEM;
-    return NULL;
+    static int forecast_calls;
+    if (getenv("DLX_TEST_KEEP_FIRST_RW_FORECAST_ALLOCATION") == NULL || forecast_calls++ != 0) {
+      errno = ENOMEM;
+      return NULL;
+    }
   }
   const char *nodes =
       size == sizeof(rw_complex64_table_t) ? getenv("DLX_TEST_FAIL_RW_NODES") : NULL;

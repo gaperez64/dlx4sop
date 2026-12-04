@@ -72,10 +72,7 @@ struct qsop_rankwidth_decomposition {
   uint64_t *node_vars;
   uint32_t *postorder;
   uint32_t postorder_len;
-  /* Cached score populated by qsop_rankwidth_decomposition_width.
-   * When score_cached is true, rankwidth_record_decomposition_diagnostics
-   * skips recomputing decomposition_score and uses these values directly. */
-  bool score_cached;
+  /* Exact decomposition dumps also use the cached width. */
   uint32_t cached_cutrank_width;
   uint64_t cached_table_forecast;
   uint64_t cached_join_pair_forecast;
@@ -97,6 +94,13 @@ struct qsop_rankwidth_decomposition {
   uint64_t planner_budget_ns;
   uint64_t planner_budget_exhaustions;
 };
+enum { RW_COUNT_MAX_RANK = 26, RW_COUNT_TREE_MAX_RESIDUES = 16 };
+#define RW_COUNT_DENSE_BYTES (UINT64_C(1) << 30U)
+typedef struct rw_count_tree_table {
+  uint64_t *counts;
+  uint32_t rank;
+  uint32_t generators[RW_COUNT_MAX_RANK];
+} rw_count_tree_table_t;
 typedef struct rw_entry {
   uint32_t signature;
   uint32_t residue;
@@ -262,6 +266,7 @@ typedef struct rw_decomposition_score {
   uint32_t cutrank_width;
   uint64_t table_forecast;
   uint64_t join_pair_forecast;
+  uint64_t linear_count_rows;
   bool single_feasible;
   uint64_t single_predicted_ns;
   uint64_t single_peak_bytes;
@@ -421,7 +426,19 @@ bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d
                   qsop_error_t *error);
 typedef struct {
   uint64_t left_ns, candidates, scored, estimated_ns, exhaustions;
+  const qsop_rankwidth_solve_options_t *count_options;
 } rw_best_plan_t;
+
+bool rw_decomposition_generate_count_best(const qsop_instance_t *qsop,
+                                          const qsop_rankwidth_solve_options_t *solve_options,
+                                          qsop_solve_trace_t *trace,
+                                          qsop_rankwidth_decomposition_t **out,
+                                          rw_decomposition_score_t *score, qsop_error_t *error);
+uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *policy, uint64_t tables,
+                                      uint64_t joins, uint64_t signatures, uint64_t probe_ns);
+bool rw_linear_count_structure(const qsop_instance_t *qsop,
+                               const qsop_rankwidth_decomposition_t *decomposition,
+                               rw_decomposition_score_t *score, qsop_work_budget_t *budget);
 
 typedef struct {
   qsop_rankwidth_generator_t generator;
@@ -598,8 +615,20 @@ bool rw_join_plan_parent_signature(rw_join_plan_t *plan, rw_signature_pool_t *po
 
 bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
                                          const qsop_rankwidth_decomposition_t *decomposition,
-                                         qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                         qsop_error_t *error);
+                                         const rw_decomposition_score_t *structural_score,
+                                         bool single_mode, qsop_solve_stats_t *stats,
+                                         qsop_solve_trace_t *trace, qsop_error_t *error);
+bool rw_solve_with_decomposition_score(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_t *decomposition,
+                                       uint32_t max_vars, qsop_rankwidth_solve_mode_t mode,
+                                       const qsop_rankwidth_solve_options_t *options,
+                                       const rw_decomposition_score_t *score, qsop_result_t **out,
+                                       qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                                       qsop_error_t *error);
+bool rw_solve_count_mod_with_decomposition_score(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    const rw_decomposition_score_t *score, uint64_t count_modulus, uint64_t *counts,
+    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace, qsop_error_t *error);
 
 bool rw_refuse_large_modulus(const qsop_instance_t *qsop, qsop_error_t *error);
 

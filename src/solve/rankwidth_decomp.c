@@ -1446,10 +1446,11 @@ static bool generate_exact(const qsop_instance_t *qsop,
   if (decomposition == NULL) {
     return false;
   }
-  uint32_t width;
   if ((qsop->nvars != 0U && !validate_decomposition(decomposition, work, error)) ||
       !(single_fourier ? cache_single_score_if_requested(qsop, decomposition, options, work, error)
-                       : qsop_rankwidth_decomposition_width(qsop, decomposition, &width, error))) {
+                       : work != NULL || qsop_rankwidth_decomposition_width(
+                                             qsop, decomposition,
+                                             &decomposition->cached_cutrank_width, error))) {
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
   }
@@ -1519,7 +1520,8 @@ bool rw_decomposition_best_next(const qsop_instance_t *qsop,
     }
     uint64_t limit_ns = plan->left_ns;
     if (generator == QSOP_RANKWIDTH_GENERATOR_EXACT) {
-      const uint64_t minimum = rw_single_minimum_join_ns(qsop->nvars);
+      const uint64_t minimum =
+          plan->count_options == NULL ? rw_single_minimum_join_ns(qsop->nvars) : 0U;
       const uint64_t savings =
           incumbent.single_predicted_ns > minimum ? incumbent.single_predicted_ns - minimum : 0U;
       const uint64_t scoring = qsop_saturating_mul_u64(
@@ -1578,7 +1580,39 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
                                    qsop_rankwidth_generator_t generator,
                                    const qsop_rankwidth_decomposition_options_t *options,
                                    bool packed_order, qsop_work_budget_t *budget,
+                                   const qsop_rankwidth_solve_options_t *count_options,
+                                   rw_decomposition_score_t *count_score,
                                    qsop_rankwidth_decomposition_t **out, qsop_error_t *error);
+
+static bool best_score(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *candidate,
+                       const qsop_rankwidth_decomposition_options_t *options,
+                       const rw_best_plan_t *plan, rw_decomposition_score_t *score,
+                       qsop_work_budget_t *budget, qsop_error_t *error) {
+  if (plan->count_options == NULL && options != NULL) {
+    return rw_decomposition_single_score_bounded(qsop, candidate, options, score, budget, error);
+  }
+  const bool count_linear =
+      plan->count_options != NULL && plan->count_options->join_strategy == QSOP_RANKWIDTH_JOIN_AUTO;
+  if (!(count_linear && rw_linear_count_structure(qsop, candidate, score, budget)) &&
+      !rw_decomposition_legacy_score(qsop, candidate, NULL, score, budget, error)) {
+    return false;
+  }
+  if (plan->count_options != NULL) {
+    const uint64_t r = qsop->r;
+    const bool linear = count_linear && score->linear_count_rows != 0;
+    const uint64_t work = linear ? qsop_saturating_mul_u64(score->linear_count_rows, r)
+                                 : qsop_saturating_mul_u64(score->join_pair_forecast, r * r);
+    score->single_predicted_ns = branch_rankwidth_estimate_ns(
+        NULL, score->table_forecast, work, rw_binary_signature_bound(score->cutrank_width), 0);
+  }
+  return true;
+}
+
+static bool best_improves(const rw_best_plan_t *plan, rw_decomposition_score_t score,
+                          rw_decomposition_score_t incumbent) {
+  return plan->count_options != NULL ? score.single_predicted_ns < incumbent.single_predicted_ns
+                                     : rw_decomposition_best_improves(score, incumbent);
+}
 
 qsop_rankwidth_decomposition_t *rw_decomposition_best_trial(const qsop_instance_t *qsop,
                                                             const rw_best_trial_t *trial,
@@ -1600,14 +1634,13 @@ qsop_rankwidth_decomposition_t *rw_decomposition_best_trial(const qsop_instance_
     qsop_trace_emit(trial->options.oum_trace, "rankwidth.best_oum_max_k", 0,
                     trial->options.oum_max_k, 0);
   }
-  const bool generated = trial->exact != NULL
-                             ? generate_exact(qsop, &trial->options, true, NULL, trial->exact,
-                                              &budget, &candidate, error)
-                             : generate_decomposition(qsop, trial->generator, &trial->options,
-                                                      packed_order, &budget, &candidate, error);
-  if (!generated ||
-      !rw_decomposition_single_score_bounded(qsop, candidate, &trial->options, score, &budget,
-                                             error)) {
+  const bool generated =
+      trial->exact != NULL
+          ? generate_exact(qsop, &trial->options, plan->count_options == NULL, NULL, trial->exact,
+                           &budget, &candidate, error)
+          : generate_decomposition(qsop, trial->generator, &trial->options, packed_order, &budget,
+                                   plan->count_options, NULL, &candidate, error);
+  if (!generated || !best_score(qsop, candidate, &trial->options, plan, score, &budget, error)) {
     qsop_rankwidth_decomposition_free(candidate);
     candidate = NULL;
   } else {
@@ -1628,8 +1661,9 @@ bool rw_decomposition_best_select(const qsop_instance_t *qsop, const rw_best_tri
   rw_decomposition_score_t score = {0};
   qsop_rankwidth_decomposition_t *candidate =
       rw_decomposition_best_trial(qsop, trial, packed_order, plan, &score, error);
-  if (candidate == NULL ||
-      (*winner != NULL && !rw_decomposition_best_improves(score, *winner_score))) {
+  const bool have_winner =
+      *winner != NULL || (plan->count_options != NULL && winner_score->table_forecast != 0U);
+  if (candidate == NULL || (have_winner && !best_improves(plan, score, *winner_score))) {
     qsop_rankwidth_decomposition_free(candidate);
     return false;
   }
@@ -1643,6 +1677,8 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
                                    qsop_rankwidth_generator_t generator,
                                    const qsop_rankwidth_decomposition_options_t *options,
                                    bool packed_order, qsop_work_budget_t *budget,
+                                   const qsop_rankwidth_solve_options_t *count_options,
+                                   rw_decomposition_score_t *count_score,
                                    qsop_rankwidth_decomposition_t **out, qsop_error_t *error) {
   if (qsop == NULL || out == NULL) {
     qsop_set_error(error, "internal error: null rankwidth decomposition generation argument");
@@ -1650,13 +1686,15 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
   }
   *out = NULL;
   if (generator == QSOP_RANKWIDTH_GENERATOR_EXACT) {
-    return generate_exact(qsop, options, options != NULL, NULL, NULL, budget, out, error);
+    return generate_exact(qsop, options, options != NULL && count_options == NULL, NULL, NULL,
+                          budget, out, error);
   }
   const bool oum = generator == QSOP_RANKWIDTH_GENERATOR_OUM;
   uint32_t oum_k = options != NULL ? options->oum_k : 0U;
   const uint32_t oum_max_k = options != NULL ? options->oum_max_k : 0U;
   qsop_solve_trace_t *oum_trace = options != NULL && budget == NULL ? options->oum_trace : NULL;
-  const bool single_score = options != NULL && !(oum && options->oum_legacy_score);
+  const bool single_score =
+      options != NULL && count_options == NULL && !(oum && options->oum_legacy_score);
   if (oum && oum_k != 0 && oum_max_k != 0) {
     qsop_set_error(error, "an Oum search limit requires automatic k selection");
     return false;
@@ -1687,7 +1725,8 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     if (!make_from_treewidth_decomposition(qsop, packed_order, budget, &decomposition, error)) {
       return false;
     }
-    if (!cache_single_score_if_requested(qsop, decomposition, options, budget, error)) {
+    if (!cache_single_score_if_requested(qsop, decomposition, single_score ? options : NULL, budget,
+                                         error)) {
       qsop_rankwidth_decomposition_free(decomposition);
       return false;
     }
@@ -1705,7 +1744,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     rw_decomposition_score_t winner_score = {0};
     uint64_t winner_max = UINT64_MAX, winner_pairs = UINT64_MAX;
     uint64_t planner_budget_ns = 0U, packed_admission_ns = 0U;
-    rw_best_plan_t plan = {0};
+    rw_best_plan_t plan = {.count_options = count_options};
     const bool progressive =
         options != NULL && options->best_search != QSOP_RANKWIDTH_BEST_EXHAUSTIVE;
     bool tried_treewidth = false;
@@ -1723,8 +1762,9 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
       qsop_rankwidth_decomposition_t *cand = NULL;
       rw_decomposition_score_t cand_score = {0};
       const uint64_t previous_exhaustions = plan.exhaustions;
+      const bool have_winner = winner_generator != QSOP_RANKWIDTH_GENERATOR_BEST;
       bool scored;
-      if (progressive && !cheap) {
+      if (progressive && (!cheap || (count_options != NULL && have_winner))) {
         if (candidate_estimated_ns > packed_admission_ns || plan.left_ns == 0U) {
           plan.exhaustions++;
           continue;
@@ -1741,25 +1781,33 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
         qsop_work_budget_t *bounded = progressive ? &work : NULL;
         plan.candidates++;
         qsop_add_saturating_u64(&plan.estimated_ns, candidate_estimated_ns);
-        scored =
-            generate_decomposition(qsop, candidate, options, true, bounded, &cand, error) &&
-            (options == NULL ? rw_decomposition_legacy_score(qsop, cand, NULL, &cand_score, NULL,
-                                                               error)
-                             : rw_decomposition_single_score_bounded(qsop, cand, options,
-                                                                     &cand_score, bounded, error));
+        scored = generate_decomposition(qsop, candidate, options, true, bounded, count_options,
+                                        NULL, &cand, error) &&
+                 best_score(qsop, cand, options, &plan, &cand_score, bounded, error);
         plan.exhaustions += work.exhausted;
         plan.scored += scored;
       }
       if (!scored) {
+        if (count_options != NULL && cand != NULL &&
+            candidate == QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP) {
+          if (error != NULL) {
+            *error = (qsop_error_t){0};
+          }
+          *out = cand;
+          return true;
+        }
         qsop_rankwidth_decomposition_free(cand);
-        if (plan.exhaustions != previous_exhaustions) {
+        if (plan.exhaustions != previous_exhaustions || (count_options != NULL && have_winner)) {
           continue;
         }
         qsop_rankwidth_decomposition_free(winner);
         return false;
       }
-      if (progressive && candidate == QSOP_RANKWIDTH_GENERATOR_BALANCED) {
-        const uint64_t forecast = best_budget_forecast(cand_score, winner_score);
+      if (progressive && candidate == (count_options != NULL ? QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP
+                                                             : QSOP_RANKWIDTH_GENERATOR_BALANCED)) {
+        const uint64_t forecast = count_options != NULL
+                                      ? cand_score.single_predicted_ns
+                                      : best_budget_forecast(cand_score, winner_score);
         planner_budget_ns = min_u64(forecast / 5U, RW_BEST_OPTIONAL_BUDGET_CAP_NS);
         packed_admission_ns = plan.left_ns = planner_budget_ns;
       }
@@ -1767,10 +1815,9 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
       const uint64_t cand_max = cand_score.table_forecast;
       const uint64_t cand_pairs = cand_score.join_pair_forecast;
       const bool take =
-          winner == NULL ||
-          (options == NULL
-               ? (cand_max < winner_max || (cand_max == winner_max && cand_pairs < winner_pairs))
-               : rw_decomposition_best_improves(cand_score, winner_score));
+          !have_winner || (options == NULL ? (cand_max < winner_max ||
+                                              (cand_max == winner_max && cand_pairs < winner_pairs))
+                                           : best_improves(&plan, cand_score, winner_score));
       if (take) {
         qsop_rankwidth_decomposition_free(winner);
         winner = cand;
@@ -1778,11 +1825,16 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
         winner_max = cand_max;
         winner_pairs = cand_pairs;
         winner_score = cand_score;
+        /* The input-order tree is cheap to rebuild after the trials. */
+        if (count_options != NULL && candidate == QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP) {
+          qsop_rankwidth_decomposition_free(winner);
+          winner = NULL;
+        }
       } else {
         qsop_rankwidth_decomposition_free(cand);
       }
     }
-    if (winner == NULL) {
+    if (winner_generator == QSOP_RANKWIDTH_GENERATOR_BEST) {
       qsop_set_error(error, "rankwidth BEST found no feasible decomposition candidate");
       return false;
     }
@@ -1820,7 +1872,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
         rw_exact_graph_free(trial.exact);
       }
     }
-    if (options != NULL && !winner_score.single_feasible) {
+    if (single_score && !winner_score.single_feasible) {
       qsop_rankwidth_decomposition_free(winner);
       qsop_set_error(error,
                      "rankwidth BEST found no decomposition within the single-mode memory limit");
@@ -1829,10 +1881,17 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     if (options != NULL) {
       qsop_trace_emit(options->oum_trace, "rankwidth.best_generator", 0, winner_generator, 0);
     }
+    if (winner == NULL &&
+        !qsop_rankwidth_decomposition_generate(qsop, winner_generator, &winner, error)) {
+      return false;
+    }
     winner->planner_candidates = plan.candidates;
     winner->planner_estimated_ns = plan.estimated_ns;
     winner->planner_budget_ns = planner_budget_ns;
     winner->planner_budget_exhaustions = plan.exhaustions;
+    if (count_score != NULL) {
+      *count_score = winner_score;
+    }
     *out = winner;
     return true;
   }
@@ -1857,7 +1916,8 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     if (!ok) {
       return false;
     }
-    if (!cache_single_score_if_requested(qsop, decomposition, options, budget, error)) {
+    if (!cache_single_score_if_requested(qsop, decomposition, single_score ? options : NULL, budget,
+                                         error)) {
       qsop_rankwidth_decomposition_free(decomposition);
       return false;
     }
@@ -2035,9 +2095,9 @@ bool rw_decomposition_probe_bounded(const qsop_instance_t *qsop, const uint32_t 
                                                    ? QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH
                                                    : QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT;
   qsop_work_budget_t budget = work_budget(dispatch_candidate_budget_ns(qsop, generator));
-  const bool generated =
-      order != NULL ? from_order(qsop, order, &budget, out, error)
-                    : generate_decomposition(qsop, generator, options, true, &budget, out, error);
+  const bool generated = order != NULL ? from_order(qsop, order, &budget, out, error)
+                                       : generate_decomposition(qsop, generator, options, true,
+                                                                &budget, NULL, NULL, out, error);
   return generated &&
          rw_decomposition_single_score_bounded(qsop, *out, options, score, &budget, error);
 }
@@ -2076,7 +2136,17 @@ bool qsop_rankwidth_decomposition_generate_options(
     const qsop_instance_t *qsop, qsop_rankwidth_generator_t generator,
     const qsop_rankwidth_decomposition_options_t *options, qsop_rankwidth_decomposition_t **out,
     qsop_error_t *error) {
-  return generate_decomposition(qsop, generator, options, false, NULL, out, error);
+  return generate_decomposition(qsop, generator, options, false, NULL, NULL, NULL, out, error);
+}
+
+bool rw_decomposition_generate_count_best(const qsop_instance_t *qsop,
+                                          const qsop_rankwidth_solve_options_t *solve_options,
+                                          qsop_solve_trace_t *trace,
+                                          qsop_rankwidth_decomposition_t **out,
+                                          rw_decomposition_score_t *score, qsop_error_t *error) {
+  const qsop_rankwidth_decomposition_options_t options = {.oum_trace = trace};
+  return generate_decomposition(qsop, QSOP_RANKWIDTH_GENERATOR_BEST, &options, false, NULL,
+                                solve_options, score, out, error);
 }
 bool qsop_rankwidth_decomposition_generate(const qsop_instance_t *qsop,
                                            qsop_rankwidth_generator_t generator,

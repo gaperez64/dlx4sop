@@ -61,11 +61,10 @@ static bool rankwidth_try_qpf_single(const qsop_instance_t *qsop,
   return ok;
 }
 
-bool qsop_solve_rankwidth_count_table_mod_stats(const qsop_instance_t *qsop,
-                                                const qsop_rankwidth_decomposition_t *decomposition,
-                                                uint64_t count_modulus, uint64_t *counts,
-                                                qsop_solve_stats_t *stats,
-                                                qsop_solve_trace_t *trace, qsop_error_t *error) {
+bool rw_solve_count_mod_with_decomposition_score(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    const rw_decomposition_score_t *score, uint64_t count_modulus, uint64_t *counts,
+    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (stats != NULL) {
     *stats = (qsop_solve_stats_t){0};
   }
@@ -84,7 +83,8 @@ bool qsop_solve_rankwidth_count_table_mod_stats(const qsop_instance_t *qsop,
   if (qsop->nvars == 0) {
     return rw_solve_constant_mod(qsop, count_modulus, counts, stats, trace);
   }
-  if (!rw_record_decomposition_diagnostics(qsop, decomposition, stats, trace, error)) {
+  if (!rw_record_decomposition_diagnostics(qsop, decomposition, score, false, stats, trace,
+                                           error)) {
     return false;
   }
 
@@ -125,11 +125,21 @@ bool qsop_solve_rankwidth_count_table_mod_stats(const qsop_instance_t *qsop,
   free(adj);
   return ok;
 }
-bool qsop_solve_rankwidth_options_mode_trace_stats(
-    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
-    uint32_t max_vars, qsop_rankwidth_solve_mode_t mode,
-    const qsop_rankwidth_solve_options_t *options, qsop_result_t **out, qsop_solve_stats_t *stats,
-    qsop_solve_trace_t *trace, qsop_error_t *error) {
+bool qsop_solve_rankwidth_count_table_mod_stats(const qsop_instance_t *qsop,
+                                                const qsop_rankwidth_decomposition_t *decomposition,
+                                                uint64_t count_modulus, uint64_t *counts,
+                                                qsop_solve_stats_t *stats,
+                                                qsop_solve_trace_t *trace, qsop_error_t *error) {
+  return rw_solve_count_mod_with_decomposition_score(qsop, decomposition, NULL, count_modulus,
+                                                     counts, stats, trace, error);
+}
+bool rw_solve_with_decomposition_score(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_t *decomposition,
+                                       uint32_t max_vars, qsop_rankwidth_solve_mode_t mode,
+                                       const qsop_rankwidth_solve_options_t *options,
+                                       const rw_decomposition_score_t *score, qsop_result_t **out,
+                                       qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                                       qsop_error_t *error) {
   if (stats != NULL) {
     *stats = (qsop_solve_stats_t){0};
   }
@@ -163,7 +173,8 @@ bool qsop_solve_rankwidth_options_mode_trace_stats(
   if (qsop->nvars == 0) {
     return rw_solve_constant_result(qsop, out, stats, trace, error);
   }
-  if (!rw_record_decomposition_diagnostics(qsop, decomposition, stats, trace, error)) {
+  if (!rw_record_decomposition_diagnostics(qsop, decomposition, score, false, stats, trace,
+                                           error)) {
     return false;
   }
   const qsop_rankwidth_join_strategy_t js = o.join_strategy;
@@ -186,6 +197,14 @@ bool qsop_solve_rankwidth_options_mode_trace_stats(
           : rw_solve_count_table(qsop, decomposition, adj, js, mp, out, stats, trace, error);
   free(adj);
   return ok;
+}
+bool qsop_solve_rankwidth_options_mode_trace_stats(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    uint32_t max_vars, qsop_rankwidth_solve_mode_t mode,
+    const qsop_rankwidth_solve_options_t *options, qsop_result_t **out, qsop_solve_stats_t *stats,
+    qsop_solve_trace_t *trace, qsop_error_t *error) {
+  return rw_solve_with_decomposition_score(qsop, decomposition, max_vars, mode, options, NULL, out,
+                                           stats, trace, error);
 }
 bool qsop_solve_rankwidth_mode_trace_stats(const qsop_instance_t *qsop,
                                            const qsop_rankwidth_decomposition_t *decomposition,
@@ -268,7 +287,7 @@ static bool solve_rankwidth_single_mode(
                    qsop->nvars);
     return false;
   }
-  if (!rw_record_decomposition_diagnostics(qsop, decomposition, stats, trace, error)) {
+  if (!rw_record_decomposition_diagnostics(qsop, decomposition, NULL, true, stats, trace, error)) {
     return false;
   }
 
