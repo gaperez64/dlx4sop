@@ -24,6 +24,15 @@ void *malloc(size_t size) {
 }
 
 void *calloc(size_t count, size_t size) {
+  static int dense_failed;
+  if (!dense_failed && count == 4096 && size == sizeof(uint64_t) &&
+      getenv("DLX_TEST_FAIL_RW_DENSE_COUNTS") != NULL) {
+    static const char message[] = "injected dense count-buffer allocation failure\n";
+    dense_failed = 1;
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1U);
+    errno = ENOMEM;
+    return NULL;
+  }
   const char *forecast =
       size == sizeof(uint64_t) ? getenv("DLX_TEST_FAIL_RW_FORECAST_NODES") : NULL;
   if (forecast != NULL && count == strtoul(forecast, NULL, 10)) {

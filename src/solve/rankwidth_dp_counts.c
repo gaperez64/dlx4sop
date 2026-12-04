@@ -416,6 +416,206 @@ static uint64_t linear_table_nonzero_entries(const rw_linear_table_t *table, uin
   }
   return count;
 }
+
+enum { RW_LINEAR_MAX_RANK = 26 };
+
+typedef struct rw_linear_basis {
+  uint64_t *bits;
+  uint32_t *positions;                 /* inverse solve order, if built */
+  uint32_t pivots[RW_LINEAR_MAX_RANK]; /* positions in decreasing solve order */
+  uint32_t rank;
+  uint32_t cap;
+} rw_linear_basis_t;
+
+/* Incoming parity is the dot product with the old coordinates. The zero branch
+ * projects and inserts a zero bit if the basis grows. The one branch then XORs
+ * select in the new coordinates. */
+typedef struct rw_linear_step {
+  uint32_t incoming;
+  uint32_t projected_mask;
+  uint32_t low_mask;
+  uint32_t insert;
+  uint32_t select;
+} rw_linear_step_t;
+
+static uint32_t linear_basis_pivot(const rw_linear_basis_t *basis, const uint32_t *order,
+                                   uint32_t nvars, size_t words, uint32_t pos,
+                                   const uint64_t *row) {
+  if (basis->positions == NULL) {
+    if (!qsop_bitset_empty(row, words)) {
+      for (uint32_t candidate = nvars - 1U; candidate > pos; candidate--) {
+        if (qsop_bitset_get(row, order[candidate])) {
+          return candidate;
+        }
+      }
+    }
+    return pos;
+  }
+  uint32_t pivot = pos;
+  for (size_t w = 0; w < words; w++) {
+    for (uint64_t bits = row[w]; bits != 0; bits &= bits - 1U) {
+      const uint32_t candidate = basis->positions[w * 64U + rw_ctz_u64(bits)];
+      if (candidate > pivot) {
+        pivot = candidate;
+      }
+    }
+  }
+  return pivot;
+}
+
+/* Pivot on the last nonzero column in solve order. When that column leaves the
+ * suffix, its basis vector projects to zero, so projection just drops a bit. */
+static bool linear_basis_step(rw_linear_basis_t *basis, const uint64_t *adj, const uint32_t *order,
+                              uint32_t nvars, size_t words, uint32_t pos, const uint64_t *suffix,
+                              uint64_t *row, rw_linear_step_t *step) {
+  const uint32_t v = order[pos];
+  *step = (rw_linear_step_t){.low_mask = UINT32_MAX};
+  for (uint32_t i = 0; i < basis->rank; i++) {
+    uint64_t *vector = qsop_bitset_row(basis->bits, words, i);
+    step->incoming |= (uint32_t)qsop_bitset_get(vector, v) << i;
+    qsop_bitset_clear(vector, v);
+  }
+  if (basis->rank != 0 && basis->pivots[basis->rank - 1U] == pos) {
+    basis->rank--;
+  }
+  step->projected_mask = (UINT32_C(1) << basis->rank) - 1U;
+
+  const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
+  for (size_t w = 0; w < words; w++) {
+    row[w] = neighbors[w] & suffix[w];
+  }
+  for (uint32_t i = 0; i < basis->rank; i++) {
+    if (qsop_bitset_get(row, order[basis->pivots[i]])) {
+      qsop_bitset_xor(row, qsop_bitset_const_row(basis->bits, words, i), words);
+      step->select |= UINT32_C(1) << i;
+    }
+  }
+  const uint32_t pivot = linear_basis_pivot(basis, order, nvars, words, pos, row);
+  if (pivot == pos) {
+    return true;
+  }
+  if (basis->rank == basis->cap) {
+    if (basis->rank == RW_LINEAR_MAX_RANK || words > SIZE_MAX / (basis->rank + 1U) / sizeof(*row)) {
+      return false;
+    }
+    uint64_t *bits = realloc(basis->bits, (basis->rank + 1U) * words * sizeof(*row));
+    if (bits == NULL) {
+      return false;
+    }
+    basis->bits = bits;
+    basis->cap++;
+  }
+
+  /* The reduced neighbor row supplies one new coordinate. Insert it at
+   * its pivot position, shifting the higher coordinate bits up by one. */
+  uint32_t i = basis->rank;
+  while (i != 0 && basis->pivots[i - 1U] < pivot) {
+    basis->pivots[i] = basis->pivots[i - 1U];
+    qsop_bitset_copy(qsop_bitset_row(basis->bits, words, i),
+                     qsop_bitset_const_row(basis->bits, words, i - 1U), words);
+    i--;
+  }
+  basis->pivots[i] = pivot;
+  qsop_bitset_copy(qsop_bitset_row(basis->bits, words, i), row, words);
+  basis->rank++;
+  step->insert = 1U;
+  step->low_mask = (UINT32_C(1) << i) - 1U;
+  step->select = (step->select & step->low_mask) | ((step->select & ~step->low_mask) << 1U) |
+                 (UINT32_C(1) << i);
+  return true;
+}
+
+static bool linear_dense_prepare(rw_linear_basis_t *basis, const uint64_t *adj,
+                                 const uint32_t *order, uint32_t nvars, uint32_t r, size_t words,
+                                 uint64_t *suffix, uint64_t *row, rw_linear_table_t *current,
+                                 rw_linear_table_t *next, bool *over_budget) {
+  /* Each cut reaches every row of its span, even if some modular counts cancel.
+   * The two buffer capacities therefore fit inside the old count buffers. */
+  const uint64_t row_budget = (UINT64_C(1) << 30U) / sizeof(*row) / r;
+  size_t caps[2] = {1U, 0U};
+  uint32_t insertions = 0;
+  *over_budget = false;
+  basis->rank = 0;
+  rw_fill_all_vars(suffix, nvars, words);
+  for (uint32_t pos = 0; pos < nvars; pos++) {
+    qsop_bitset_clear(suffix, order[pos]);
+    rw_linear_step_t step;
+    if (!linear_basis_step(basis, adj, order, nvars, words, pos, suffix, row, &step)) {
+      return false;
+    }
+    const size_t rows = (size_t)1U << basis->rank;
+    size_t *cap = &caps[(pos + 1U) % 2U];
+    if (rows > *cap) {
+      *cap = rows;
+    }
+    if ((uint64_t)caps[0] + caps[1] > row_budget) {
+      *over_budget = true;
+      return false;
+    }
+    /* Each insertion produces a signature missing from every earlier cut:
+     * otherwise its projection would already belong to this cut's basis.
+     * After 32 insertions plus the zero signature, the old pool would have
+     * 64 rows, enough to cover the inverse order and the basis. */
+    if (words > 1U && step.insert != 0 && ++insertions == 32U) {
+      basis->positions = calloc(nvars, sizeof(*basis->positions));
+      if (basis->positions == NULL) {
+        return false;
+      }
+      for (uint32_t i = 0; i < nvars; i++) {
+        basis->positions[order[i]] = i;
+      }
+    }
+  }
+  assert(basis->rank == 0);
+  current->counts = calloc(caps[0] * r, sizeof(*row));
+  next->counts = calloc(caps[1] * r, sizeof(*row));
+  if (current->counts == NULL || next->counts == NULL) {
+    linear_table_free(current);
+    linear_table_free(next);
+    return false;
+  }
+  current->len = 1U;
+  return true;
+}
+
+/* Try keeping linked groups together when the given order needs too many rows.
+ * Pair each vertex with an unplaced neighbor that shares the fewest neighbors. */
+static void linear_pair_order(const uint64_t *adj, const uint32_t *order, uint32_t nvars,
+                              uint32_t *paired) {
+  uint64_t remaining = UINT64_MAX >> (64U - nvars);
+  uint32_t len = 0;
+  for (uint32_t i = 0; i < nvars; i++) {
+    const uint32_t v = order[i];
+    if (!qsop_bitset_get(&remaining, v)) {
+      continue;
+    }
+    qsop_bitset_clear(&remaining, v);
+    paired[len++] = v;
+    uint32_t partner = nvars;
+    uint32_t fewest = UINT32_MAX;
+    for (uint64_t candidates = adj[v] & remaining; candidates != 0; candidates &= candidates - 1U) {
+      const uint32_t u = rw_ctz_u64(candidates);
+      const uint32_t shared = qsop_popcount_u64(adj[v] & adj[u]);
+      if (shared < fewest) {
+        fewest = shared;
+        partner = u;
+      }
+    }
+    if (partner != nvars) {
+      qsop_bitset_clear(&remaining, partner);
+      paired[len++] = partner;
+    }
+  }
+}
+
+static bool linear_parity(uint32_t bits) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_parity(bits) != 0;
+#else
+  return (qsop_popcount_u64(bits) & 1U) != 0;
+#endif
+}
+
 static void rw_transition_csr_free(rw_transition_csr_t *csr) {
   if (csr == NULL) {
     return;
@@ -513,23 +713,44 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   rw_signature_pool_t pool = {0};
   rw_linear_table_t current = {0};
   rw_linear_table_t next = {0};
+  rw_linear_basis_t basis = {0};
   uint64_t *suffix = calloc(w, sizeof(*suffix));
   uint64_t *zero_bits = calloc(w, sizeof(*zero_bits));
   uint64_t *one_bits = calloc(w, sizeof(*one_bits));
   bool ok = false;
-  if (suffix == NULL || zero_bits == NULL || one_bits == NULL ||
-      !rw_signature_pool_init(&pool, words, error)) {
+  if (suffix == NULL || zero_bits == NULL || one_bits == NULL) {
     qsop_set_error(error, "out of memory while allocating rankwidth linear DP state");
     goto cleanup;
   }
 
-  uint32_t zero_signature = 0;
-  size_t zero_row = 0;
-  if (!rw_signature_pool_intern(&pool, zero_bits, &zero_signature, error) ||
-      !linear_table_signature_index(&current, zero_signature, r, &zero_row, error)) {
-    goto cleanup;
+  const uint64_t start = qsop_trace_begin(trace);
+  bool over_budget;
+  bool dense = linear_dense_prepare(&basis, adj, order, qsop->nvars, r, words, suffix, zero_bits,
+                                    &current, &next, &over_budget);
+  uint32_t paired_order[64];
+  if (over_budget && words == 1U) {
+    linear_pair_order(adj, order, qsop->nvars, paired_order);
+    dense = linear_dense_prepare(&basis, adj, paired_order, qsop->nvars, r, words, suffix,
+                                 zero_bits, &current, &next, &over_budget);
+    if (dense) {
+      order = paired_order;
+    }
   }
-  current.counts[zero_row * (size_t)r] = count_modulus == 0 ? 1U : 1U % count_modulus;
+  if (!dense) {
+    free(basis.bits);
+    basis.bits = NULL;
+    free(basis.positions);
+    basis.positions = NULL;
+    qsop_bitset_zero(zero_bits, words);
+    uint32_t zero_signature = 0;
+    size_t zero_row = 0;
+    if (!rw_signature_pool_init(&pool, words, error) ||
+        !rw_signature_pool_intern(&pool, zero_bits, &zero_signature, error) ||
+        !linear_table_signature_index(&current, zero_signature, r, &zero_row, error)) {
+      goto cleanup;
+    }
+  }
+  current.counts[0] = count_modulus == 0 ? 1U : 1U % count_modulus;
 
   rw_fill_all_vars(suffix, qsop->nvars, words);
   uint64_t table_entries = 0;
@@ -538,41 +759,57 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   uint64_t max_signature_entries = 0;
   uint64_t value_transitions = 0;
   uint64_t signature_transitions = 0;
-  const uint64_t start = qsop_trace_begin(trace);
 
   for (uint32_t pos = 0; pos < qsop->nvars; pos++) {
     const uint32_t v = order[pos];
     qsop_bitset_clear(suffix, v);
-    linear_table_clear(&next, r);
-
-    for (size_t row = 0; row < current.len; row++) {
-      const uint32_t signature = current.signatures[row];
-      const uint64_t *sig_bits = rw_signature_bits(&pool, signature);
-      const bool incoming_odd = qsop_bitset_get(sig_bits, v);
-
-      qsop_bitset_copy(zero_bits, sig_bits, words);
-      qsop_bitset_and(zero_bits, suffix, words);
-
-      qsop_bitset_copy(one_bits, zero_bits, words);
-      const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
-      for (size_t word = 0; word < words; word++) {
-        one_bits[word] ^= neighbors[word] & suffix[word];
+    rw_linear_step_t step = {0};
+    if (dense) {
+      if (!linear_basis_step(&basis, adj, order, qsop->nvars, words, pos, suffix, zero_bits,
+                             &step)) {
+        qsop_set_error(error, "internal error: rankwidth linear basis exceeds planned rank");
+        goto cleanup;
       }
+      next.len = (size_t)1U << basis.rank;
+      memset(next.counts, 0, next.len * r * sizeof(*next.counts));
+    } else {
+      linear_table_clear(&next, r);
+    }
 
-      uint32_t zero_sig = 0;
-      uint32_t one_sig = 0;
+    const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
+    const uint32_t unary = (uint32_t)(qsop->unary[v] % r);
+    const uint32_t odd_shift = (uint32_t)(((uint64_t)unary + sign) % r);
+    for (size_t row = 0; row < current.len; row++) {
       size_t zero_idx = 0;
       size_t one_idx = 0;
-      if (!rw_signature_pool_intern(&pool, zero_bits, &zero_sig, error) ||
-          !rw_signature_pool_intern(&pool, one_bits, &one_sig, error) ||
-          !linear_table_signature_index(&next, zero_sig, r, &zero_idx, error) ||
-          !linear_table_signature_index(&next, one_sig, r, &one_idx, error)) {
-        goto cleanup;
+      bool incoming_odd;
+      if (dense) {
+        const uint32_t projected = (uint32_t)row & step.projected_mask;
+        zero_idx = (projected & step.low_mask) | ((projected & ~step.low_mask) << step.insert);
+        one_idx = zero_idx ^ step.select;
+        incoming_odd = linear_parity((uint32_t)row & step.incoming);
+      } else {
+        const uint64_t *sig_bits = rw_signature_bits(&pool, current.signatures[row]);
+        incoming_odd = qsop_bitset_get(sig_bits, v);
+        qsop_bitset_copy(zero_bits, sig_bits, words);
+        qsop_bitset_and(zero_bits, suffix, words);
+        qsop_bitset_copy(one_bits, zero_bits, words);
+        for (size_t word = 0; word < words; word++) {
+          one_bits[word] ^= neighbors[word] & suffix[word];
+        }
+
+        uint32_t zero_sig = 0;
+        uint32_t one_sig = 0;
+        if (!rw_signature_pool_intern(&pool, zero_bits, &zero_sig, error) ||
+            !rw_signature_pool_intern(&pool, one_bits, &one_sig, error) ||
+            !linear_table_signature_index(&next, zero_sig, r, &zero_idx, error) ||
+            !linear_table_signature_index(&next, one_sig, r, &one_idx, error)) {
+          goto cleanup;
+        }
       }
       signature_transitions += 2U;
 
-      const uint32_t select_shift =
-          (uint32_t)(((uint64_t)(qsop->unary[v] % r) + (incoming_odd ? (uint64_t)sign : 0U)) % r);
+      const uint32_t select_shift = incoming_odd ? odd_shift : unary;
       const uint64_t *src = &current.counts[row * (size_t)r];
       uint64_t *zero_dst = &next.counts[zero_idx * (size_t)r];
       uint64_t *one_dst = &next.counts[one_idx * (size_t)r];
@@ -612,8 +849,7 @@ static bool solve_rankwidth_linear_count_table_mod_once(
 
   qsop_counts_clear(r, counts);
   for (size_t row = 0; row < current.len; row++) {
-    const uint64_t *sig_bits = rw_signature_bits(&pool, current.signatures[row]);
-    if (!qsop_bitset_empty(sig_bits, words)) {
+    if (!dense && !qsop_bitset_empty(rw_signature_bits(&pool, current.signatures[row]), words)) {
       continue;
     }
     const uint64_t *src = &current.counts[row * (size_t)r];
@@ -650,6 +886,8 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   ok = true;
 
 cleanup:
+  free(basis.bits);
+  free(basis.positions);
   free(suffix);
   free(zero_bits);
   free(one_bits);

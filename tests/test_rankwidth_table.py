@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tests for the rankwidth count-table solver."""
 
+from itertools import combinations, product
+import os
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
@@ -227,11 +230,78 @@ def test_fourier_count_table_agree_sign_edge(exe: pathlib.Path) -> None:
             )
 
 
+def linear_index_cases():
+    rng = random.Random(8201)
+    for n, r, density in product((7, 12, 17), (2, 6, 8), (0.25, 0.75)):
+        edges = [(u, v) for u, v in combinations(range(n), 2) if rng.random() < density]
+        yield n, r, edges
+    yield 18, 8, [(v, 17 - v) for v in range(9)]  # cuts of rank 0 through 9 and back
+    yield 14, 6, list(product(range(7), range(7, 14)))  # dependent rows
+    yield 70, 8, [(v, 69 - v) for v in range(7)] + [(62, 64), (63, 64)]  # CRT and two words
+    yield 70, 8, [(v, v + 2) for v in range(68)] + [(68, 69)]  # path across both words
+
+
+def test_linear_index(exe: pathlib.Path, previous: pathlib.Path | None = None,
+                      fault_lib: str | None = None) -> None:
+    rng = random.Random(420)
+    options = ["--solve-mode", "count-table", "--max-vars", "128", "--trace", "csv"]
+
+    def run(binary, qsop, backend, extra, *, output="residue-vector", env=None):
+        return subprocess.run(
+            [str(binary), "--backend", backend, "--format", output, *options,
+             *extra, "-"],
+            input=qsop, text=True, capture_output=True, timeout=15, env=env,
+        )
+
+    for n, r, edges in linear_index_cases():
+        qsop = "\n".join([f"p qsop-sign {r} {n} {len(edges)}", "n 3", f"cst {r - 1}",
+                          *(f"u {v} {rng.randrange(r)}" for v in range(n)),
+                          *(f"e {u} {v}" for u, v in edges), ""])
+        ref = run(exe, qsop, "treewidth", [])
+        assert ref.returncode == 0, (ref.stderr, qsop)
+        for generator in ("left-deep", "min-fill-search"):
+            extra = ["--rankwidth-generate", generator]
+            result = run(exe, qsop, "rankwidth", extra)
+            assert result.returncode == 0, (result.stderr, qsop)
+            assert "rankwidth.linear_dp," in result.stderr, (result.stderr, qsop)
+            assert result.stdout == ref.stdout, (result.stdout, ref.stdout, qsop)
+            if previous is not None:
+                old = run(previous, qsop, "rankwidth", extra)
+                assert old.returncode == 0 and result.stdout == old.stdout, (old, result, qsop)
+            if fault_lib and n == 18 and generator == "left-deep":
+                # The two dense buffers have 2048 and 4096 count cells.
+                env = dict(os.environ, LD_PRELOAD=fault_lib, DLX_TEST_FAIL_RW_DENSE_COUNTS="1")
+                hashed = run(exe, qsop, "rankwidth", extra, env=env)
+                assert "injected dense count-buffer allocation failure" in hashed.stderr, hashed
+                assert hashed.returncode == 0 and hashed.stdout == result.stdout, (hashed, result)
+
+    qsop = "p qsop-sign 8 48 24\n" + "".join(f"e {v} {47 - v}\n" for v in range(24))
+    result = run(exe, qsop, "rankwidth", ["--rankwidth-generate", "left-deep", "--include-result"],
+                 output="stats")
+    ref = run(exe, qsop, "treewidth", [])
+    assert result.returncode == ref.returncode == 0, (result.stderr, ref.stderr)
+    stats = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
+    assert stats["decomposition_width"] == "24", stats
+    assert stats["max_signature_entries"] == "2", stats
+    assert f'counts {stats["result_counts"]}' == ref.stdout.splitlines()[-1], (result, ref)
+
+
+def test_linear_long_path(probe: pathlib.Path) -> None:
+    n = 12288
+    result = subprocess.run([str(probe)], input=make_sign_edge_path_qsop(n),
+                            text=True, capture_output=True, timeout=15, check=True)
+    counts = list(map(int, result.stdout.splitlines()[-1].split()[1:]))
+    # On an even path the signed sum is 2**(n/2), by summing out alternate vertices.
+    half, bias = 1 << (n - 1), 1 << (n // 2 - 1)
+    assert counts == [half + bias, 0, 0, 0, half - bias, 0, 0, 0]
+
+
 def main(argv: list[str]) -> None:
     if len(argv) < 3:
-        print(f"usage: {argv[0]} <sop-solve> <source-root>")
+        print(f"usage: {argv[0]} <sop-solve> <linear-probe> [fault-lib]")
         sys.exit(2)
-    exe = pathlib.Path(argv[1])
+    exe, probe = (pathlib.Path(arg).resolve() for arg in argv[1:3])
+    fault_lib = str(pathlib.Path(argv[3]).resolve()) if len(argv) > 3 else None
 
     test_rankwidth_path_agrees_with_treewidth(exe)
     test_rankwidth_cycle_agrees_with_treewidth(exe)
@@ -241,6 +311,8 @@ def main(argv: list[str]) -> None:
     test_rankwidth_signed_large_crt_agrees_with_treewidth(exe)
     test_rankwidth_signed_star_agrees_with_treewidth(exe)
     test_rankwidth_table_unknown_option_rejected(exe)
+    test_linear_index(exe, fault_lib=fault_lib)
+    test_linear_long_path(probe)
 
     print("all rankwidth table tests passed")
 

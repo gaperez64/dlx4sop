@@ -222,7 +222,7 @@ The linear DP visits one variable at a time. Each step reads a signature
 row, chooses two destinations, and adds a length-eight count vector to
 each, with a cyclic residue shift on the selected branch. The shape below
 is input rows × choices → output rows at the slowest step. This path has
-no separate leaf tables or binary joins. [Linear count-table DP](../src/solve/rankwidth_dp_counts.c#L496)
+no separate leaf tables or binary joins. [Linear count-table DP](../src/solve/rankwidth_dp_counts.c#L696)
 
 | Input | Linear DP (s) | Slowest step |
 | --- | ---: | --- |
@@ -288,6 +288,43 @@ treewidth count-table runs per build gave median wall times of 0.13 s
 before and 0.14 s after. Both builds had a median peak RSS of 19,032 KiB
 and printed the same residue vector.
 
+### Compact GF(2) row indexes
+
+I ran each input once per release build on the same machine and compiler,
+with `--backend rankwidth --solve-mode count-table --max-vars 4096 --format amplitude`
+under `timeout 300` and `ulimit -v 6291456`.
+
+| Input | Before wall (s), `3210dca` | Before peak RSS (KiB) | After wall (s) | After peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `qaoa-dense-22-p2-exact` | 20.28 | 818,740 | 0.52 | 395,896 |
+| `qaoa-complete-30-p2-exact` | 14.78 (allocation failed) | 5,005,156 | 0.00 | 3,020 |
+| `qaoa-dense-34-p1-exact` | 4.98 | 24,848 | 0.01 | 10,680 |
+| EPR k=18 | 0.67 | 61,536 | 0.04 | 27,064 |
+| EPR k=20 | 2.26 | 238,940 | 0.19 | 100,984 |
+| EPR k=22 | 17.30 | 952,952 | 1.62 | 395,764 |
+
+Every signature in a cut's span is reachable. The dense buffers use one
+row per coordinate and have a combined 1 GiB cap. The solver tries pairing
+adjacent vertices with few shared neighbors when a single-word graph
+exceeds that cap. This reduced the maximum cut rank from 30 to 3 on
+complete-30-p2. The other five runs kept their given order. The hashed
+path handles cases where the dense buffers still exceed the cap or
+allocation fails. On multiword graphs, the solver builds an inverse order
+after 32 pivot insertions and then finds pivots by visiting the set bits
+in each reduced row. By then the old signature pool would have held
+enough rows to cover the inverse order and basis.
+
+All five inputs that finished in both builds printed identical
+amplitudes. The complete-30-p2 amplitude matched the baseline's default
+backend in count-table mode. All six default-mode runs printed the same
+amplitude in both builds. A time of 0.00 s is below the timer's display
+precision.
+
+On a 4,096-vertex path at modulus eight, three alternating runs through
+the public count-table API gave median wall times of 0.29 s before and
+0.05 s after. Median peak RSS fell from 12,788 to 9,104 KiB. The residue
+vectors matched byte for byte.
+
 ### Product shapes
 
 Treewidth projects each union-scope assignment to one row of each factor
@@ -308,7 +345,7 @@ matrix products for a suitable join. In the default dense-34-p1 runs,
 one child's cut rank is always at most five. That rank bounds the sum of
 the two EPR exponents incident to that child, so at least one of the
 three matrix dimensions is at most four. Reducing transition-map and
-sorting costs would target more of the delegate time. [Rank-width join](../src/solve/rankwidth_dp_counts.c#L958)
+sorting costs would target more of the delegate time. [Rank-width join](../src/solve/rankwidth_dp_counts.c#L1392)
 
 The forced EPR decomposition used in the floating-point benchmark can
 expose a square product of side `2^(k/2)`. The ablation uses the left-deep
