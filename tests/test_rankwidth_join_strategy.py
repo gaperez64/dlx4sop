@@ -636,7 +636,8 @@ def check_strassen_epr(sop_solve, tmp, fault_lib):
     assert "rankwidth.single_join.strassen_leaf,62,128,0\n" in result.stderr
     assert "rankwidth.strassen_certificate_retry,0,128,0\n" in result.stderr
     re, im, radius = fields(result, 128)
-    assert (re, im, radius) == baseline and radius / 2**16 < abs(re) + abs(im)
+    # Linux lands near 2**16 here; macOS arm64 has no wider long double, so allow 2**17.
+    assert (re, im, radius) == baseline and radius / 2**17 < abs(re) + abs(im), (re, im, radius, baseline)
 
     # A witness pair cancels above the recursive join in both precisions.
     lines = build_epr_triangle(16).splitlines()
