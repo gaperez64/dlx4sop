@@ -16,6 +16,7 @@ typedef struct qsop_instance {
   uint32_t nedges;
   uint32_t *edge_u;
   uint32_t *edge_v;
+  uint32_t *input_var_ids; /* Indexed by the current variable ID. NULL uses current numbering. */
 } qsop_instance_t;
 
 typedef struct qsop_error {

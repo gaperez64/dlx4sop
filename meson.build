@@ -54,6 +54,9 @@ dlx4sop_core_sources = files(
     'src/solve/qpf_magic.c',
     'src/solve/rankwidth_tables.c',
     'src/solve/rankwidth_decomp.c',
+    'src/solve/rankwidth_oum.c',
+    'src/solve/rankwidth_dh.c',
+    'src/solve/rankwidth_exact.c',
     'src/solve/rankwidth_cutrank.c',
     'src/solve/rankwidth_cost.c',
     'src/solve/rankwidth_dp_counts.c',
@@ -404,7 +407,8 @@ test_rankwidth_qpf_join = executable(
 
 test('rankwidth qpf join unit', test_rankwidth_qpf_join, suite: 'unit', timeout: 120)
 
-decomp_wrap_args = ['-Wl,--wrap=realloc', '-Wl,--wrap=malloc', '-Wl,--wrap=clock_gettime']
+decomp_wrap_args = ['-Wl,--wrap=realloc', '-Wl,--wrap=malloc', '-Wl,--wrap=memset',
+                    '-Wl,--wrap=qsop_bitset_copy']
 decomp_wrap = cc.has_multi_link_arguments(decomp_wrap_args)
 test_rankwidth_decomp = executable(
   'test-rankwidth-decomp',
@@ -562,6 +566,13 @@ if python3.found()
     timeout: 240,
   )
   test(
+    'rankwidth best generators',
+    python3,
+    args: [files('tests/test_rankwidth_best_generators.py'), sop_solve.full_path()],
+    depends: sop_solve,
+    timeout: 60,
+  )
+  test(
     'rankwidth search',
     python3,
     args: [
@@ -571,6 +582,13 @@ if python3.found()
     ],
     depends: sop_solve,
     timeout: 120,
+  )
+  test(
+    'rankwidth oum',
+    python3,
+    args: [files('tests/test_rankwidth_oum.py'), sop_solve.full_path()],
+    depends: sop_solve,
+    timeout: 60,
   )
   test(
     'qasm2sop golden',
@@ -745,6 +763,20 @@ if python3.found()
                                      include_directories: include_directories('include', 'src/solve'))]
     endif
   endif
+  test(
+    'rankwidth dh',
+    python3,
+    args: [files('tests/test_rankwidth_dh.py'), sop_solve.full_path()] + dispatch_fault,
+    depends: [sop_solve] + dispatch_fault,
+    timeout: 20,
+  )
+  test(
+    'rankwidth exact',
+    python3,
+    args: [files('tests/test_rankwidth_exact.py'), sop_solve.full_path()] + dispatch_fault,
+    depends: [sop_solve] + dispatch_fault,
+    timeout: 60,
+  )
   test(
     'rankwidth dispatch',
     python3,

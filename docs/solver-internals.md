@@ -171,9 +171,10 @@ leaves out join work. It uses the measured structure after the probe and drops
 the cost already paid. Single-Fourier budgets one minimum-cost join per internal
 node before probing and prices the selected join mix once it has a decomposition.
 AUTO starts with the elimination tree. It tries more BEST candidates when the
-cheapest available route leaves enough time to generate and score them. The
-planning budget sets a deadline, and the score for a replacement includes the
-time spent searching. If rank-width hits a resource limit, the dispatcher tries
+cheapest available route leaves room in the planning budget. BEST limits each
+trial by work counted during construction and scoring. The dispatcher adds
+the estimates for every attempted trial, including misses, to the rank-width
+cost. If rank-width hits a resource limit, the dispatcher tries
 the remaining delegates or the configured residual fallback.
 Cuts above 12 must fit the rank-width memory forecast and cost at most the
 forecast for the default treewidth work budget. Delegate-only solves keep the
@@ -265,9 +266,19 @@ twist plan, it uses the pairwise kernel it selected for that join.
 
 `--rankwidth-generate best` profiles complete decompositions with the selected
 join policy. Progressive search always evaluates left-deep and balanced trees,
-then admits more expensive generators while their planning estimate fits a
-budget capped at five seconds. `--rankwidth-best-search exhaustive` evaluates
-the full generator portfolio.
+then admits packed generators by estimated cost. The optional budget is one
+fifth of the initial solve forecast, capped at five seconds. Packed trials
+reserve their estimates. Sparse elimination and scoring can use the balance.
+
+DH, Oum and exact can use whatever work remains. Oum tries values of `k` whose
+`3k+1` bound can beat the current width. Exact checks subset-table memory and
+prices the cut-rank passes and split search across all components. BEST compares
+solve forecast first and uses peak memory to break forecast ties.
+`--rankwidth-best-search exhaustive` evaluates the original generator portfolio.
+
+The branch dispatcher uses the same candidate portfolio and work accounting.
+It checks the competing route costs before admitting trials and charges for
+each attempt, including trials that keep the incumbent.
 
 Use `--rankwidth-dump-only PATH` to save the tree and exit before solving so
 you can reuse it with `--rankwidth-decomposition PATH`.

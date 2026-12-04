@@ -13,8 +13,8 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define STRESS_VARS 4096U
 #define STRESS_STACK_BYTES (256U * 1024U)
@@ -58,10 +58,10 @@ static bool test_sparse_fill_exhaustion(void) {
   for (uint32_t i = 0; i < qsop.nvars; i++) {
     order[i] = UINT32_MAX;
   }
-  bool exhausted = false;
+  qsop_work_budget_t budget = {.left = 1030U};
   qsop_error_t error = {0};
   /* The first elimination densifies one shore. The cap allows setup but stops during fill. */
-  if (!qsop_min_fill_order_bounded(&qsop, 1030, 0U, order, &exhausted, &error) || !exhausted ||
+  if (!qsop_min_fill_order_bounded(&qsop, &budget, order, &error) || !budget.exhausted ||
       order[0] != 0U || order[11] != UINT32_MAX || error.message[0] != '\0') {
     fprintf(stderr, "expected sparse min-fill to exhaust its budget during elimination\n");
     return false;
@@ -69,20 +69,249 @@ static bool test_sparse_fill_exhaustion(void) {
   return true;
 }
 
+static bool same_tree(const qsop_rankwidth_decomposition_t *a,
+                      const qsop_rankwidth_decomposition_t *b) {
+  if (a->nnodes != b->nnodes || a->root != b->root) {
+    return false;
+  }
+  for (uint32_t i = 0; i < a->nnodes; i++) {
+    const rw_node_t left = a->nodes[i], right = b->nodes[i];
+    if (left.kind != right.kind || left.var != right.var || left.left != right.left ||
+        left.right != right.right) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool test_best_work_budget(void) {
+  /* The sparse order fits both allowances. Scoring the long chain of isolated
+   * vertices in the sparse tree needs the larger one. */
+  enum { n = 752, edges = 17 };
+  uint32_t u[edges], v[edges], order[n];
+  for (uint32_t i = 0; i < edges; i++) {
+    u[i] = i;
+    v[i] = n - edges + i;
+  }
+  const qsop_instance_t qsop = {.r = 8, .nvars = n, .nedges = edges, .edge_u = u, .edge_v = v};
+  const qsop_rankwidth_decomposition_options_t options = {
+      .kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE,
+      .precision = QSOP_RANKWIDTH_SINGLE_PRECISION_F64,
+  };
+  qsop_rankwidth_decomposition_t *winner = NULL, *expected = NULL;
+  rw_decomposition_score_t score = {0};
+  qsop_error_t error = {0};
+  rw_best_plan_t small = {.left_ns = 5120000U}, large = {.left_ns = 10240000U};
+  const rw_best_trial_t sparse = {.generator = QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH,
+                                  .options = options,
+                                  .estimate_ns = 20000U};
+  qsop_work_budget_t elimination = {.left = sparse.estimate_ns};
+  bool passed =
+      qsop_min_fill_order_bounded(&qsop, &elimination, order, &error) && !elimination.exhausted &&
+      qsop_rankwidth_decomposition_generate_options(&qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED,
+                                                    &options, &winner, &error) &&
+      rw_decomposition_single_score(&qsop, winner, &options, &score, &error) &&
+      qsop_rankwidth_decomposition_generate(&qsop, sparse.generator, &expected, &error);
+  if (passed) {
+    qsop_rankwidth_decomposition_t *incumbent = winner;
+    passed =
+        !rw_decomposition_best_select(&qsop, &sparse, false, &small, &winner, &score, &error) &&
+        winner == incumbent && score.cutrank_width == edges && small.candidates == 1U &&
+        small.scored == 0U && small.exhaustions == 1U && small.left_ns <= 16U &&
+        rw_decomposition_best_select(&qsop, &sparse, false, &large, &winner, &score, &error) &&
+        large.candidates == 1U && large.scored == 1U && large.exhaustions == 0U &&
+        large.estimated_ns > sparse.estimate_ns && large.left_ns < large.estimated_ns &&
+        score.cutrank_width == 1U && same_tree(winner, expected);
+  }
+  qsop_rankwidth_decomposition_free(winner);
+  qsop_rankwidth_decomposition_free(expected);
+  if (!passed) {
+    fprintf(stderr, "expected BEST to retain its incumbent when sparse scoring exhausts work: %s\n",
+            error.message);
+  }
+  return passed;
+}
+
+static bool test_dispatch_work_budget(void) {
+  enum { n = 7, edges = 10 };
+  uint32_t u[edges] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 5};
+  uint32_t v[edges] = {2, 3, 4, 5, 3, 6, 3, 4, 6, 6};
+  uint32_t order[n];
+  const qsop_instance_t qsop = {.r = 8, .nvars = n, .nedges = edges, .edge_u = u, .edge_v = v};
+  const qsop_rankwidth_decomposition_options_t options = {0};
+  qsop_rankwidth_decomposition_t *incumbent = NULL;
+  rw_decomposition_score_t score = {0};
+  qsop_error_t error = {0};
+  bool passed = qsop_min_fill_order_bounded(&qsop, NULL, order, &error) &&
+                rw_decomposition_probe_bounded(&qsop, order, &options, &incumbent, &score, &error);
+  if (passed) {
+    qsop_rankwidth_decomposition_t *winner = incumbent;
+    rw_best_plan_t small = {.left_ns = n * n};
+    rw_decomposition_best_bounded(&qsop, &options, &small, &winner, &score);
+    passed = winner == incumbent && small.candidates == 1U && small.scored == 0U &&
+             small.estimated_ns == n * n && small.exhaustions == 4U;
+    if (winner != incumbent) {
+      qsop_rankwidth_decomposition_free(winner);
+    }
+    rw_best_plan_t large = {.left_ns = rw_decomposition_best_budget_ns(&qsop)};
+    winner = incumbent;
+    rw_decomposition_best_bounded(&qsop, &options, &large, &winner, &score);
+    passed &= large.candidates == 4U && large.scored == 4U && winner->single_score_cached;
+    if (winner != incumbent) {
+      qsop_rankwidth_decomposition_free(winner);
+    }
+  }
+  qsop_rankwidth_decomposition_free(incumbent);
+  if (!passed) {
+    fprintf(stderr, "expected dispatch BEST to exhaust an admitted candidate: %s\n", error.message);
+  }
+  return passed;
+}
+
+static bool test_exact_work_budget(void) {
+  enum { n = 16, edges = n * (n - 1) / 2, entries = 1U << n };
+  uint32_t u[edges], v[edges], e = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t j = i + 1U; j < n; j++) {
+      u[e] = i;
+      v[e++] = j;
+    }
+  }
+  const qsop_instance_t qsop = {.r = 8, .nvars = n, .nedges = edges, .edge_u = u, .edge_v = v};
+  const uint64_t setup = 8ULL * (n + edges);
+  const uint64_t limits[] = {setup + 2U * entries + 13U, setup + 4U * entries,
+                             setup + 5U * entries - n - 1U};
+  for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+    qsop_work_budget_t work = {.left = limits[i]};
+    qsop_error_t error = {0};
+    qsop_rankwidth_decomposition_t *tree = rw_generate_exact(&qsop, n, 0, NULL, NULL, &work, &error);
+    const bool passed =
+        tree == NULL && work.exhausted && work.left < 3U && error.message[0] == '\0';
+    qsop_rankwidth_decomposition_free(tree);
+    if (!passed) {
+      fprintf(stderr, "expected the K16 cut-rank pass to exhaust its work budget\n");
+      return false;
+    }
+  }
+  const qsop_rankwidth_decomposition_options_t options = {.exact_max_vars = n};
+  const rw_decomposition_score_t incumbent = {.cutrank_width = 1U, .single_predicted_ns = 10000000U};
+  rw_best_plan_t plan = {.left_ns = 4096U};
+  rw_best_trial_t trial;
+  size_t next = 0;
+  const bool admitted = rw_decomposition_best_next(&qsop, &options, incumbent, &next, &plan, &trial);
+  rw_exact_graph_free(trial.exact);
+  if (admitted ||
+      plan.candidates != 0U || plan.estimated_ns == 0U || plan.left_ns + plan.estimated_ns != 4096U) {
+    fprintf(stderr, "expected the refused K16 exact preflight to debit the work budget\n");
+    return false;
+  }
+
+  qsop_error_t error = {0};
+  uint64_t estimate;
+  rw_exact_graph_t *graph = rw_exact_prepare(&qsop, n, 0, NULL, &estimate, NULL, &error);
+  if (graph == NULL) {
+    return false;
+  }
+  qsop_work_budget_t work = {.left = 4U * estimate};
+  qsop_rankwidth_decomposition_t *tree = rw_generate_exact(&qsop, n, 0, NULL, graph, &work, &error);
+  rw_exact_graph_free(graph);
+  const bool passed = tree != NULL && !work.exhausted;
+  qsop_rankwidth_decomposition_free(tree);
+  return passed;
+}
+
+static bool test_oum_separator_work_budget(void) {
+  enum { half = 12, n = 2 * half, edges = half * half };
+  uint32_t u[edges], v[edges], e = 0;
+  for (uint32_t i = 0; i < half; i++) {
+    for (uint32_t j = i + 1U; j < half; j++) {
+      u[e] = i;
+      v[e++] = j;
+      u[e] = i + half;
+      v[e++] = j + half;
+    }
+    u[e] = i;
+    v[e++] = i + half;
+  }
+  const qsop_instance_t qsop = {.r = 8, .nvars = n, .nedges = e, .edge_u = u, .edge_v = v};
+  rw_node_t nodes[2 * n - 1] = {0};
+  qsop_rankwidth_decomposition_t tree = {.nvars = n, .words = 1, .nodes = nodes};
+  qsop_work_budget_t small = {.left = 3500U}, large = {.left = 10000U};
+  qsop_error_t error = {0};
+  uint32_t k = 0;
+  if (rw_oum_build(&qsop, &tree, &k, 1, &small, NULL, &error) || !small.exhausted ||
+      error.message[0] != '\0') {
+    fprintf(stderr, "expected Oum to exhaust work while looking for a separator: %s\n",
+            error.message);
+    return false;
+  }
+  k = 0;
+  return rw_oum_build(&qsop, &tree, &k, 2, &large, NULL, &error) && !large.exhausted && k == 2U;
+}
+
+static bool test_dh_simple_adjacency(void) {
+  uint32_t square_u[] = {0, 0, 1, 0, 1, 2}, square_v[] = {1, 3, 0, 1, 2, 3};
+  uint32_t house_u[] = {0, 0, 1, 1, 2, 2, 0, 0, 1}, house_v[] = {1, 3, 2, 4, 3, 4, 3, 3, 4};
+  uint32_t loop_u[] = {0, 1, 2, 3, 0, 1, 4}, loop_v[] = {1, 2, 3, 0, 0, 1, 4};
+  const struct {
+    const char *name;
+    qsop_instance_t qsop;
+    const char *refusal;
+  } cases[] = {
+      {"square with parallel edges",
+       {.r = 8U, .nvars = 4U, .nedges = 6U, .edge_u = square_u, .edge_v = square_v},
+       NULL},
+      {"house with parallel edges",
+       {.r = 8U, .nvars = 5U, .nedges = 9U, .edge_u = house_u, .edge_v = house_v},
+       "5 vertices remain after pruning"},
+      {"square and isolated vertex with loops",
+       {.r = 8U, .nvars = 5U, .nedges = 7U, .edge_u = loop_u, .edge_v = loop_v},
+       NULL},
+  };
+  bool passed = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    qsop_rankwidth_decomposition_t *tree = NULL;
+    qsop_error_t error = {0};
+    uint32_t width = UINT32_MAX;
+    const bool ok = qsop_rankwidth_decomposition_generate(
+        &cases[i].qsop, QSOP_RANKWIDTH_GENERATOR_DH, &tree, &error);
+    const bool scored =
+        ok && qsop_rankwidth_decomposition_width(&cases[i].qsop, tree, &width, &error);
+    const bool match = cases[i].refusal != NULL
+                           ? !ok && tree == NULL && strstr(error.message, cases[i].refusal) != NULL
+                           : scored && width == 1U;
+    qsop_rankwidth_decomposition_free(tree);
+    if (!match) {
+      fprintf(stderr, "unexpected DH result for %s (width %u): %s\n", cases[i].name, width,
+              error.message);
+      passed = false;
+    }
+  }
+  return passed;
+}
+
 #ifdef TEST_WRAP_ALLOC
 static unsigned reallocs_until_failure;
-static bool freeze_planner_clock;
 static bool fail_profile_allocation;
 static bool fail_next_malloc;
+static size_t validation_clears, prefix_copies;
 
-int __real_clock_gettime(clockid_t clock_id, struct timespec *ts);
-int __wrap_clock_gettime(clockid_t clock_id, struct timespec *ts);
-int __wrap_clock_gettime(clockid_t clock_id, struct timespec *ts) {
-  if (freeze_planner_clock && clock_id == CLOCK_MONOTONIC) {
-    *ts = (struct timespec){.tv_sec = 1};
-    return 0;
+void *__real_memset(void *ptr, int value, size_t size);
+void *__wrap_memset(void *ptr, int value, size_t size);
+void *__wrap_memset(void *ptr, int value, size_t size) {
+  if (size == (2U * STRESS_VARS - 1U) * (STRESS_VARS / 64U) * sizeof(uint64_t)) {
+    validation_clears++;
   }
-  return __real_clock_gettime(clock_id, ts);
+  return __real_memset(ptr, value, size);
+}
+
+void __real_qsop_bitset_copy(uint64_t *dst, const uint64_t *src, size_t words);
+void __wrap_qsop_bitset_copy(uint64_t *dst, const uint64_t *src, size_t words);
+void __wrap_qsop_bitset_copy(uint64_t *dst, const uint64_t *src, size_t words) {
+  if (words == 8U) {
+    prefix_copies++;
+  }
+  __real_qsop_bitset_copy(dst, src, words);
 }
 
 void *__real_malloc(size_t size);
@@ -109,6 +338,34 @@ void *__wrap_realloc(void *ptr, size_t size) {
     return NULL;
   }
   return __real_realloc(ptr, size);
+}
+
+static bool test_best_preparation_budget(void) {
+  const struct {
+    uint32_t n;
+    qsop_rankwidth_generator_t generator;
+    uint64_t limit_ns;
+  } cases[] = {{STRESS_VARS, QSOP_RANKWIDTH_GENERATOR_BALANCED, STRESS_VARS},
+               {512U, QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT, 792576U}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const qsop_instance_t qsop = {.r = 8, .nvars = cases[i].n};
+    const rw_best_trial_t trial = {.generator = cases[i].generator,
+                                    .estimate_ns = cases[i].limit_ns};
+    rw_best_plan_t plan = {.left_ns = cases[i].limit_ns};
+    rw_decomposition_score_t score = {0};
+    qsop_error_t error = {0};
+    validation_clears = prefix_copies = 0U;
+    qsop_rankwidth_decomposition_t *tree =
+        rw_decomposition_best_trial(&qsop, &trial, true, &plan, &score, &error);
+    const bool passed = tree == NULL && plan.exhaustions == 1U && error.message[0] == '\0' &&
+                        validation_clears == 0U && prefix_copies == 0U;
+    qsop_rankwidth_decomposition_free(tree);
+    if (!passed) {
+      fprintf(stderr, "BEST performed graph preparation after exhausting its work budget\n");
+      return false;
+    }
+  }
+  return true;
 }
 
 static bool test_sparse_fill_allocation_failure(uint32_t shore, unsigned fail_at,
@@ -179,28 +436,24 @@ static bool test_best_keeps_incumbent_on_optional_failure(bool fail_profile) {
     return false;
   }
 
-  freeze_planner_clock = true;
   fail_profile_allocation = fail_profile;
   reallocs_until_failure = fail_profile ? 0U : 1U;
   const bool ok = qsop_rankwidth_decomposition_generate_options(
       &qsop, QSOP_RANKWIDTH_GENERATOR_BEST, &options, &tree, &error);
   const bool injected =
       !fail_profile_allocation && !fail_next_malloc && reallocs_until_failure == 0U;
-  freeze_planner_clock = fail_profile_allocation = fail_next_malloc = false;
+  fail_profile_allocation = fail_next_malloc = false;
   reallocs_until_failure = 0U;
 
-  /* The packed planner scores three candidates and skips three on this input. */
-  bool passed = ok && injected && error.message[0] == '\0' && tree->planner_candidates == 3U &&
-                tree->planner_budget_exhaustions == 3U && tree->nnodes == incumbent->nnodes &&
-                tree->root == incumbent->root;
-  for (uint32_t i = 0; passed && i < tree->nnodes; i++) {
-    const rw_node_t actual = tree->nodes[i], expected = incumbent->nodes[i];
-    passed = actual.kind == expected.kind && actual.var == expected.var &&
-             actual.left == expected.left && actual.right == expected.right;
-  }
+  /* The sparse trial counts toward planning even when its allocation fails. */
+  const bool passed = ok && injected && error.message[0] == '\0' &&
+                      tree->planner_candidates == 4U && tree->planner_budget_exhaustions == 3U &&
+                      same_tree(tree, incumbent);
   if (!passed) {
-    fprintf(stderr, "expected BEST to retain its incumbent and budget count after %s failure\n",
-            fail_profile ? "profile allocation" : "sparse realloc");
+    fprintf(stderr, "BEST after %s failure: %s (%u %u, %llu candidates, %llu exhaustions)\n",
+            fail_profile ? "profile allocation" : "sparse realloc", error.message, ok, injected,
+            (unsigned long long)(tree ? tree->planner_candidates : 0),
+            (unsigned long long)(tree ? tree->planner_budget_exhaustions : 0));
   }
   qsop_rankwidth_decomposition_free(tree);
   qsop_rankwidth_decomposition_free(incumbent);
@@ -209,11 +462,14 @@ static bool test_best_keeps_incumbent_on_optional_failure(bool fail_profile) {
 #endif
 
 int main(void) {
-  if (!test_sparse_fill_exhaustion()) {
+  if (!test_sparse_fill_exhaustion() || !test_best_work_budget() || !test_dispatch_work_budget() ||
+      !test_exact_work_budget() || !test_oum_separator_work_budget() ||
+      !test_dh_simple_adjacency()) {
     return 1;
   }
 #ifdef TEST_WRAP_ALLOC
-  if (!test_sparse_fill_allocation_failure(4, 9, QSOP_RANKWIDTH_GENERATOR_MIN_FILL) ||
+  if (!test_best_preparation_budget() ||
+      !test_sparse_fill_allocation_failure(4, 9, QSOP_RANKWIDTH_GENERATOR_MIN_FILL) ||
       !test_sparse_fill_allocation_failure(6, 25, QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH) ||
       !test_best_keeps_packed_order() || !test_best_keeps_incumbent_on_optional_failure(true) ||
       !test_best_keeps_incumbent_on_optional_failure(false)) {

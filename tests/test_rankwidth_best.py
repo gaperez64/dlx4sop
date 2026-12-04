@@ -163,15 +163,15 @@ def test_single_best_budget(exe: pathlib.Path) -> None:
 
 
 def test_tripartite_best_uses_elimination_tree(exe: pathlib.Path) -> None:
-    # Interleaved paths give the sparse attempt about 250 ms and keep the packed candidates
-    # outside the budget. The sparse tree still has width 1.
+    # Interleaved paths keep the packed candidates outside the work budget.
+    # The sparse tree fits and has width 1.
     n, paths = 384, 13
     edges = [f"e {i} {i + paths}" for i in range(n - paths)]
     graph = "\n".join([f"p qsop-sign 8 {n} {len(edges)}", "n 0", "cst 0", *edges]) + "\n"
     result = run_single_best(exe, graph, "tripartite", "progressive", max_vars=n)
     assert result.returncode == 0, result.stderr
     stats = parse_stats(result.stdout)
-    assert int(stats["rankwidth_planner_candidates"]) == 3, stats
+    assert int(stats["rankwidth_planner_candidates"]) == 4, stats
     assert int(stats["rankwidth_cutrank_width"]) == 1, stats
     assert int(stats["rankwidth_tripartite_join_events"]) == n - 1
 
@@ -191,21 +191,33 @@ def test_tripartite_best_bounds_dense_fill(exe: pathlib.Path) -> None:
     n = 800
     with tempfile.TemporaryDirectory() as scratch:
         for k in (20, 21):
-            edges = [f"e {u} {v}\n" for u in range(k, k + n) for v in range(u + 1, k + n)]
+            # Leave an induced C5 in the second clique so DH refuses it.
+            edges = [f"e {u} {v}\n" for u in range(k, k + n) for v in range(u + 1, k + n)
+                     if k == 20 or v >= k + 5 or v - u in (1, 4)]
             edges.extend(f"e {i} {k + n + i}\n" for i in range(k))
             graph = f"p qsop-sign 8 {n + 2*k} {len(edges)}\nn 0\ncst 0\n" + "".join(edges)
             tree = pathlib.Path(scratch) / f"dense-{k}.tree"
             args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
                     "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
-                    "--rankwidth-generate", "best", "--rankwidth-best-search", "progressive",
-                    "--rankwidth-dump-only", str(tree), "-"]
-            result = subprocess.run(args, input=graph, capture_output=True, text=True, timeout=20)
-            assert result.returncode == 0, result.stderr
+                    "--trace", "csv"]
+            result = subprocess.run([*args, "--rankwidth-generate", "best",
+                                     "--rankwidth-dump-only", str(tree), "-"], input=graph,
+                                    capture_output=True, text=True, timeout=20, check=True)
             assert tree.stat().st_size > 0
+            trace = {row[0]: int(row[2]) for row in csv.reader(result.stderr.splitlines())
+                     if len(row) == 4 and row[0].startswith("rankwidth.")}
+            assert trace["rankwidth.best_base_candidates"] == 2, trace
+            assert trace["rankwidth.planner_budget_exhaustions"] >= 5, trace
+            if k == 21:
+                balanced = pathlib.Path(scratch) / "balanced.tree"
+                subprocess.run([*args, "--rankwidth-generate", "balanced", "--rankwidth-dump-only",
+                                str(balanced), "-"], input=graph, capture_output=True, text=True,
+                               timeout=20, check=True)
+                assert tree.read_bytes() == balanced.read_bytes()
 
 
-def test_tripartite_best_bounds_sparse_scoring(exe: pathlib.Path) -> None:
-    # The elimination tree chains the isolated leaves into successively larger zero-rank cuts.
+def test_tripartite_best_shares_sparse_budget(exe: pathlib.Path) -> None:
+    # The sparse reservation leaves too little work for another generator.
     n, k = 752, 17
     graph = f"p qsop-sign 8 {n} {k}\nn 0\ncst 0\n"
     graph += "".join(f"e {i} {n - k + i}\n" for i in range(k))
@@ -213,28 +225,45 @@ def test_tripartite_best_bounds_sparse_scoring(exe: pathlib.Path) -> None:
         args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
                 "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
                 "--trace", "csv"]
-        times = {}
-        for generator in ("left-deep", "balanced", "best"):
-            tree = pathlib.Path(scratch) / f"{generator}.tree"
-            result = subprocess.run([*args, "--rankwidth-dump-only", str(tree),
-                                     "--rankwidth-generate", generator, "-"],
-                                    input=graph, capture_output=True, text=True, timeout=20)
+        tree = pathlib.Path(scratch) / "best.tree"
+        sparse = pathlib.Path(scratch) / "sparse.tree"
+        for generator, output in (("from-treewidth", sparse), ("best", tree)):
+            result = subprocess.run([*args, "--rankwidth-dump-only", str(output),
+                                     "--rankwidth-generate", generator, "-"], input=graph,
+                                    capture_output=True, text=True, timeout=20)
             assert result.returncode == 0, result.stderr
-            trace = {row[0]: row[2:] for row in csv.reader(result.stderr.splitlines())
-                     if len(row) == 4}
-            times[generator] = int(trace["rankwidth.decomposition_generation"][1])
+        trace = {row[0]: int(row[2]) for row in csv.reader(result.stderr.splitlines())
+                 if len(row) == 4 and row[0].startswith("rankwidth.")}
+        budget_ns = trace["rankwidth.planner_budget_ns"]
+        assert 16 * n * n * ((n + 63) // 64) <= budget_ns <= 5_000_000_000, trace
+        assert trace["rankwidth.best_base_candidates"] == 3, trace
+        assert trace["rankwidth.planner_candidates"] == 3, trace
+        assert trace["rankwidth.planner_budget_exhaustions"] > 0, trace
+        assert tree.read_bytes() == sparse.read_bytes()
 
-        budget_ns = int(trace["rankwidth.planner_budget_ns"][0])
-        assert 16 * n * n * ((n + 63) // 64) <= budget_ns <= 5_000_000_000
-        # Four packed generators are skipped and the sparse attempt hits the deadline.
-        assert int(trace["rankwidth.planner_budget_exhaustions"][0]) == 5
-        assert tree.read_bytes() == (pathlib.Path(scratch) / "balanced.tree").read_bytes()
-        baseline_ns = times["left-deep"] + times["balanced"]
-        margin_ns = 250_000_000 + baseline_ns // 10
-        assert times["best"] <= baseline_ns + budget_ns + margin_ns, (
-            f"{n} variables: BEST took {times['best'] / 1e9:.2f}s with "
-            f"{baseline_ns / 1e9:.2f}s baseline and {budget_ns / 1e9:.2f}s budget"
-        )
+        result = subprocess.run([*args, "--rankwidth-generate", "best", "--format", "stats",
+                                 "--max-vars", str(n), "-"], input=graph,
+                                capture_output=True, text=True, timeout=20, check=True)
+        stats = parse_stats(result.stdout)
+        compulsory = 2 * n * n * ((n + 63) // 64)
+        assert int(stats["rankwidth_planner_estimated_ns"]) - compulsory <= budget_ns, stats
+
+
+def test_tripartite_best_shares_packed_budget(exe: pathlib.Path) -> None:
+    edges = [(0, 2), (0, 3), (0, 4), (1, 2), (1, 3), (1, 4), (2, 4), (3, 4)]
+    graph = "p qsop-sign 8 5 8\nn 0\ncst 0\n" + "".join(f"e {u} {v}\n" for u, v in edges)
+    args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+            "--single-mode-precision", "double", "--rankwidth-single-kernel", "tripartite",
+            "--rankwidth-generate", "best", "--format", "stats", "--trace", "csv", "-"]
+    result = subprocess.run(args, input=graph, capture_output=True, text=True, timeout=20,
+                            check=True)
+    stats = parse_stats(result.stdout)
+    assert int(stats["rankwidth_planner_estimated_ns"]) - 2 * 25 <= int(
+        stats["rankwidth_planner_budget_ns"]
+    ), stats
+    assert int(stats["rankwidth_planner_candidates"]) > 2, stats
+    assert int(stats["rankwidth_planner_budget_exhaustions"]) > 0, stats
+    assert "rankwidth.best_base_candidates,0,6,0" in result.stderr, result.stderr
 
 
 def test_single_live_table_budget(exe: pathlib.Path) -> None:
@@ -273,7 +302,7 @@ def test_single_live_table_budget(exe: pathlib.Path) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 3:
-        print(f"usage: {argv[0]} <sop-solve> <source-root>")
+        print(f"usage {argv[0]} <sop-solve> <source-root>")
         sys.exit(2)
     exe = pathlib.Path(argv[1])
 
@@ -285,7 +314,8 @@ def main(argv: list[str]) -> None:
     test_tripartite_best_uses_elimination_tree(exe)
     test_tripartite_best_keeps_min_fill_cut(exe)
     test_tripartite_best_bounds_dense_fill(exe)
-    test_tripartite_best_bounds_sparse_scoring(exe)
+    test_tripartite_best_shares_sparse_budget(exe)
+    test_tripartite_best_shares_packed_budget(exe)
     test_single_live_table_budget(exe)
 
     print("all rankwidth best tests passed")

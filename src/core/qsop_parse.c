@@ -540,8 +540,22 @@ static bool normalize(parser_t *parser, qsop_instance_t **out) {
     qsop->edge_v[i] = kept.items[i].v;
   }
 
-  free(renumber);
   free(kept.items);
+  if (nfree != 0U && nfree < parser->nvars) {
+    qsop->input_var_ids = malloc((size_t)nfree * sizeof(*qsop->input_var_ids));
+    if (qsop->input_var_ids == NULL) {
+      free(renumber);
+      qsop_free(qsop);
+      set_global_error(parser->error, parser->path, "out of memory while saving input variable IDs");
+      return false;
+    }
+    for (uint32_t v = 0; v < parser->nvars; v++) {
+      if (renumber[v] != UINT32_MAX) {
+        qsop->input_var_ids[renumber[v]] = v;
+      }
+    }
+  }
+  free(renumber);
   *out = qsop;
   return true;
 }

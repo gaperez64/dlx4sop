@@ -99,6 +99,8 @@ static bool collapse_to_zero(qsop_instance_t *inst, uint64_t sign_coeff) {
   free(inst->unary);
   free(inst->edge_u);
   free(inst->edge_v);
+  free(inst->input_var_ids);
+  inst->input_var_ids = NULL;
   inst->unary = unary;
   inst->edge_u = edge_u;
   inst->edge_v = edge_v;
@@ -660,6 +662,13 @@ static bool simplify_hadamard_impl(qsop_instance_t *inst, qsop_hadamard_simplify
       for (uint32_t i = 0; i < medges; i++) {
         new_edge_u[i] = edges[i].u;
         new_edge_v[i] = edges[i].v;
+      }
+      if (inst->input_var_ids != NULL) {
+        for (uint32_t x = 0; x < n; x++) {
+          if (!removed[x]) {
+            inst->input_var_ids[newid[x]] = inst->input_var_ids[x];
+          }
+        }
       }
       free(inst->unary);
       free(inst->edge_u);

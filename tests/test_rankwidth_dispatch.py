@@ -45,56 +45,108 @@ def check_route(exe, name, qsop, route, best=False, no_rankwidth_probe=False, en
     return default
 
 
-def check_rankwidth_failure(exe, qsop, fault_lib, nodes):
-    # Keep BEST candidate selection independent of the interposer's overhead.
-    env = dict(os.environ, LD_PRELOAD=fault_lib, DLX_TEST_FAIL_RW_NODES=str(nodes),
-               DLX_TEST_RW_CLOCK_NS="1")
-    fallback, trace = run(exe, qsop, "--include-result", env=env)
-    reference = solve(exe, qsop, "--include-result", "--branch-rw-source", "none")
+def check_rankwidth_failure(exe, qsop, fault_lib, nodes, *args):
+    env = dict(os.environ, LD_PRELOAD=fault_lib, DLX_TEST_FAIL_RW_NODES=str(nodes))
+    fallback, trace = run(exe, qsop, "--include-result", *args, env=env)
+    reference = solve(exe, qsop, "--include-result", "--branch-rw-source", "none", *args)
     assert trace.count("injected rankwidth table allocation failure") == 1, (nodes, fallback)
     assert int(fallback.get("treewidth_delegations", "0")) == 1, fallback
     assert int(fallback.get("rankwidth_delegations", "0")) == 0, fallback
     assert abs(amplitude(fallback) - amplitude(reference)) < 1e-18, (fallback, reference)
 
 
-def check_best_budget(exe, fault_lib):
-    # The two reviews used the same seed with different edge probabilities.
+def check_seeded_routes(exe):
     for probability in (0.08, 5 / 60):
         rng = Random(1)
         qsop = graph_qsop(60, (pair for pair in combinations(range(60), 2)
                                if rng.random() < probability))
         reference = solve(exe, qsop, "--include-result", "--branch-rw-source", "from-treewidth")
-        stats, trace = run(exe, qsop, "--include-result")
+        stats = solve(exe, qsop, "--include-result")
         assert int(stats.get("treewidth_delegations", "0")) == 1, stats
         assert amplitude(stats) == amplitude(reference), (stats, reference)
+
+
+def check_retained_tree_planning_cost(exe):
+    rng = Random(0)
+    edges = [e for e in combinations(range(17), 2) if rng.random() < 0.45]
+    qsop = graph_qsop(17, edges)
+    args = ("--backend", "branch", "--solve-mode", "single-fourier",
+            "--branch-tw-fixed-overhead-ns", "500000", "--branch-rw-min-speedup", "1")
+    baseline = solve(exe, qsop, *args, "--branch-rw-source", "from-treewidth")
+    auto, trace = run(exe, qsop, *args)
+    assert auto["rankwidth_delegations"] == baseline["rankwidth_delegations"] == "1"
+    assert auto["rankwidth_cutrank_width"] == baseline["rankwidth_cutrank_width"] == "6"
+    assert auto["rankwidth_predicted_solve_ns"] == baseline["rankwidth_predicted_solve_ns"]
+    assert auto["rankwidth_planner_candidates"] == "3", auto
+    estimates = [int(line.split(",")[2]) for line in trace.splitlines()
+                 if line.startswith(("branch.rankwidth_best_dh,", "branch.rankwidth_best_extra,"))]
+    assert estimates == [6536, 30872], trace
+    exact_preparation_ns = (6 * (17 + len(edges)) + 3) // 4
+    assert int(auto["rankwidth_planner_estimated_ns"]) == (
+        8 * 17 * 17 + sum(estimates) + exact_preparation_ns
+    )
+    assert amplitude(auto) == amplitude(baseline)
+
+
+def check_exact_budget(exe):
+    rng = Random(0)
+    qsop = graph_qsop(16, (e for e in combinations(range(16), 2) if rng.random() < 0.6))
+    args = ("--backend", "branch", "--solve-mode", "single-fourier", "--branch-no-qpf",
+            "--branch-tw-fixed-overhead-ns", "3000000", "--branch-rw-min-speedup", "1")
+    auto, trace = run(exe, qsop, *args)
+    reference = solve(exe, qsop, *args, "--branch-rw-source", "none")
+    assert auto["rankwidth_delegations"] == "1", auto
+    assert "branch.rankwidth_best_extra,9," not in trace, trace
+    assert abs(amplitude(auto) - amplitude(reference)) < 1e-10
+
+
+def check_groundstate_oum(exe):
+    fixture = Path(__file__).with_name("golden") / "dispatch_groundstate_12.qsop"
+    qsop = fixture.read_text()
+    for speedup in ("0.335", "0.37"):
+        args = ("--backend", "branch", "--solve-mode", "single-fourier",
+                "--branch-rw-min-speedup", speedup)
+        baseline = solve(exe, qsop, *args, "--branch-rw-source", "from-treewidth")
+        assert baseline["rankwidth_cutrank_width"] == "12", baseline
+        auto, trace = run(exe, qsop, *args)
+        assert auto["rankwidth_delegations"] == "1" and auto["rankwidth_cutrank_width"] == "8"
+        assert "branch.rankwidth_best_extra," not in trace, trace
         (_, _, budget, _), = [line.split(",") for line in trace.splitlines()
                              if line.startswith("branch.rankwidth_best,")]
-        assert 0 < int(budget) < 20_000_000, trace
-        if fault_lib:
-            env = dict(os.environ, LD_PRELOAD=fault_lib, DLX_TEST_RW_CLOCK_NS="100000")
-            expired, expiry_trace = run(exe, qsop, "--include-result", env=env)
-            (_, _, expiry_budget, elapsed), = [
-                line.split(",") for line in expiry_trace.splitlines()
-                if line.startswith("branch.rankwidth_best,")
-            ]
-            assert expiry_budget == budget and int(elapsed) <= int(budget) + 300_000, expiry_trace
-            assert int(expired.get("treewidth_delegations", "0")) == 1, expired
-            assert amplitude(expired) == amplitude(reference), (expired, reference)
+        assert int(auto["rankwidth_planner_estimated_ns"]) == 8 * 24 * 24 + int(budget), auto
+        auto, trace = run(exe, qsop, *args, "--branch-tw-fixed-overhead-ns", "3000000")
+        assert auto["rankwidth_delegations"] == "1" and auto["rankwidth_cutrank_width"] == "7"
+        assert "branch.rankwidth_best_extra,7,51648," in trace, trace
+        assert abs(amplitude(auto) - amplitude(baseline)) < 1e-10
+
+
+def check_oum_admission(exe):
+    for n, route in ((13, "treewidth"), (14, "rankwidth")):
+        qsop = (Path(__file__).with_name("golden") / f"dispatch_portfoliovqe_{n}.qsop").read_text()
+        stats, trace = run(exe, qsop)
+        assert stats[f"{route}_delegations"] == "1", stats
+        if n == 13:
+            assert "branch.rankwidth_best_extra," not in trace, trace
+        else:
+            assert "branch.rankwidth_best_extra," in trace, trace
+            assert stats["rankwidth_cutrank_width"] == "10", stats
 
 
 def main():
     exe, importer, *fault_libs = sys.argv[1:]
     fault_lib = str(Path(fault_libs[0]).resolve()) if fault_libs else None
-    # Keep route assertions independent of build instrumentation and scheduler delays.
-    planning_env = (dict(os.environ, LD_PRELOAD=fault_lib, DLX_TEST_RW_CLOCK_NS="1")
-                    if fault_lib else None)
-    check_best_budget(exe, fault_lib)
+    check_seeded_routes(exe)
+    check_retained_tree_planning_cost(exe)
+    check_exact_budget(exe)
+    check_groundstate_oum(exe)
+    check_oum_admission(exe)
     for name, qsop in (
         ("clique", graph_qsop(20, combinations(range(20), 2))),
         ("bipartite", graph_qsop(36, product(range(18), range(18, 36)))),
         ("binary tree", graph_qsop(*binary_tree(2, 8))),
     ):
-        check_route(exe, name, qsop, "rankwidth")
+        stats = check_route(exe, name, qsop, "rankwidth")
+        assert int(stats["rankwidth_cutrank_width"]) == 1, stats
 
     def circuit(qasm, track):
         zero = "0" * qasm_tools.qasm_qubits(qasm)
@@ -105,7 +157,7 @@ def main():
     for graph, size, depth, track, route in (
         ("complete", 22, 2, "exact", "rankwidth"),
         ("dense", 22, 2, "exact", "rankwidth"),
-        ("dense", 22, 1, "exact", "rankwidth"),
+        ("dense", 22, 1, "exact", "treewidth"),
         ("complete", 8, 2, "approx", "treewidth"),
         ("regular", 16, 1, "approx", "treewidth"),
         ("grid", 4, 2, "exact", "treewidth"),
@@ -114,16 +166,24 @@ def main():
         qasm = qaoa_qasm(nvars, qaoa_edges(graph, size, 20261201), depth, track)
         qsop = circuit(qasm, track)
         best = route == "rankwidth"
-        stats = check_route(exe, f"{graph} p{depth} {track}", qsop,
-                            None if best and planning_env is None else route,
-                            best=best and depth == 2 and planning_env is not None,
-                            env=planning_env if best else None)
+        stats = check_route(exe, f"{graph} p{depth} {track}", qsop, route, best=best)
+        if graph == "grid" and track == "exact":
+            args = ("--backend", "branch", "--solve-mode", "single-fourier",
+                    "--branch-tw-fixed-overhead-ns", "1290000")
+            baseline = solve(exe, qsop, *args, "--branch-rw-source", "from-treewidth")
+            assert baseline["rankwidth_delegations"] == "1", baseline
+            stats, trace = run(exe, qsop, *args)
+            assert stats["treewidth_delegations"] == "1", stats
+            assert stats["rankwidth_cutrank_width"] == "9", stats
+            assert "branch.rankwidth_best_extra,7,81152," in trace, trace
+            assert abs(amplitude(stats) - amplitude(baseline)) < 1e-10
         fault_nodes = {("complete", 22, 2, "exact"): 87, ("dense", 22, 1, "exact"): 43}
         nodes = fault_nodes.get((graph, size, depth, track))
         if fault_lib and nodes is not None:
-            check_rankwidth_failure(exe, qsop, fault_lib, nodes)
+            args = ("--branch-tw-fixed-overhead-ns", "1000000") if depth == 1 else ()
+            check_rankwidth_failure(exe, qsop, fault_lib, nodes, *args)
         if graph == "complete" and track == "exact":
-            assert int(stats["rankwidth_cutrank_width"]) > 12, stats
+            assert int(stats["rankwidth_cutrank_width"]) == 7, stats
             veto = solve(exe, qsop, "--branch-rw-fixed-overhead-ns", "1000000000000")
             assert int(veto["treewidth_delegations"]) == 1, veto
             assert abs(amplitude(stats) - amplitude(veto)) < 1e-10, (stats, veto)

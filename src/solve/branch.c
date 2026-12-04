@@ -1441,6 +1441,11 @@ static branch_route_t branch_choose_route(uint64_t tw_est, uint64_t rw_est, uint
   return route;
 }
 
+/* At the width guaranteed by Oum, price about one table of work per join. */
+static uint64_t branch_oum_forecast_ns(uint32_t nvars, uint32_t k) {
+  return qsop_saturating_mul_u64(64ULL * (nvars - 1U), binary_assignment_forecast(3U * k + 1U));
+}
+
 /* Predicted cost of *deciding* whether rankwidth wins: generate a rank decomposition, then measure
  * the cut rank at each of its ~2*nvars nodes, each a GF(2) rank over nvars-bit rows. That is
  * O(nvars^2 * words) bitset work, superlinear in the component size and with a large constant. */
@@ -4249,58 +4254,146 @@ static bool branch_single_mode_delegate_component(
                                                        : QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH;
       const bool use_from_treewidth =
           generator == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH && treewidth_available;
-      const bool gen_ok = use_from_treewidth
-                              ? branch_single_mode_ensure_order(sub, &order, &order_width,
-                                                                &order_owned, &rankwidth_error) &&
-                                    qsop_rankwidth_decomposition_from_order(
-                                        sub, order, &decomposition, &rankwidth_error)
-                              : qsop_rankwidth_decomposition_generate_options(
-                                    sub, QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT, &rankwidth_options,
-                                    &decomposition, &rankwidth_error);
       rw_decomposition_score_t rankwidth_score = {0};
-      if (gen_ok && rw_decomposition_single_score(sub, decomposition, &rankwidth_options,
-                                                  &rankwidth_score, &rankwidth_error)) {
+      const bool have_order =
+          !use_from_treewidth || branch_single_mode_ensure_order(sub, &order, &order_width,
+                                                                 &order_owned, &rankwidth_error);
+      const bool scored =
+          have_order &&
+          (auto_rankwidth
+               ? rw_decomposition_probe_bounded(sub, use_from_treewidth ? order : NULL,
+                                                &rankwidth_options, &decomposition,
+                                                &rankwidth_score, &rankwidth_error)
+               : (use_from_treewidth ? qsop_rankwidth_decomposition_from_order(
+                                           sub, order, &decomposition, &rankwidth_error)
+                                     : qsop_rankwidth_decomposition_generate_options(
+                                           sub, QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT,
+                                           &rankwidth_options, &decomposition, &rankwidth_error)) &&
+                     rw_decomposition_single_score(sub, decomposition, &rankwidth_options,
+                                                   &rankwidth_score, &rankwidth_error));
+      if (scored) {
         uint64_t rw_est = branch_rankwidth_single_estimate_ns(&policy, &rankwidth_score, probe_ns,
                                                               rw_cap, rw_wide_budget_ns);
         if (auto_rankwidth) {
           const uint64_t best_budget_ns = rw_decomposition_best_budget_ns(sub);
           const uint64_t best_preprobe_est =
               qsop_saturating_add_u64(rw_preprobe_est, best_budget_ns);
-          const uint64_t incumbent = tw_est < rw_est ? tw_est : rw_est;
-          if (best_budget_ns <= RW_BEST_OPTIONAL_BUDGET_CAP_NS &&
-              best_preprobe_est < rw_wide_budget_ns &&
-              branch_choose_route(incumbent, best_preprobe_est, qpf_est, &policy) ==
-                  BRANCH_ROUTE_RANKWIDTH) {
-            qsop_rankwidth_decomposition_t *best = NULL;
-            rw_decomposition_score_t best_score = {0};
-            const uint64_t start = qsop_monotonic_ns();
-            const uint64_t deadline = qsop_saturating_add_u64(start, best_budget_ns);
-            if (start != UINT64_MAX &&
-                rw_decomposition_best_until(sub, &rankwidth_options, best_budget_ns, deadline,
-                                            &best, &best_score, &rankwidth_error)) {
-              const uint64_t end = qsop_monotonic_ns();
-              const bool clock_ok = end >= start && end != UINT64_MAX;
-              const uint64_t elapsed = clock_ok ? end - start : best_budget_ns;
-              qsop_trace_emit(options->trace, "branch.rankwidth_best", 0, best_budget_ns, elapsed);
-              if (best != NULL && clock_ok && elapsed <= best_budget_ns) {
-                const uint64_t plan_ns = qsop_saturating_add_u64(probe_ns, elapsed);
-                const uint64_t best_est = branch_rankwidth_single_estimate_ns(
-                    &policy, &best_score, plan_ns, rw_cap, rw_wide_budget_ns);
-                if (best_est < rw_est) {
-                  if (rw_est != UINT64_MAX) {
-                    backup_decomposition = decomposition;
-                    backup_rw_est = rw_est;
-                  } else {
-                    qsop_rankwidth_decomposition_free(decomposition);
-                  }
-                  decomposition = best;
-                  best = NULL;
-                  rankwidth_score = best_score;
-                  rw_est = best_est;
-                }
+          const uint64_t incumbent = min_u64(tw_est, rw_est);
+          const bool try_packed = best_budget_ns <= RW_BEST_OPTIONAL_BUDGET_CAP_NS &&
+                                  best_preprobe_est < rw_wide_budget_ns &&
+                                  branch_choose_route(incumbent, best_preprobe_est, qpf_est,
+                                                      &policy) == BRANCH_ROUTE_RANKWIDTH;
+          const uint64_t route_budget = min_u64(tw_est, qpf_est) / 5U;
+          const uint64_t optional_budget =
+              try_packed && best_budget_ns > route_budget ? best_budget_ns : route_budget;
+          rw_best_plan_t plan = {.left_ns = optional_budget};
+          rw_decomposition_score_t backup_score = {0};
+
+          if (try_packed) {
+            qsop_rankwidth_decomposition_t *best = rw_est == UINT64_MAX ? NULL : decomposition;
+            rw_decomposition_score_t best_score = rankwidth_score;
+            const uint64_t start = qsop_trace_begin(options->trace);
+            rw_decomposition_best_bounded(sub, &rankwidth_options, &plan, &best, &best_score);
+            qsop_trace_emit_elapsed(options->trace, "branch.rankwidth_best", 0, best_budget_ns,
+                                    start);
+            if (best != NULL && best != decomposition) {
+              const uint64_t best_est = branch_rankwidth_single_estimate_ns(
+                  &policy, &best_score, probe_ns, rw_cap, rw_wide_budget_ns);
+              if (best_est != UINT64_MAX) {
+                backup_decomposition = decomposition;
+                backup_score = rankwidth_score;
+                decomposition = best;
+                rankwidth_score = best_score;
+                rw_est = best_est;
+              } else {
+                qsop_rankwidth_decomposition_free(best);
               }
             }
-            qsop_rankwidth_decomposition_free(best);
+          }
+
+          size_t next = 0;
+          rw_best_trial_t trial;
+          while (rw_decomposition_best_next(sub, &rankwidth_options, rankwidth_score, &next, &plan,
+                                            &trial)) {
+            const qsop_rankwidth_generator_t candidate = trial.generator;
+            const bool oum = candidate == QSOP_RANKWIDTH_GENERATOR_OUM;
+            const uint64_t estimate = trial.estimate_ns;
+            const uint64_t spent_ns = qsop_saturating_add_u64(probe_ns, plan.estimated_ns);
+            const uint64_t planned_ns = qsop_saturating_add_u64(spent_ns, estimate);
+            const uint64_t target = oum ? min_u64(tw_est, branch_rankwidth_single_estimate_ns(
+                                                              &policy, &rankwidth_score, spent_ns,
+                                                              rw_cap, rw_wide_budget_ns))
+                                        : tw_est;
+            const uint32_t forecast_k = trial.options.oum_max_k < 3U ? trial.options.oum_max_k : 3U;
+            const uint64_t forecast =
+                oum ? branch_oum_forecast_ns(sub->nvars, forecast_k) : min_join_ns;
+            if (branch_choose_route(target,
+                                    branch_rankwidth_single_cost_ns(&policy, forecast, planned_ns),
+                                    qpf_est, &policy) != BRANCH_ROUTE_RANKWIDTH) {
+              rw_exact_graph_free(trial.exact);
+              continue;
+            }
+            while (oum && trial.options.oum_max_k > 3U &&
+                   branch_choose_route(
+                       target,
+                       branch_rankwidth_single_cost_ns(
+                           &policy, branch_oum_forecast_ns(sub->nvars, trial.options.oum_max_k),
+                           planned_ns),
+                       qpf_est, &policy) != BRANCH_ROUTE_RANKWIDTH) {
+              trial.options.oum_max_k--;
+            }
+
+            const uint64_t trial_start = qsop_trace_begin(options->trace);
+            rw_decomposition_score_t score = {0};
+            qsop_error_t trial_error = {0};
+            qsop_rankwidth_decomposition_t *challenger =
+                rw_decomposition_best_trial(sub, &trial, true, &plan, &score, &trial_error);
+            rw_exact_graph_free(trial.exact);
+            qsop_trace_emit_elapsed(options->trace,
+                                    candidate == QSOP_RANKWIDTH_GENERATOR_DH
+                                        ? "branch.rankwidth_best_dh"
+                                        : "branch.rankwidth_best_extra",
+                                    candidate, estimate, trial_start);
+            const uint64_t trial_est = branch_rankwidth_single_estimate_ns(
+                &policy, &score, probe_ns, rw_cap, rw_wide_budget_ns);
+            if (challenger != NULL && trial_est != UINT64_MAX &&
+                (rw_est == UINT64_MAX || rw_decomposition_best_improves(score, rankwidth_score))) {
+              if (backup_decomposition == NULL) {
+                backup_decomposition = decomposition;
+                backup_score = rankwidth_score;
+              } else {
+                qsop_rankwidth_decomposition_free(decomposition);
+              }
+              decomposition = challenger;
+              rankwidth_score = score;
+              rw_est = trial_est;
+            } else {
+              qsop_rankwidth_decomposition_free(challenger);
+            }
+          }
+          const uint64_t planned_ns = qsop_saturating_add_u64(probe_ns, plan.estimated_ns);
+          decomposition->planner_candidates = 1U + plan.candidates;
+          decomposition->planner_estimated_ns = planned_ns;
+          decomposition->planner_budget_ns = optional_budget;
+          decomposition->planner_budget_exhaustions = plan.exhaustions;
+          rw_est = branch_rankwidth_single_estimate_ns(&policy, &rankwidth_score, planned_ns,
+                                                       rw_cap, rw_wide_budget_ns);
+          if (backup_decomposition != NULL) {
+            backup_decomposition->planner_candidates = decomposition->planner_candidates;
+            backup_decomposition->planner_estimated_ns = planned_ns;
+            backup_decomposition->planner_budget_ns = optional_budget;
+            backup_decomposition->planner_budget_exhaustions = plan.exhaustions;
+            backup_rw_est = branch_rankwidth_single_estimate_ns(&policy, &backup_score, planned_ns,
+                                                                rw_cap, rw_wide_budget_ns);
+            if (backup_rw_est < rw_est) {
+              qsop_rankwidth_decomposition_t *swap = decomposition;
+              decomposition = backup_decomposition;
+              backup_decomposition = swap;
+              rankwidth_score = backup_score;
+              const uint64_t swap_est = rw_est;
+              rw_est = backup_rw_est;
+              backup_rw_est = swap_est;
+            }
           }
         }
         cutrank_width = rankwidth_score.cutrank_width;
@@ -4320,6 +4413,17 @@ static bool branch_single_mode_delegate_component(
             io_stats->rankwidth_join_pair_forecast = rankwidth_join;
           }
         }
+      }
+      if (options->trace != NULL && scored) {
+        uint64_t hash = decomposition->root;
+        for (uint32_t i = 0; i < decomposition->nnodes; i++) {
+          const rw_node_t node = decomposition->nodes[i];
+          hash = (hash ^ node.kind) * UINT64_C(1099511628211);
+          hash = (hash ^ node.var) * UINT64_C(1099511628211);
+          hash = (hash ^ node.left) * UINT64_C(1099511628211);
+          hash = (hash ^ node.right) * UINT64_C(1099511628211);
+        }
+        qsop_trace_emit(options->trace, "branch.rankwidth_tree", 0, hash, 0);
       }
       if (!use_rankwidth && io_stats != NULL) {
         io_stats->branch_rankwidth_skips++;

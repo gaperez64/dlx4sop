@@ -70,7 +70,7 @@ bool rw_single_workspace_limit(uint64_t budget, uint64_t live_bytes, uint64_t *w
   return budget >= live_bytes;
 }
 
-static bool speedup_margin_wins(uint64_t candidate, uint64_t baseline) {
+bool rw_speedup_margin_wins(uint64_t candidate, uint64_t baseline) {
   const uint64_t quotient = baseline / RW_SINGLE_AUTO_MIN_SPEEDUP_NUM;
   const uint64_t remainder = baseline % RW_SINGLE_AUTO_MIN_SPEEDUP_NUM;
   const uint64_t threshold =
@@ -237,7 +237,7 @@ rw_single_join_forecast(qsop_rankwidth_single_kernel_t kernel, uint64_t left_ent
     out.selected = pair_kind;
     out.selected_ns = pair_ns;
     out.selected_workspace_bytes = pair_bytes;
-    if (out.twist_feasible && speedup_margin_wins(out.twist_ns, pair_ns)) {
+    if (out.twist_feasible && rw_speedup_margin_wins(out.twist_ns, pair_ns)) {
       out.selected = RW_SINGLE_JOIN_TWIST;
       out.selected_ns = out.twist_ns;
       out.selected_workspace_bytes = out.twist_workspace_bytes;

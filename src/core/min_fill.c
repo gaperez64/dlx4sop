@@ -5,15 +5,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-
-uint64_t qsop_monotonic_ns(void) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-    return UINT64_MAX;
-  }
-  return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-}
 
 static void min_fill_set_error(qsop_error_t *error, const char *message) {
   if (error == NULL) {
@@ -74,33 +65,13 @@ static bool min_fill_better(qsop_treewidth_order_t tie_break, uint64_t fill, uin
   return false;
 }
 
-typedef struct min_fill_budget {
-  uint64_t work_left;
-  uint64_t deadline;
-} min_fill_budget_t;
-
-/* Charge each scan and sample the clock as the work count crosses 4096-operation blocks. */
-static bool charge_work(min_fill_budget_t *budget, uint64_t work) {
-  if (budget == NULL) {
-    return true;
-  }
-  const uint64_t left = budget->work_left;
-  if (work >= left ||
-      (left / 4096U != (left - work) / 4096U && qsop_deadline_expired(budget->deadline))) {
-    budget->work_left = 0U;
-    return false;
-  }
-  budget->work_left -= work;
-  return true;
-}
-
 /* fill(v) = number of non-adjacent pairs among v's (active) neighbours. Uses `mark` stamped
  * with N(v) for O(1) membership; cost is O(sum of neighbour degrees). */
 static uint64_t min_fill_vertex_fill(uint32_t v, const adjlist_t *adj, uint64_t *mark,
-                                     uint64_t stamp, min_fill_budget_t *budget) {
+                                     uint64_t stamp, qsop_work_budget_t *budget) {
   const adjlist_t *av = &adj[v];
   const uint32_t d = av->len;
-  if (!charge_work(budget, 1U + 2U * (uint64_t)d)) {
+  if (!qsop_charge_work(budget, 1U + 2U * (uint64_t)d)) {
     return UINT64_MAX;
   }
   for (uint32_t i = 0; i < d; i++) {
@@ -109,7 +80,7 @@ static uint64_t min_fill_vertex_fill(uint32_t v, const adjlist_t *adj, uint64_t 
   uint64_t inter = 0; /* counts each edge among N(v) twice */
   for (uint32_t i = 0; i < d; i++) {
     const adjlist_t *au = &adj[av->data[i]];
-    if (!charge_work(budget, au->len)) {
+    if (!qsop_charge_work(budget, au->len)) {
       return UINT64_MAX;
     }
     for (uint32_t j = 0; j < au->len; j++) {
@@ -381,7 +352,7 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
                                uint32_t nedges, qsop_treewidth_order_t tie_break,
                                uint32_t width_abort_threshold, uint32_t *order_out,
                                uint32_t *width_out, uint64_t *fill_edges_out, uint64_t *dp_work_out,
-                               bool *width_capped_out, min_fill_budget_t *budget,
+                               bool *width_capped_out, qsop_work_budget_t *budget,
                                qsop_error_t *error) {
   if (dp_work_out != NULL) {
     *dp_work_out = 0;
@@ -400,7 +371,7 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
   }
 
   const uint64_t heap_levels = 32U - (unsigned)__builtin_clz(nvars);
-  if (!charge_work(budget, nvars * (2U * heap_levels + 1U))) {
+  if (!qsop_charge_work(budget, nvars * (2U * heap_levels + 1U))) {
     return true;
   }
   adjlist_t *adj = calloc(nvars, sizeof(*adj));
@@ -417,7 +388,7 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
 
   if (ok) {
     for (uint32_t e = 0; e < nedges; e++) {
-      if (!charge_work(budget, 1U)) {
+      if (!qsop_charge_work(budget, 1U)) {
         goto cleanup;
       }
       const uint32_t u = edge_u[e];
@@ -425,13 +396,13 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
       if (u == v || u >= nvars || v >= nvars) {
         /* Keep the packed rank-width order for noncanonical input with self-loops. */
         if (budget != NULL && u == v && u < nvars) {
-          budget->work_left = 0U;
+          budget->exhausted = true;
           goto cleanup;
         }
         continue;
       }
       /* Skip duplicate edges so degree matches the dense bitset (idempotent) builders. */
-      if (!charge_work(budget, 1U + (uint64_t)adj[u].len)) {
+      if (!qsop_charge_work(budget, 1U + (uint64_t)adj[u].len)) {
         goto cleanup;
       }
       bool present = false;
@@ -509,11 +480,11 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
 
       /* Eliminate `best`: drop it from each neighbour, then make N(best) a clique. */
       adjlist_t *nb = &adj[best];
-      if (!charge_work(budget, nb->len * (2U * heap_levels + 4U))) {
+      if (!qsop_charge_work(budget, nb->len * (2U * heap_levels + 4U))) {
         goto cleanup;
       }
       for (uint32_t i = 0; i < nb->len; i++) {
-        if (!charge_work(budget, adj[nb->data[i]].len)) {
+        if (!qsop_charge_work(budget, adj[nb->data[i]].len)) {
           goto cleanup;
         }
         adjlist_remove(&adj[nb->data[i]], best);
@@ -539,7 +510,7 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
         const uint32_t a = nb->data[i];
         const adjlist_t *aa = &adj[a];
         const uint64_t na_stamp = ++stamp;
-        if (!charge_work(budget, (uint64_t)aa->len + nb->len - i)) {
+        if (!qsop_charge_work(budget, (uint64_t)aa->len + nb->len - i)) {
           goto cleanup;
         }
         for (uint32_t k = 0; k < aa->len; k++) {
@@ -554,7 +525,7 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
            * Accumulate the per-vertex decrement count here but DON'T touch fillv yet: fillv must
            * stay consistent with the heap until each vertex is updated atomically below. */
           const adjlist_t *ab = &adj[b];
-          if (!charge_work(budget, 1U + (uint64_t)ab->len)) {
+          if (!qsop_charge_work(budget, 1U + (uint64_t)ab->len)) {
             goto cleanup;
           }
           for (uint32_t k = 0; k < ab->len; k++) {
@@ -596,7 +567,7 @@ static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uin
       }
       /* Outside common neighbours changed fill only (degree unchanged); apply the accumulated
        * decrement and re-sift, one vertex at a time. */
-      if (!charge_work(budget, ntouched * (2U * heap_levels + 1U))) {
+      if (!qsop_charge_work(budget, ntouched * (2U * heap_levels + 1U))) {
         goto cleanup;
       }
       for (uint32_t i = 0; i < ntouched; i++) {
@@ -643,13 +614,9 @@ bool qsop_min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uint3
                             NULL, error);
 }
 
-bool qsop_min_fill_order_bounded(const qsop_instance_t *qsop, uint64_t work_limit,
-                                 uint64_t deadline, uint32_t *order, bool *exhausted,
-                                 qsop_error_t *error) {
-  min_fill_budget_t budget = {.work_left = work_limit, .deadline = deadline};
-  const bool ok = min_fill_eliminate(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
-                                     QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, order, NULL, NULL,
-                                     NULL, NULL, &budget, error);
-  *exhausted = budget.work_left == 0U || qsop_deadline_expired(deadline);
-  return ok;
+bool qsop_min_fill_order_bounded(const qsop_instance_t *qsop, qsop_work_budget_t *budget,
+                                 uint32_t *order, qsop_error_t *error) {
+  return min_fill_eliminate(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
+                            QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, order, NULL, NULL, NULL,
+                            NULL, budget, error);
 }

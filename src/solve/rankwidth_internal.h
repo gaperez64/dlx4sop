@@ -34,6 +34,8 @@
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_NUM UINT64_C(11)
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_DEN UINT64_C(10)
 #define RW_BEST_OPTIONAL_BUDGET_CAP_NS UINT64_C(5000000000)
+#define RW_EXACT_DEFAULT_MAX_VARS 16U
+#define RW_EXACT_MAX_VARS 20U
 #define RW_SINGLE_KERNEL_LEGACY_AUTO                                                               \
   ((qsop_rankwidth_single_kernel_t)(QSOP_RANKWIDTH_SINGLE_KERNEL_TRIPARTITE + 1))
 
@@ -338,7 +340,29 @@ static inline uint32_t rw_ctz_u64(uint64_t value) {
 #endif
 }
 
+typedef struct qsop_work_budget qsop_work_budget_t;
+
+enum { RW_WORK_PER_NS = 4U };
+
+static inline uint64_t rw_estimated_ns_for_work(uint64_t work) {
+  return work / RW_WORK_PER_NS + (work % RW_WORK_PER_NS != 0U);
+}
+
 uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error);
+typedef struct rw_exact_graph rw_exact_graph_t;
+rw_exact_graph_t *rw_exact_prepare(const qsop_instance_t *qsop, uint32_t limit, uint64_t memory,
+                                   uint64_t *refused_bytes, uint64_t *estimate_ns,
+                                   qsop_work_budget_t *work, qsop_error_t *error);
+void rw_exact_graph_free(rw_exact_graph_t *graph);
+qsop_rankwidth_decomposition_t *rw_generate_exact(const qsop_instance_t *qsop, uint32_t limit,
+                                                  uint64_t budget, uint64_t *refused_bytes,
+                                                  const rw_exact_graph_t *graph,
+                                                  qsop_work_budget_t *work, qsop_error_t *error);
+/* On budget refusal, refused_bytes reports the required subset table bytes. */
+bool rw_decomposition_generate_exact(const qsop_instance_t *qsop,
+                                     const qsop_rankwidth_decomposition_options_t *options,
+                                     bool single_fourier, uint64_t *refused_bytes,
+                                     qsop_rankwidth_decomposition_t **out, qsop_error_t *error);
 
 uint64_t rw_binary_signature_bound(uint32_t width);
 
@@ -375,33 +399,72 @@ uint32_t rw_cut_rank_bitsets(uint32_t nvars, const uint64_t *adj, const uint64_t
                              const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
                              qsop_error_t *error);
 
-uint64_t *rw_adjacency_bitsets_until(const qsop_instance_t *qsop, size_t words, uint64_t deadline,
-                                     qsop_error_t *error);
-uint32_t rw_cut_rank_bitsets_until(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
-                                   const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
-                                   uint64_t deadline, qsop_error_t *error);
+uint64_t *rw_adjacency_bitsets_bounded(const qsop_instance_t *qsop, size_t words,
+                                       qsop_work_budget_t *budget, qsop_error_t *error);
+/* Fill the joins and root of a decomposition whose leaves are indexed by vertex. */
+bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *decomposition,
+                 qsop_work_budget_t *budget, qsop_error_t *error);
+uint32_t rw_cut_rank_bitsets_bounded(uint32_t nvars, const uint64_t *adj, const uint64_t *left,
+                                     const uint64_t *right, size_t words, qsop_solve_stats_t *stats,
+                                     qsop_work_budget_t *budget, qsop_error_t *error);
 
-bool rw_decomposition_score(const qsop_instance_t *qsop,
-                            const qsop_rankwidth_decomposition_t *decomposition,
-                            const uint64_t *adj, rw_decomposition_score_t *out,
-                            qsop_error_t *error);
-
+uint32_t rw_build_left_deep_nodes(rw_node_t *nodes, const uint32_t *leaves, uint32_t count,
+                                  uint32_t *next_node);
+uint32_t rw_join_component_roots(rw_node_t *nodes, uint32_t *roots, uint32_t count, uint32_t *next);
 uint64_t rw_decomposition_best_budget_ns(const qsop_instance_t *qsop);
-bool rw_decomposition_best_until(const qsop_instance_t *qsop,
-                                 const qsop_rankwidth_decomposition_options_t *options,
-                                 uint64_t budget_ns, uint64_t deadline,
-                                 qsop_rankwidth_decomposition_t **out,
-                                 rw_decomposition_score_t *out_score, qsop_error_t *error);
+bool rw_decomposition_best_improves(rw_decomposition_score_t score,
+                                    rw_decomposition_score_t incumbent);
+bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d, uint32_t *k,
+                  uint32_t max_k, qsop_work_budget_t *budget, qsop_solve_trace_t *trace,
+                  qsop_error_t *error);
+typedef struct {
+  uint64_t left_ns, candidates, scored, estimated_ns, exhaustions;
+} rw_best_plan_t;
 
+typedef struct {
+  qsop_rankwidth_generator_t generator;
+  qsop_rankwidth_decomposition_options_t options;
+  uint64_t estimate_ns;
+  bool use_balance;
+  rw_exact_graph_t *exact;
+} rw_best_trial_t;
+
+bool rw_decomposition_best_next(const qsop_instance_t *qsop,
+                                const qsop_rankwidth_decomposition_options_t *options,
+                                rw_decomposition_score_t incumbent, size_t *next,
+                                rw_best_plan_t *plan, rw_best_trial_t *trial);
+qsop_rankwidth_decomposition_t *rw_decomposition_best_trial(const qsop_instance_t *qsop,
+                                                            const rw_best_trial_t *trial,
+                                                            bool packed_order, rw_best_plan_t *plan,
+                                                            rw_decomposition_score_t *score,
+                                                            qsop_error_t *error);
+bool rw_decomposition_best_select(const qsop_instance_t *qsop, const rw_best_trial_t *trial,
+                                  bool packed_order, rw_best_plan_t *plan,
+                                  qsop_rankwidth_decomposition_t **winner,
+                                  rw_decomposition_score_t *winner_score, qsop_error_t *error);
+
+bool rw_decomposition_probe_bounded(const qsop_instance_t *qsop, const uint32_t *order,
+                                    const qsop_rankwidth_decomposition_options_t *options,
+                                    qsop_rankwidth_decomposition_t **out,
+                                    rw_decomposition_score_t *score, qsop_error_t *error);
+void rw_decomposition_best_bounded(const qsop_instance_t *qsop,
+                                   const qsop_rankwidth_decomposition_options_t *options,
+                                   rw_best_plan_t *plan, qsop_rankwidth_decomposition_t **out,
+                                   rw_decomposition_score_t *out_score);
+
+bool rw_decomposition_legacy_score(const qsop_instance_t *qsop,
+                                   const qsop_rankwidth_decomposition_t *decomposition,
+                                   const uint64_t *adj, rw_decomposition_score_t *out,
+                                   qsop_work_budget_t *budget, qsop_error_t *error);
 bool rw_decomposition_single_score(const qsop_instance_t *qsop,
                                    qsop_rankwidth_decomposition_t *decomposition,
                                    const qsop_rankwidth_decomposition_options_t *options,
                                    rw_decomposition_score_t *out, qsop_error_t *error);
-bool rw_decomposition_single_score_until(const qsop_instance_t *qsop,
-                                         qsop_rankwidth_decomposition_t *decomposition,
-                                         const qsop_rankwidth_decomposition_options_t *options,
-                                         rw_decomposition_score_t *out, uint64_t deadline,
-                                         qsop_error_t *error);
+bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
+                                           qsop_rankwidth_decomposition_t *decomposition,
+                                           const qsop_rankwidth_decomposition_options_t *options,
+                                           rw_decomposition_score_t *out,
+                                           qsop_work_budget_t *budget, qsop_error_t *error);
 
 static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t precision) {
   return precision == QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE ? sizeof(long double)
@@ -409,6 +472,7 @@ static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t prec
 }
 
 uint64_t rw_single_minimum_join_ns(uint32_t nvars);
+bool rw_speedup_margin_wins(uint64_t candidate, uint64_t baseline);
 uint64_t rw_single_live_bytes(uint64_t pool_rows, uint64_t table_rows, size_t words,
                               size_t value_size);
 bool rw_single_workspace_limit(uint64_t budget, uint64_t live_bytes, uint64_t *workspace);
@@ -453,6 +517,9 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
 uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposition,
                                 const uint64_t *adj, qsop_solve_stats_t *stats,
                                 qsop_error_t *error);
+uint32_t rw_decomposition_width_only(const qsop_instance_t *qsop,
+                                     const qsop_rankwidth_decomposition_t *decomposition,
+                                     qsop_error_t *error);
 
 bool rw_dense_basis_add(rw_dense_basis_t *basis, const uint64_t *bits, uint64_t *scratch,
                         qsop_error_t *error);

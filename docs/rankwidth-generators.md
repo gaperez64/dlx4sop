@@ -16,12 +16,25 @@ a left-deep tree in elimination order and tests adjacent swaps against
 the legacy table and pair forecasts. `from-treewidth` builds an elimination
 tree from the filled graph and joins each vertex with its child subtrees.
 
+`dh` builds a decomposition of width at most one for distance-hereditary
+graphs. It prunes pendant vertices and twins in each connected component,
+then builds the tree by replaying the deletions in reverse. If pruning
+stalls, the error gives the number of vertices left in that component.
+
+`--rankwidth-generate exact` minimizes the width of each connected component
+and joins the component trees. The default limit is 16 vertices per component.
+Use `--rankwidth-exact-max-vars N` to set a limit from 1 to 20. On an `n`-vertex
+component, the search takes up to `O(3^n)` time and uses `O(2^n)` memory.
+The rank-width memory budget covers the two subset tables, which use 320 KiB
+at 16 vertices and 5 MiB at 20. The graph and finished tree use additional
+memory. Use `--trace csv` with `--rankwidth-dump-only` to see the tree's width.
+
 The cut rank is the GF(2) rank of the adjacency matrix across a cut.
 Oum and Seymour use the maximum cut rank to measure a decomposition and
 give an algorithm to approximate the minimum over all decompositions.
 Bodlaender and Koster cover upper bounds from elimination heuristics such
-as minimum fill. The builders here are heuristics. The literature notes use
-the local manuscript and bibliography. [Oum and Seymour, 2006](https://doi.org/10.1016/j.jctb.2005.10.006),
+as minimum fill. The ordering-based generators use heuristics.
+[Oum and Seymour, 2006](https://doi.org/10.1016/j.jctb.2005.10.006),
 [Bodlaender and Koster, 2010](https://doi.org/10.1016/j.ic.2009.03.008).
 
 Single-Fourier BEST compares complete trees with the requested kernel's
@@ -30,6 +43,31 @@ It also charges for `2^(p_AB + p_AC + p_BC + g)` multiply-adds across the GHZ
 assignments.
 Two trees of the same width can incur very different costs across their joins.
 [Cost model](../src/solve/rankwidth_cost.c).
+
+## Oum's approximation
+
+`--backend rankwidth --rankwidth-generate oum --rankwidth-oum-k K` uses
+Oum's algorithm (Theorem 3.7). It produces a tree of width at most
+`3K + 1` or proves that the graph's rank-width exceeds `K`. Omit
+`--rankwidth-oum-k` to try successive values starting at 1. The automatic
+search can reuse an input-order left-deep tree for a component once its
+measured width fits the bound. Otherwise it runs Oum's separator search.
+The number of terminal partitions grows quickly with `K`, even though
+the algorithm takes `O(n^4)` for fixed `K`.
+[Oum, 2008](https://sangil.dimag.kr/pdf/2006approxfullrev.pdf).
+
+Use `--rankwidth-oum-max-k K` to cap the automatic search. If Oum
+certifies that rank-width exceeds `K`, the solver reports that lower bound
+and exits with status 1. The cap limits which values of `K` are tried.
+
+With `--trace csv`, `rankwidth.oum_k` reports the successful value in
+`items`, and `rankwidth.cutrank_width_probe` reports the measured width.
+Each `rankwidth.oum_certificate` row gives the failed `K` in `depth`
+and the witness size in `items`. The following
+`rankwidth.oum_certificate_vertex` rows list the witness vertices in
+`items`, using the variable IDs from the input file. In the graph induced
+by the unpinned variables, every cut with at least `K + 1` witness vertices
+on each side has rank greater than `K`. A fixed-`K` failure exits with status 1.
 
 ## Survey
 
@@ -76,19 +114,23 @@ rank-width delegations.
 
 ## Planner change
 
-Progressive BEST keeps the baseline candidate order and estimates. It sets
-the optional budget from the input-order winner's solve forecast (20%, up
-to five seconds). When the baseline estimate excludes `from-treewidth`,
-BEST can use the remaining budget to try the sparse order at
+Progressive BEST sets the optional budget from the input-order winner's
+solve forecast (20%, up to five seconds). Each packed trial runs within
+its reserved estimate. If the packed `from-treewidth` trial did not produce
+a score, BEST can try the sparse order at
 `16 * n * n * ceil(n / 64)` estimated ns. Half that estimate caps sparse
 elimination work, including scans of adjacency lists enlarged by fill.
-One deadline covers the extra order, replay and scoring, including
-cut-rank scans. BEST rounds the remaining allowance up to a millisecond
-and keeps its current winner if either cap runs out. Baseline BEST
-candidates use packed min-fill. Standalone generators that try sparse
-min-fill fall back to the packed order when the work cap runs out.
-A completed extra candidate must beat the baseline winner under BEST's
-scoring rule and have an equal or lower solve forecast.
+Sparse replay and scoring can draw on the remaining budget. The planner
+counts work such as fill-in scans and words processed during cut-rank
+elimination. If a trial runs out of work, BEST keeps its current winner.
+Standalone generators that try sparse min-fill fall back to the packed order
+when the sparse order runs out of work.
+
+DH, Oum and exact share the balance left after the packed and sparse
+trials. BEST caps Oum's separator work and skips exact when the cost of
+the component subset searches exceeds the possible solve-time savings. BEST
+compares solve forecast first, then peak memory, table pressure, join pairs
+and cut-rank width.
 
 ## Corpus rerun after the review
 
