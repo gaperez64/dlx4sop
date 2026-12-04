@@ -413,11 +413,9 @@ static bool projection_map_alloc(size_t assignments, uint32_t superset_arity,
   return true;
 }
 
-static bool convolve_counts_to(uint64_t *restrict dst, const uint64_t *restrict left,
-                               const uint64_t *restrict right, const tw_context_t *ctx,
-                               qsop_error_t *error) {
-  const uint32_t r = ctx->r;
-  const uint64_t modulus = ctx->count_modulus;
+bool qsop_treewidth_convolve_counts(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
+                                    const uint64_t *restrict left, const uint64_t *restrict right,
+                                    qsop_error_t *error) {
   if (modulus != 0) {
     /* Modular counting: reduction is loop-invariant in `modulus`. */
     for (uint32_t a = 0; a < r; a++) {
@@ -441,7 +439,7 @@ static bool convolve_counts_to(uint64_t *restrict dst, const uint64_t *restrict 
     return true;
   }
   /* Exact counting: use the hardware overflow flag instead of a per-element division;
-     fall back to tw_count_* only on the rare overflow to reuse its error message. */
+     fall back to qsop_count_* only on the rare overflow to reuse its error message. */
   for (uint32_t a = 0; a < r; a++) {
     const uint64_t la = left[a];
     if (la == 0) {
@@ -462,13 +460,64 @@ static bool convolve_counts_to(uint64_t *restrict dst, const uint64_t *restrict 
           __builtin_add_overflow(dst[residue], product, &sum)) {
         /* Genuine overflow: defer to the checked helpers for the canonical error. */
         uint64_t checked = 0;
-        if (!tw_count_mul(ctx, la, rb, &checked, error) ||
-            !tw_count_add(ctx, &dst[residue], checked, error)) {
+        if (!qsop_count_mul(la, rb, &checked, error) ||
+            !qsop_count_add(&dst[residue], checked, error)) {
           return false;
         }
       } else {
         dst[residue] = sum;
       }
+    }
+  }
+  return true;
+}
+
+typedef struct tw_monomial {
+  uint32_t shift;
+  uint64_t scale;
+} tw_monomial_t;
+
+static bool find_monomial_rows(const tw_factor_t *factor, uint32_t r, tw_monomial_t *rows) {
+  for (size_t assignment = 0; assignment < factor->assignments; assignment++) {
+    const uint64_t *counts = factor_counts(factor, r, assignment);
+    rows[assignment] = (tw_monomial_t){0};
+    for (uint32_t residue = 0; residue < r; residue++) {
+      if (counts[residue] != 0) {
+        if (rows[assignment].scale != 0) {
+          return false;
+        }
+        rows[assignment] = (tw_monomial_t){.shift = residue, .scale = counts[residue]};
+      }
+    }
+  }
+  return true;
+}
+
+/* Write the product to a fresh, zeroed destination row disjoint from the source. */
+bool qsop_treewidth_multiply_monomial(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
+                                      const uint64_t *restrict left, uint32_t shift, uint64_t scale,
+                                      qsop_error_t *error) {
+  if (scale == 0 || modulus == 1) {
+    return true;
+  }
+
+  const uint32_t split = r - shift;
+  for (uint32_t a = 0; a < r; a++) {
+    const uint64_t count = left[a];
+    if (count == 0) {
+      continue;
+    }
+    /* Modular rows are already reduced for moduli greater than one. */
+    uint64_t product = count;
+    if (scale != 1) {
+      if (modulus != 0) {
+        product = qsop_mod_mul_u64(count, scale, modulus);
+      } else if (__builtin_mul_overflow(count, scale, &product)) {
+        return qsop_count_mul(count, scale, &product, error);
+      }
+    }
+    if (product != 0) {
+      dst[a < split ? a + shift : a - split] = product;
     }
   }
   return true;
@@ -545,13 +594,26 @@ static bool factor_multiply(const tw_factor_t *left, const tw_factor_t *right,
     return false;
   }
 
+  /* Scan small unary and edge factors once, before projection repeats their rows. */
+  tw_monomial_t monomials[4];
+  const bool rotate = ctx->r <= 8 && right->assignments <= sizeof(monomials) / sizeof(*monomials) &&
+                      find_monomial_rows(right, ctx->r, monomials);
   for (size_t assignment = 0; assignment < out->assignments; assignment++) {
     const size_t left_assignment = left_map[assignment];
     const size_t right_assignment = right_map[assignment];
     uint64_t *dst = factor_counts(out, ctx->r, assignment);
     const uint64_t *left_counts = factor_counts(left, ctx->r, left_assignment);
-    const uint64_t *right_counts = factor_counts(right, ctx->r, right_assignment);
-    if (!convolve_counts_to(dst, left_counts, right_counts, ctx, error)) {
+    bool multiplied;
+    if (rotate) {
+      const tw_monomial_t row = monomials[right_assignment];
+      multiplied = qsop_treewidth_multiply_monomial(ctx->r, ctx->count_modulus, dst, left_counts,
+                                                    row.shift, row.scale, error);
+    } else {
+      multiplied =
+          qsop_treewidth_convolve_counts(ctx->r, ctx->count_modulus, dst, left_counts,
+                                         factor_counts(right, ctx->r, right_assignment), error);
+    }
+    if (!multiplied) {
       factor_free(out);
       free(left_positions);
       free(right_positions);

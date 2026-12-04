@@ -18,6 +18,15 @@
 struct qsop_qpf_scalar;
 void qsop_qpf_scalar_set_zero(struct qsop_qpf_scalar *scalar);
 
+/* Add the cyclic product of two count rows to dst. */
+bool qsop_treewidth_convolve_counts(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
+                                    const uint64_t *restrict left, const uint64_t *restrict right,
+                                    qsop_error_t *error);
+/* Write a shifted and scaled count row into zeroed dst, with shift < r. */
+bool qsop_treewidth_multiply_monomial(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
+                                      const uint64_t *restrict left, uint32_t shift, uint64_t scale,
+                                      qsop_error_t *error);
+
 /* Round a positive radius outward on underflow or overflow. */
 static inline long double qsop_scale_radius(long double radius, int exp) {
   const long double scaled = ldexpl(radius, exp);

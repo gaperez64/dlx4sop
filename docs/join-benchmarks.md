@@ -270,6 +270,24 @@ Converting counts to an amplitude took at most 46 µs across successful
 runs. At EPR k=22, CRT reconstruction took another 15 µs in rank-width
 and 6 µs in the default backend.
 
+### Monomial factor products
+
+I timed each QAOA input once per release build with the default backend and
+`--solve-mode count-table --max-vars 4096 --format amplitude`. The builds
+used the compiler, machine, and limits above, with tracing off. Both builds
+printed the same amplitude for each input.
+
+| Input | Before wall (s), `516e6b0` | After wall (s) | Speedup |
+| --- | ---: | ---: | ---: |
+| `qaoa-dense-22-p2-exact` | 74.70 | 29.28 | 2.55× |
+| `qaoa-complete-30-p2-exact` | 1.31 | 0.78 | 1.68× |
+| `qaoa-dense-34-p1-exact` | 5.29 | 5.32 | 0.99× |
+
+On a four-vertex clique with 1,048,576 residues, five alternating
+treewidth count-table runs per build gave median wall times of 0.13 s
+before and 0.14 s after. Both builds had a median peak RSS of 19,032 KiB
+and printed the same residue vector.
+
 ### Product shapes
 
 Treewidth projects each union-scope assignment to one row of each factor
@@ -277,9 +295,11 @@ and multiplies those two polynomials in `Z[x]/(x^8 - 1)`. The assignment
 rows give independent products. With residue-vector entries, fixing the
 shared variables gives an outer product with inner dimension one.
 Eliminating a variable sums two slices. The large row counts in the
-profile come from the number of assignments. Specializing the common
-unary and edge factors to residue shifts would target the hottest
-products and avoid much of the convolution work. [Treewidth factor product](../src/solve/treewidth.c#L525)
+profile come from the number of assignments. For up to eight residues,
+the join checks right-hand factors of up to four rows once per product.
+If each row has at most one nonzero coefficient, the join rotates and
+scales the corresponding left-hand row, writing only nonzero counts.
+Wider rows use convolution. [Treewidth factor product](../src/solve/treewidth.c#L539)
 
 The binary rank-width kernel maps each child signature pair to a parent
 row and cyclically convolves the residue vectors, shifted by four when
