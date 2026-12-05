@@ -1108,7 +1108,8 @@ static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
                                        const qsop_rankwidth_decomposition_t *decomposition,
                                        const uint64_t *adj, const uint32_t *order,
                                        qsop_result_t **out, qsop_solve_stats_t *stats,
-                                       qsop_solve_trace_t *trace, qsop_error_t *error) {
+                                       qsop_solve_trace_t *trace, qsop_work_budget_t *budget,
+                                       qsop_error_t *error) {
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *primes = NULL;
   uint64_t *all_counts = NULL;
@@ -1116,7 +1117,7 @@ static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
   qsop_result_t *result = NULL;
   size_t nprimes = 0;
   bool ok = false;
-  if (!qsop_crt_find_primes_for_nvars(qsop->nvars, &primes, &nprimes, error)) {
+  if (!qsop_crt_find_primes_bounded(qsop->nvars, &primes, &nprimes, budget, error)) {
     return false;
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
@@ -1149,12 +1150,8 @@ static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
       break;
     }
   }
-  if (!ok) {
-    goto cleanup;
-  }
-
   if (!ok ||
-      !qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, NULL, error)) {
+      !qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, budget, error)) {
     ok = false;
     goto cleanup;
   }
@@ -1173,9 +1170,10 @@ static bool solve_count_coordinates(const qsop_instance_t *qsop,
                                     const qsop_rankwidth_decomposition_t *decomposition,
                                     const uint64_t *adj, const uint32_t *order, qsop_result_t **out,
                                     qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                    qsop_error_t *error) {
+                                    qsop_work_budget_t *budget, qsop_error_t *error) {
   if (qsop->nvars >= 64U) {
-    return solve_count_coordinate_crt(qsop, decomposition, adj, order, out, stats, trace, error);
+    return solve_count_coordinate_crt(qsop, decomposition, adj, order, out, stats, trace, budget,
+                                      error);
   }
 
   qsop_result_t *result = calloc(1, sizeof(*result));
@@ -2576,11 +2574,11 @@ static bool solve_rankwidth_count_table_crt(const qsop_instance_t *qsop,
                                             const qsop_rankwidth_decomposition_t *decomposition,
                                             const uint64_t *adj, qsop_result_t **out,
                                             qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                            qsop_error_t *error) {
+                                            qsop_work_budget_t *budget, qsop_error_t *error) {
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *primes = NULL;
   size_t nprimes = 0;
-  if (!qsop_crt_find_primes_for_nvars(qsop->nvars, &primes, &nprimes, error)) {
+  if (!qsop_crt_find_primes_bounded(qsop->nvars, &primes, &nprimes, budget, error)) {
     return false;
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
@@ -2632,8 +2630,8 @@ static bool solve_rankwidth_count_table_crt(const qsop_instance_t *qsop,
   }
   free(maps);
   free(scratch);
-  ok =
-      ok && qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, NULL, error);
+  ok = ok &&
+       qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, budget, error);
 
 cleanup:
   free(primes);
@@ -2685,8 +2683,9 @@ bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_
                                             uint64_t *counts, qsop_solve_stats_t *stats,
                                             qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (count_modulus == 0 && qsop->nvars >= 64U) {
-    qsop_refuse(error,
-                "rankwidth exact no-edge count-table handoff requires fewer than 64 variables");
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO,
+        "rankwidth exact no-edge count-table handoff requires fewer than 64 variables");
     return false;
   }
   const uint32_t r32 = (uint32_t)qsop->r;
@@ -2749,8 +2748,8 @@ bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_
 }
 bool rw_solve_no_edges_count_table(const qsop_instance_t *qsop, qsop_result_t **out,
                                    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                   qsop_error_t *error) {
-  return solve_count_coordinates(qsop, NULL, NULL, NULL, out, stats, trace, error);
+                                   qsop_work_budget_t *budget, qsop_error_t *error) {
+  return solve_count_coordinates(qsop, NULL, NULL, NULL, out, stats, trace, budget, error);
 }
 
 bool rw_solve_count_table(const qsop_instance_t *qsop,
@@ -2758,13 +2757,13 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
                           qsop_rankwidth_join_strategy_t join_strategy,
                           uint64_t materialize_join_max_pairs, qsop_result_t **out,
                           qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                          qsop_error_t *error) {
+                          qsop_work_budget_t *budget, qsop_error_t *error) {
   if (qsop->nedges == 0) {
     (void)decomposition;
     (void)adj;
     (void)join_strategy;
     (void)materialize_join_max_pairs;
-    return rw_solve_no_edges_count_table(qsop, out, stats, trace, error);
+    return rw_solve_no_edges_count_table(qsop, out, stats, trace, budget, error);
   }
   if (join_strategy == QSOP_RANKWIDTH_JOIN_AUTO) {
     uint32_t *linear_order = calloc(qsop->nvars == 0 ? 1U : qsop->nvars, sizeof(*linear_order));
@@ -2773,8 +2772,8 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
       return false;
     }
     if (rw_extract_left_deep_order(decomposition, linear_order)) {
-      const bool ok =
-          solve_count_coordinates(qsop, decomposition, adj, linear_order, out, stats, trace, error);
+      const bool ok = solve_count_coordinates(qsop, decomposition, adj, linear_order, out, stats,
+                                              trace, budget, error);
       free(linear_order);
       return ok;
     }
@@ -2785,16 +2784,21 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
         dense_stats = *stats;
       }
       if (solve_count_coordinates(qsop, decomposition, adj, NULL, out,
-                                  stats != NULL ? &dense_stats : NULL, trace, NULL)) {
+                                  stats != NULL ? &dense_stats : NULL, trace, budget,
+                                  budget != NULL ? error : NULL)) {
         if (stats != NULL) {
           *stats = dense_stats;
         }
         return true;
       }
+      if (budget != NULL) {
+        return false;
+      }
     }
   }
   if (qsop->nvars >= 64U) {
-    return solve_rankwidth_count_table_crt(qsop, decomposition, adj, out, stats, trace, error);
+    return solve_rankwidth_count_table_crt(qsop, decomposition, adj, out, stats, trace, budget,
+                                           error);
   }
 
   /* Gated by qsop_solve_rankwidth_options_mode_trace_stats above to qsop->r <= UINT32_MAX

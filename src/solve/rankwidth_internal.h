@@ -571,8 +571,9 @@ bool rw_structural_tripartite_profile_bounded(const uint64_t *adj, uint32_t nvar
                                               qsop_work_budget_t *budget, qsop_error_t *error);
 
 bool rw_linear_section_build(const qsop_instance_t *qsop,
-                             const qsop_rankwidth_decomposition_t *decomposition, uint32_t node,
-                             const uint64_t *adj, rw_linear_section_t *out, qsop_error_t *error);
+                             const qsop_rankwidth_decomposition_t *decomposition,
+                             uint32_t node, const uint64_t *adj, rw_linear_section_t *out,
+                             qsop_error_t *error);
 void rw_linear_section_free(rw_linear_section_t *section);
 bool rw_linear_section_coord(const rw_linear_section_t *section, const uint64_t *signature,
                              uint64_t *coord, qsop_error_t *error);
@@ -675,6 +676,7 @@ bool rw_solve_with_decomposition_score(const qsop_instance_t *qsop,
                                        const qsop_rankwidth_solve_options_t *options,
                                        const rw_decomposition_score_t *score, qsop_result_t **out,
                                        qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                                       qsop_work_budget_t *budget, uint64_t retry_memory_budget,
                                        qsop_error_t *error);
 bool rw_solve_count_mod_with_decomposition_score(
     const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
@@ -724,7 +726,7 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
                           qsop_rankwidth_join_strategy_t join_strategy,
                           uint64_t materialize_join_max_pairs, qsop_result_t **out,
                           qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                          qsop_error_t *error);
+                          qsop_work_budget_t *budget, qsop_error_t *error);
 
 bool rw_solve_count_table_mod_once(const qsop_instance_t *qsop,
                                    const qsop_rankwidth_decomposition_t *decomposition,
@@ -739,7 +741,7 @@ bool rw_solve_fourier(const qsop_instance_t *qsop,
 
 bool rw_solve_no_edges_count_table(const qsop_instance_t *qsop, qsop_result_t **out,
                                    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                   qsop_error_t *error);
+                                   qsop_work_budget_t *budget, qsop_error_t *error);
 
 bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_t count_modulus,
                                             uint64_t *counts, qsop_solve_stats_t *stats,

@@ -388,7 +388,8 @@ static void free_subinstance(qsop_instance_t *sub) {
 
 static bool branch_retry_reserve(branch_retry_limits_t *retry, qsop_cost_t cost,
                                  qsop_error_t *error) {
-  return qsop_exact_retry_reserve(retry->work, &retry->bytes_left, cost, error);
+  return qsop_exact_retry_reserve(retry->work, &retry->bytes_left, cost,
+                                  QSOP_EXACT_RETRY_WORKSPACE_BYTES, error);
 }
 
 static void max_u32(uint32_t *dst, uint32_t value) {
@@ -1558,13 +1559,15 @@ static bool branch_try_rankwidth_delegate(
     return true;
   }
   const bool ok =
-      use_fourier ? rw_solve_with_decomposition_score(sub, decomposition, sub->nvars,
-                                                      QSOP_RANKWIDTH_SOLVE_FOURIER, NULL, &score,
-                                                      &part_result, &delegated, stats->trace, error)
-                  : (qsop_counts_alloc((uint32_t)sub->r, &part_counts, error) &&
-                     rw_solve_count_mod_with_decomposition_score(sub, decomposition, &score,
-                                                                 stats->count_modulus, part_counts,
-                                                                 &delegated, stats->trace, error));
+      use_fourier
+          ? rw_solve_with_decomposition_score(sub, decomposition, sub->nvars,
+                                              QSOP_RANKWIDTH_SOLVE_FOURIER, NULL, &score,
+                                              &part_result, &delegated, stats->trace, NULL, 0,
+                                              error)
+          : (qsop_counts_alloc((uint32_t)sub->r, &part_counts, error) &&
+             rw_solve_count_mod_with_decomposition_score(sub, decomposition, &score,
+                                                         stats->count_modulus, part_counts,
+                                                         &delegated, stats->trace, error));
   qsop_trace_emit_elapsed(stats->trace, "branch.rankwidth_delegate", stats->depth, sub->nvars,
                           solve_start);
   qsop_rankwidth_decomposition_free(decomposition);
@@ -5195,8 +5198,9 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
             ok = branch_solve_cutset_node(residual, state, frame, out, error);
           } else {
             if (ok) {
-              branch_single_mode_set_failure(
-                  state, residual, QSOP_SOLVE_TERMINATION_MAX_FALLBACK_VARS, frame.stagnant_levels);
+              branch_single_mode_set_failure(state, residual,
+                                             QSOP_SOLVE_TERMINATION_MAX_FALLBACK_VARS,
+                                             frame.stagnant_levels);
               qsop_refuse(error,
                           "branch single-Fourier fallback refused component with %" PRIu32
                           " active vars: residual fallback cap %" PRIu32
@@ -5291,7 +5295,8 @@ static bool branch_sum_rec_single_mode(qsop_residual_t *residual, branch_single_
                                        bool may_materialize, branch_cutset_frame_t frame,
                                        branch_c64_t *out, qsop_error_t *error) {
   if (state->max_recursion_depth != 0 && state->depth > state->max_recursion_depth) {
-    branch_single_mode_set_failure(state, residual, QSOP_SOLVE_TERMINATION_MAX_RECURSION_DEPTH,
+    branch_single_mode_set_failure(state, residual,
+                                   QSOP_SOLVE_TERMINATION_MAX_RECURSION_DEPTH,
                                    frame.stagnant_levels);
     qsop_refuse(error, "branch single-Fourier recursion-depth cap exceeded");
     return false;

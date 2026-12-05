@@ -27,7 +27,7 @@ uint64_t qsop_cost_exact_retry_scan_work(const qsop_instance_t *qsop);
 uint64_t qsop_cost_exact_retry_conversion_work(uint64_t modulus, uint64_t scan_work);
 uint64_t qsop_cost_exact_retry_proof_work(uint32_t occupied, uint64_t order, uint64_t scan_work);
 bool qsop_exact_retry_reserve(qsop_work_budget_t *budget, uint64_t *bytes_left, qsop_cost_t cost,
-                              qsop_error_t *error);
+                              uint64_t workspace_cap, qsop_error_t *error);
 uint64_t exact_retry_work_budget(const qsop_instance_t *qsop, const qsop_solve_stats_t *floating);
 
 qsop_branch_policy_t branch_policy_normalize(const qsop_branch_policy_t *in);
@@ -42,6 +42,7 @@ qsop_cost_t qsop_cost_treewidth_retry(const qsop_instance_t *qsop,
                                       uint64_t dp_work, bool full_solve);
 typedef enum {
   QSOP_COUNT_COST_DISPATCH,
+  QSOP_COUNT_COST_RETRY,
   QSOP_COUNT_COST_BEST_AUTO,
   QSOP_COUNT_COST_BEST_PAIR,
 } qsop_count_cost_t;

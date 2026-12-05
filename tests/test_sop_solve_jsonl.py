@@ -248,6 +248,76 @@ def test_auto_exact_fallback(exe: pathlib.Path, tmpdir: pathlib.Path) -> None:
             explicit, summary, _ = solve(qsop, option, "auto")
             assert explicit.stdout == old.stdout and "exact_fallback" not in summary, summary
 
+    signed_edge = pathlib.Path(__file__).parent / "golden/solve_signed_edge.qsop"
+    bare = subprocess.run([str(exe), "--backend", "rankwidth", str(signed_edge)],
+                          capture_output=True, check=True, timeout=10)
+    assert bare.stdout == (
+        b"mode: amplitude\n"
+        b"solve_mode: count-table\n"
+        b"solve_mode_kernel: count-table\n"
+        b"fourier_target_mode: 1\n"
+        b"norm_h: 4\n"
+        b"amplitude_re: -0.5\n"
+        b"amplitude_im: 0\n"
+        b"numeric_error_bound: 0\n"
+    ), bare.stdout
+
+    rankwidth = ("--backend", "rankwidth", "--solve-mode", "auto", "--format", "stats",
+                 "--trace", "csv")
+    _, summary, floating = solve(epr, *rankwidth, "--single-mode-precision", "auto",
+                                 "--no-exact-fallback")
+    assert floating["solve_mode_kernel"] == "single-fourier", floating
+    assert "exact_fallback" not in summary, summary
+    assert Decimal(floating["numeric_error_bound"]) > 0, floating
+    expected_work = 2_000_000 + (
+        32 * (1 + 36 + 18) + 16 * (int(floating["table_entries"]) + int(floating["join_pairs"]))
+        + 4 * int(floating["rankwidth_predicted_solve_ns"])
+    ) // 4
+    for extra in ((), ("--single-mode-precision", "auto"), ("--rankwidth-memory-budget-mib", "1")):
+        run, summary, fields = solve(epr, *rankwidth, *extra)
+        assert fields["backend"] == "rankwidth", fields
+        assert fields["solve_mode_kernel"] == "count-table", fields
+        assert fields["numeric_error_bound"] == fields["amplitude_re"] == fields["amplitude_im"] == "0"
+        assert summary["exact_fallback"] == "solved", summary
+        assert 0 < summary["exact_fallback_work_charged"] <= expected_work
+        assert summary["exact_fallback_work_budget"] == expected_work, summary
+        phases = [row["phase"] for row in csv.DictReader(run.stderr.splitlines())]
+        assert phases.count("rankwidth.decomposition_generation") == 1, phases
+        assert "rankwidth.dense_count_tree" in phases, phases
+        assert not any(phase.startswith(("branch.", "treewidth.", "qpf.")) for phase in phases)
+
+    tree = tmpdir / "forced-auto.tree"
+    limited = [str(exe), *rankwidth, "--max-vars", "1"]
+    for extra in ([], ["--rankwidth-decomposition", str(tree)]):
+        run = subprocess.run([*limited, *extra, str(signed_edge)], capture_output=True,
+                             text=True, timeout=10)
+        assert run.returncode == 1, run
+        assert "rankwidth solver refuses 2 variables" in run.stderr, run
+        assert "rankwidth.decomposition_generation" not in run.stderr, run
+
+    subprocess.run([*limited, "--rankwidth-dump-only", str(tree), str(signed_edge)],
+                   capture_output=True, check=True, timeout=10)
+    assert tree.is_file()
+
+    _, summary, fields = solve(epr, *rankwidth, "--rankwidth-memory-budget-bytes", "131072")
+    assert fields["solve_mode_kernel"] == "single-fourier", fields
+    assert summary["exact_fallback"] == "refused", summary
+    assert "rankwidth memory budget" in summary["exact_fallback_diagnostic"], summary
+    assert 0 < summary["exact_fallback_work_charged"] <= expected_work, summary
+
+    for flag in ("--include-result", "--include-probability"):
+        invalid = subprocess.run([str(exe), *rankwidth, flag, str(signed_edge)],
+                                 capture_output=True, text=True, timeout=10)
+        assert invalid.returncode == 2, invalid
+        assert flag in invalid.stderr and "--solve-mode count-table" in invalid.stderr, invalid
+
+    wide_count = cancellation.replace("p qsop-sign 8", "p qsop-sign 4194304").replace(
+        "u 0 4", "u 0 2097152")
+    _, summary, fields = solve(wide_count, *rankwidth)
+    assert summary["exact_fallback"] == "refused", summary
+    assert "workspace cap" in summary["exact_fallback_diagnostic"], summary
+    assert fields["solve_mode_kernel"] == "single-fourier", fields
+
     certified = cancellation.replace("u 0 4", "u 0 2")
     run, summary, fields = solve(certified)
     assert fields["solve_mode_kernel"] == "single-fourier", fields

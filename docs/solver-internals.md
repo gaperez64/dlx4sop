@@ -80,8 +80,8 @@ Width and count-vector preflights may choose single-Fourier first. The solver
 also retries safe count-path refusals in single-Fourier mode.
 `--format residue-vector` always requests the exact count-table path.
 
-In the default mode, a floating error disk that includes zero can trigger an
-exact count through the same dispatcher. A retry gets 2,000,000 work units
+In default branch mode, a floating error disk that includes zero can trigger
+an exact count through the same dispatcher. A retry gets 2,000,000 work units
 plus one quarter of the floating solve's estimated work, rounded down.
 The estimate adds 32 units per variable and edge (plus 32), 256 per search
 node, 16 per DP table entry or join operation, and four per nanosecond of
@@ -119,8 +119,16 @@ also skipped for nonzero values of these limits, which apply to floating solves:
 
 `--branch-single-max-stagnant-levels`, `--branch-single-cutset-depth`, and
 the lookahead and reprobe options apply to floating cutset conditioning.
-`--no-exact-fallback`, an explicit `--solve-mode`, or an explicit
-`--single-mode-precision` disables the retry.
+For branch solves, an explicit `--solve-mode` or `--single-mode-precision`
+disables the retry.
+
+With `--backend rankwidth --solve-mode auto`, the solver runs single-Fourier
+first. If its disk includes zero, the solver can retry with rank-width count
+tables on the same decomposition. The retry uses the same work allowance and
+the smaller of 8 MiB and any requested rank-width memory limit. Automatic
+precision permits the retry, and `--no-exact-fallback` disables it on both
+backends. Rank-width auto rejects `--include-result` and
+`--include-probability`. Bare `--backend rankwidth` defaults to count tables.
 
 The solver keeps the original floating answer and radius after a refusal,
 failure, or uncertified conversion. It reuses any refusal from the initial

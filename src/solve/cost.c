@@ -894,7 +894,7 @@ qsop_cost_t qsop_cost_rankwidth_count(const qsop_branch_policy_t *pol, const qso
       .ns = ns,
       .peak_bytes = qsop_saturating_mul_u64(
           qsop_saturating_add_u64(entries, score->join_pair_forecast), 128U + 16U * words),
-      .work = work,
+      .work = mode == QSOP_COUNT_COST_RETRY ? count_retry_work(qsop->nvars, work) : work,
   };
 }
 
@@ -1087,9 +1087,11 @@ uint64_t qsop_cost_exact_retry_proof_work(uint32_t occupied, uint64_t order, uin
 }
 
 bool qsop_exact_retry_reserve(qsop_work_budget_t *budget, uint64_t *bytes_left, qsop_cost_t cost,
-                              qsop_error_t *error) {
+                              uint64_t workspace_cap, qsop_error_t *error) {
   if (cost.peak_bytes > *bytes_left) {
-    qsop_refuse(error, "exact retry exceeds the 8 MiB workspace cap");
+    qsop_refuse(error, workspace_cap < QSOP_EXACT_RETRY_WORKSPACE_BYTES
+                           ? "exact retry exceeds the requested rankwidth memory budget"
+                           : "exact retry exceeds the 8 MiB workspace cap");
     budget->exhausted = true;
     return false;
   }
