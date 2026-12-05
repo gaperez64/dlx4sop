@@ -6,6 +6,10 @@ import subprocess
 import sys
 import tempfile
 
+# Collect the temporary inputs the helpers never delete; the directory is removed at exit.
+_TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
+tempfile.tempdir = _TEMP_INPUTS.name
+
 
 def make_path_qsop(nvars: int, r: int = 8) -> str:
     nedges = max(0, nvars - 1)

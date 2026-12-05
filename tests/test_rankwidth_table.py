@@ -10,6 +10,10 @@ import subprocess
 import sys
 import tempfile
 
+# Collect the temporary inputs the helpers never delete; the directory is removed at exit.
+_TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
+tempfile.tempdir = _TEMP_INPUTS.name
+
 
 def make_signed_path_qsop(nvars: int, r: int = 8) -> str:
     """Path graph with non-sign unary terms and signed quadratic edges."""
@@ -290,7 +294,8 @@ def test_linear_index(exe: pathlib.Path, previous: pathlib.Path | None = None,
 def run_rankwidth_counts(exe, qsop, extra=(), env=None, address_space=None, check=True,
                          backend="rankwidth", stack=None):
     def set_limits():
-        if address_space is not None:
+        # macOS has no usable RLIMIT_AS; the solve still checks its own limits there.
+        if address_space is not None and sys.platform.startswith("linux"):
             resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
         if stack is not None:
             resource.setrlimit(resource.RLIMIT_STACK, (stack, stack))

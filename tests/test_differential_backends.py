@@ -27,6 +27,10 @@ import tempfile
 import time
 from typing import NamedTuple
 
+# Collect the temporary inputs the helpers never delete; the directory is removed at exit.
+_TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
+tempfile.tempdir = _TEMP_INPUTS.name
+
 
 SEED = int(os.environ.get("DIFFERENTIAL_SEED", "42"))
 

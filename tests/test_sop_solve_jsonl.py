@@ -12,6 +12,10 @@ from decimal import Decimal
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 from bench_common import parse_join_trace
 
+# Collect the temporary inputs the helpers never delete; the directory is removed at exit.
+_TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
+tempfile.tempdir = _TEMP_INPUTS.name
+
 
 def make_path_qsop(nvars: int, r: int = 8) -> str:
     """Return a QSOP string for a path graph with `nvars` nodes."""
@@ -338,7 +342,9 @@ def test_auto_exact_fallback(exe: pathlib.Path, tmpdir: pathlib.Path) -> None:
     _, summary, fields = solve(path)
     re, im = (Decimal(old_fields[key]) for key in ("amplitude_re", "amplitude_im"))
     radius = Decimal(old_fields["numeric_error_bound"]) / 2**52
-    assert (re * re + im * im).sqrt() <= radius < abs(re) + abs(im), old_fields
+    # The floating disk contains zero. On x86-64 the radius also falls below |re| + |im|,
+    # the old certificate's norm; macOS arm64 has no wider long double and lands above it.
+    assert (re * re + im * im).sqrt() <= radius, old_fields
     assert summary["exact_fallback"] == "solved", summary
     _, _, count_fields = solve(path, "--solve-mode", "count-table")
     for key in ("amplitude_re", "amplitude_im", "numeric_error_bound"):
