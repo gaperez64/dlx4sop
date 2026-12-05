@@ -91,7 +91,7 @@ static bool reserve_trail(qsop_residual_t *residual, size_t needed, qsop_error_t
   size_t new_cap = residual->trail_cap == 0 ? 32U : residual->trail_cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "trail is too large");
+      qsop_refuse(error, "trail is too large");
       return false;
     }
     new_cap *= 2U;
@@ -99,7 +99,7 @@ static bool reserve_trail(qsop_residual_t *residual, size_t needed, qsop_error_t
 
   trail_entry_t *new_trail = realloc(residual->trail, new_cap * sizeof(*new_trail));
   if (new_trail == NULL) {
-    qsop_set_error(error, "out of memory while growing residual trail");
+    qsop_delegate_refuse(error, "out of memory while growing residual trail");
     return false;
   }
 
@@ -325,7 +325,7 @@ static bool build_incidence(qsop_residual_t *residual, qsop_error_t *error) {
       residual->edge_slot_u == NULL || residual->edge_slot_v == NULL ||
       residual->active_degree == NULL || cursor == NULL) {
     free(cursor);
-    qsop_set_error(error, "out of memory while building residual incidence lists");
+    qsop_delegate_refuse(error, "out of memory while building residual incidence lists");
     return false;
   }
 
@@ -388,7 +388,7 @@ bool qsop_residual_create(const qsop_instance_t *qsop, qsop_residual_t **out, qs
 
   qsop_residual_t *residual = calloc(1, sizeof(*residual));
   if (residual == NULL) {
-    qsop_set_error(error, "out of memory while allocating residual state");
+    qsop_delegate_refuse(error, "out of memory while allocating residual state");
     return false;
   }
 
@@ -417,7 +417,7 @@ bool qsop_residual_create(const qsop_instance_t *qsop, qsop_residual_t **out, qs
       residual->propagate_stack == NULL || residual->propagate_stacked == NULL ||
       residual->propagate_neighbors == NULL) {
     qsop_residual_free(residual);
-    qsop_set_error(error, "out of memory while copying residual state");
+    qsop_delegate_refuse(error, "out of memory while copying residual state");
     return false;
   }
 
@@ -824,7 +824,7 @@ bool qsop_residual_active_components(const qsop_residual_t *residual, uint32_t *
 
   uint32_t *queue = calloc(residual->nvars == 0 ? 1U : residual->nvars, sizeof(*queue));
   if (queue == NULL) {
-    qsop_set_error(error, "out of memory while labelling residual components");
+    qsop_delegate_refuse(error, "out of memory while labelling residual components");
     return false;
   }
 
@@ -897,7 +897,7 @@ bool qsop_residual_split_without_var(const qsop_residual_t *residual, uint32_t r
   if (visited == NULL || queue == NULL) {
     free(visited);
     free(queue);
-    qsop_set_error(error, "out of memory while estimating residual components");
+    qsop_delegate_refuse(error, "out of memory while estimating residual components");
     return false;
   }
 
@@ -1019,7 +1019,7 @@ bool qsop_residual_fill_edges_without_var(const qsop_residual_t *residual, uint3
   if (neighbors == NULL || is_neighbor == NULL) {
     free(neighbors);
     free(is_neighbor);
-    qsop_set_error(error, "out of memory while estimating residual fill");
+    qsop_delegate_refuse(error, "out of memory while estimating residual fill");
     return false;
   }
 
@@ -1066,7 +1066,7 @@ bool qsop_residual_min_fill_width_without_var(const qsop_residual_t *residual, u
     free(map);
     free(ce_u);
     free(ce_v);
-    qsop_set_error(error, "out of memory while computing residual min-fill probe");
+    qsop_delegate_refuse(error, "out of memory while computing residual min-fill probe");
     return false;
   }
 
@@ -1134,7 +1134,7 @@ bool qsop_residual_neighbor_cut_rank(const qsop_residual_t *residual, uint32_t v
     free(neighbors);
     free(is_neighbor);
     free(col_index);
-    qsop_set_error(error, "out of memory while estimating residual cut-rank");
+    qsop_delegate_refuse(error, "out of memory while estimating residual cut-rank");
     return false;
   }
 
@@ -1163,7 +1163,7 @@ bool qsop_residual_neighbor_cut_rank(const qsop_residual_t *residual, uint32_t v
     free(neighbors);
     free(is_neighbor);
     free(col_index);
-    qsop_set_error(error, "out of memory while allocating residual cut-rank matrix");
+    qsop_delegate_refuse(error, "out of memory while allocating residual cut-rank matrix");
     return false;
   }
 

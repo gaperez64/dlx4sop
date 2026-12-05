@@ -1,4 +1,5 @@
 #include "qpf_magic.h"
+#include "cost.h"
 
 #include "dlx4sop/qsop_stats.h"
 #include "dlx4sop/bitset.h"
@@ -10,8 +11,6 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define QPF_DEFAULT_MAX_TERMS UINT64_C(4096)
 
 static uint64_t gcd_u64(uint64_t left, uint64_t right) {
   while (right != 0) {
@@ -44,30 +43,8 @@ static bool qpf_phase_order(uint64_t r, uint32_t *out, qsop_error_t *error) {
   return true;
 }
 
-uint64_t qsop_qpf_naive_term_bound(uint32_t magic_vertices) {
-  return magic_vertices >= 64U ? UINT64_MAX : UINT64_C(1) << magic_vertices;
-}
-
-static uint64_t qpf_saturating_pow(uint64_t base, uint32_t exponent) {
-  uint64_t result = 1U;
-  for (uint32_t i = 0; i < exponent; i++) {
-    if (base != 0U && result > UINT64_MAX / base) {
-      return UINT64_MAX;
-    }
-    result *= base;
-  }
-  return result;
-}
-
 uint64_t qsop_qpf_stabilizer_term_bound(const qsop_instance_t *qsop, uint64_t target_mode) {
-  const uint32_t magic = qsop_magic_vertex_count(qsop, target_mode);
-  if (qsop->r != 8U || magic < 6U) {
-    return qsop_qpf_naive_term_bound(magic);
-  }
-  const uint64_t blocks = qpf_saturating_pow(6U, magic / 6U);
-  const uint64_t remainder = qsop_qpf_naive_term_bound(magic % 6U);
-  return blocks == UINT64_MAX || remainder > UINT64_MAX / blocks ? UINT64_MAX
-                                                                 : blocks * remainder;
+  return qsop_cost_qpf_term_bound(qsop->r, qsop_magic_vertex_count(qsop, target_mode));
 }
 
 static qsop_qpf_scalar_t scalar_like(const qsop_qpf_scalar_t *unit) {
@@ -261,7 +238,7 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
   const uint32_t block_count = magic_count / 6U;
   const uint32_t remainder_count = magic_count % 6U;
   const uint64_t term_count = qsop_qpf_stabilizer_term_bound(qsop, target_mode);
-  const uint64_t budget = max_terms == 0U ? QPF_DEFAULT_MAX_TERMS : max_terms;
+  const uint64_t budget = qsop_qpf_term_budget(max_terms);
   if (term_count == UINT64_MAX || term_count > budget ||
       term_count > SIZE_MAX / sizeof(*out->terms)) {
     qsop_set_error(error, "QPF stabilizer decomposition needs %" PRIu64
@@ -313,7 +290,7 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
     uint64_t *constraint = calloc(out->terms[index].words == 0 ? 1U : out->terms[index].words,
                                   sizeof(*constraint));
     if (constraint == NULL) {
-      qsop_set_error(error, "out of memory while embedding a T6 QPF block");
+      qsop_delegate_refuse(error, "out of memory while embedding a T6 QPF block");
       goto fail;
     }
     for (uint32_t group = 0; group < block_count; group++) {
@@ -412,8 +389,8 @@ bool qsop_qpf_magic_decompose(const qsop_instance_t *qsop, uint64_t target_mode,
   if (qsop->r == 8U && magic_count >= 6U && unit->order == 8U) {
     return qpf_magic_decompose_t6(qsop, target_mode, max_terms, unit, out, error);
   }
-  const uint64_t term_count = qsop_qpf_naive_term_bound(magic_count);
-  const uint64_t budget = max_terms == 0 ? QPF_DEFAULT_MAX_TERMS : max_terms;
+  const uint64_t term_count = rw_binary_signature_bound(magic_count);
+  const uint64_t budget = qsop_qpf_term_budget(max_terms);
   if (term_count == UINT64_MAX || term_count > budget || term_count > SIZE_MAX / sizeof(*out->terms)) {
     qsop_set_error(error,
                    "QPF decomposition needs 2^%" PRIu32 " terms (budget=%" PRIu64 ")",
@@ -430,7 +407,7 @@ bool qsop_qpf_magic_decompose(const qsop_instance_t *qsop, uint64_t target_mode,
     free(alpha);
     free(beta);
     qsop_qpf_term_list_free(out);
-    qsop_set_error(error, "out of memory while allocating a QPF decomposition");
+    qsop_delegate_refuse(error, "out of memory while allocating a QPF decomposition");
     return false;
   }
   for (uint32_t v = 0; v < qsop->nvars; v++) {
@@ -569,7 +546,7 @@ static char *qpf_i128_decimal(qsop_qpf_i128_t value, qsop_error_t *error) {
   } while (value != 0);
   char *text = malloc(length + 1U);
   if (text == NULL) {
-    qsop_set_error(error, "out of memory while formatting an exact QPF count");
+    qsop_delegate_refuse(error, "out of memory while formatting an exact QPF count");
     return NULL;
   }
   for (size_t i = 0; i < length; i++) {
@@ -632,7 +609,7 @@ bool qsop_solve_qpf(const qsop_instance_t *qsop, uint64_t max_terms, qsop_result
   if (modes == NULL || result == NULL) {
     free(modes);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating an exact QPF solve");
+    qsop_delegate_refuse(error, "out of memory while allocating an exact QPF solve");
     return false;
   }
   result->r = r;
@@ -646,7 +623,7 @@ bool qsop_solve_qpf(const qsop_instance_t *qsop, uint64_t max_terms, qsop_result
   } else if (ok) {
     result->count_strings = calloc(r, sizeof(*result->count_strings));
     if (result->count_strings == NULL) {
-      qsop_set_error(error, "out of memory while allocating exact QPF result strings");
+      qsop_delegate_refuse(error, "out of memory while allocating exact QPF result strings");
       ok = false;
     }
   }

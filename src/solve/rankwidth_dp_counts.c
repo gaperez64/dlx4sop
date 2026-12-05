@@ -105,18 +105,18 @@ static bool join_workspace_reserve_touched(rw_join_workspace_t *ws, size_t neede
   size_t new_cap = ws->touched_cap == 0 ? 64U : ws->touched_cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth touched-cell list is too large");
+      qsop_rankwidth_refuse(error, "rankwidth touched-cell list is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(*ws->touched)) {
-    qsop_set_error(error, "rankwidth touched-cell list is too large");
+    qsop_rankwidth_refuse(error, "rankwidth touched-cell list is too large");
     return false;
   }
   size_t *touched = realloc(ws->touched, new_cap * sizeof(*touched));
   if (touched == NULL) {
-    qsop_set_error(error, "out of memory growing rankwidth touched-cell list");
+    qsop_delegate_refuse(error, "out of memory growing rankwidth touched-cell list");
     return false;
   }
   ws->touched = touched;
@@ -131,13 +131,13 @@ static bool join_workspace_reserve_values(rw_join_workspace_t *ws, size_t needed
   size_t new_cap = ws->cap_entries == 0 ? 64U : ws->cap_entries;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth join accumulator is too large");
+      qsop_rankwidth_refuse(error, "rankwidth join accumulator is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(*ws->values) || new_cap > SIZE_MAX - 63U) {
-    qsop_set_error(error, "rankwidth join accumulator is too large");
+    qsop_rankwidth_refuse(error, "rankwidth join accumulator is too large");
     return false;
   }
   const size_t occupied_words = (new_cap + 63U) / 64U;
@@ -146,7 +146,7 @@ static bool join_workspace_reserve_values(rw_join_workspace_t *ws, size_t needed
   if (values == NULL || occupied == NULL) {
     free(values);
     free(occupied);
-    qsop_set_error(error, "out of memory growing rankwidth join accumulator");
+    qsop_delegate_refuse(error, "out of memory growing rankwidth join accumulator");
     return false;
   }
   for (size_t i = 0; i < ws->touched_len; i++) {
@@ -169,13 +169,13 @@ static bool join_workspace_reserve_ranges(rw_join_workspace_t *ws, size_t needed
   size_t new_cap = ws->range_cap == 0 ? 16U : ws->range_cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth compact range index is too large");
+      qsop_rankwidth_refuse(error, "rankwidth compact range index is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(uint32_t)) {
-    qsop_set_error(error, "rankwidth compact range index is too large");
+    qsop_rankwidth_refuse(error, "rankwidth compact range index is too large");
     return false;
   }
   uint32_t *left_starts = malloc(new_cap * sizeof(*left_starts));
@@ -187,7 +187,7 @@ static bool join_workspace_reserve_ranges(rw_join_workspace_t *ws, size_t needed
     free(left_ends);
     free(right_starts);
     free(right_ends);
-    qsop_set_error(error, "out of memory growing rankwidth compact range index");
+    qsop_delegate_refuse(error, "out of memory growing rankwidth compact range index");
     return false;
   }
   free(ws->left_starts);
@@ -207,7 +207,7 @@ static bool build_compact_rep_ranges(const rw_table_t *table, uint32_t *starts, 
   for (size_t i = 0; i < table->len; i++) {
     uint32_t rep = 0;
     if (!rw_table_find_rep_index(table, table->entries[i].signature, &rep)) {
-      qsop_set_error(error, "internal error: rankwidth table entry has no representative");
+      qsop_refuse(error, "internal error: rankwidth table entry has no representative");
       return false;
     }
     if (starts[rep] == UINT32_MAX) {
@@ -230,7 +230,7 @@ static bool join_workspace_add(rw_join_workspace_t *ws, size_t index, uint64_t v
     return true;
   }
   if (index >= ws->cap_entries) {
-    qsop_set_error(error, "internal error: rankwidth accumulator index exceeds capacity");
+    qsop_refuse(error, "internal error: rankwidth accumulator index exceeds capacity");
     return false;
   }
   const uint64_t bit = UINT64_C(1) << (index % 64U);
@@ -295,13 +295,13 @@ static bool linear_table_reserve(rw_linear_table_t *table, size_t needed, uint32
   size_t new_cap = table->cap == 0 ? 8U : table->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth linear table is too large");
+      qsop_rankwidth_refuse(error, "rankwidth linear table is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (r != 0 && new_cap > SIZE_MAX / r / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth linear table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth linear table is too large");
     return false;
   }
   uint32_t *signatures = malloc(new_cap * sizeof(*signatures));
@@ -309,7 +309,7 @@ static bool linear_table_reserve(rw_linear_table_t *table, size_t needed, uint32
   if (signatures == NULL || counts == NULL) {
     free(signatures);
     free(counts);
-    qsop_set_error(error, "out of memory while growing rankwidth linear table");
+    qsop_rankwidth_refuse(error, "out of memory while growing rankwidth linear table");
     return false;
   }
   if (table->signatures != NULL && table->len != 0) {
@@ -330,14 +330,14 @@ static bool linear_table_rehash(rw_linear_table_t *table, qsop_error_t *error) {
   const size_t need = (table->len + 1U) * 2U;
   while (new_cap < need) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth linear signature index is too large");
+      qsop_rankwidth_refuse(error, "rankwidth linear signature index is too large");
       return false;
     }
     new_cap *= 2U;
   }
   uint32_t *slots = malloc(new_cap * sizeof(*slots));
   if (slots == NULL) {
-    qsop_set_error(error, "out of memory while growing rankwidth linear signature index");
+    qsop_delegate_refuse(error, "out of memory while growing rankwidth linear signature index");
     return false;
   }
   memset(slots, 0xFF, new_cap * sizeof(*slots));
@@ -384,7 +384,7 @@ static bool linear_table_signature_index(rw_linear_table_t *table, uint32_t sign
     slot = (slot + 1U) & mask;
   }
   if (table->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth linear table exceeds uint32 rows");
+    qsop_rankwidth_refuse(error, "rankwidth linear table exceeds uint32 rows");
     return false;
   }
   if (!linear_table_reserve(table, table->len + 1U, r, error)) {
@@ -692,8 +692,8 @@ static bool solve_rankwidth_linear_count_table_mod_once(
     const uint64_t *adj, const uint32_t *order, uint64_t count_modulus, uint64_t *counts,
     qsop_solve_stats_t *stats, qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (count_modulus == 0 && qsop->nvars >= 64U) {
-    qsop_set_error(error,
-                   "rankwidth exact linear count-table handoff requires fewer than 64 variables");
+    qsop_refuse(error,
+                "rankwidth exact linear count-table handoff requires fewer than 64 variables");
     return false;
   }
 
@@ -713,7 +713,7 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   uint64_t *one_bits = calloc(w, sizeof(*one_bits));
   bool ok = false;
   if (suffix == NULL || zero_bits == NULL || one_bits == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth linear DP state");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth linear DP state");
     goto cleanup;
   }
 
@@ -1108,7 +1108,8 @@ static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
                                        const qsop_rankwidth_decomposition_t *decomposition,
                                        const uint64_t *adj, const uint32_t *order,
                                        qsop_result_t **out, qsop_solve_stats_t *stats,
-                                       qsop_solve_trace_t *trace, qsop_error_t *error) {
+                                       qsop_solve_trace_t *trace, qsop_work_budget_t *budget,
+                                       qsop_error_t *error) {
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *primes = NULL;
   uint64_t *all_counts = NULL;
@@ -1116,25 +1117,25 @@ static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
   qsop_result_t *result = NULL;
   size_t nprimes = 0;
   bool ok = false;
-  if (!qsop_crt_find_primes_for_nvars(qsop->nvars, &primes, &nprimes, error)) {
+  if (!qsop_crt_find_primes_bounded(qsop->nvars, &primes, &nprimes, budget, error)) {
     return false;
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth linear CRT count table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth linear CRT count table is too large");
     goto cleanup;
   }
   all_counts = calloc(nprimes * (size_t)r32, sizeof(*all_counts));
   residues = calloc(nprimes == 0 ? 1U : nprimes, sizeof(*residues));
   result = calloc(1, sizeof(*result));
   if (all_counts == NULL || residues == NULL || result == NULL) {
-    qsop_set_error(error, "out of memory for rankwidth linear CRT state");
+    qsop_delegate_refuse(error, "out of memory for rankwidth linear CRT state");
     goto cleanup;
   }
   result->r = r32;
   result->norm_h = qsop->norm_h;
   result->count_strings = calloc(r32, sizeof(*result->count_strings));
   if (result->count_strings == NULL) {
-    qsop_set_error(error, "out of memory for rankwidth linear CRT result strings");
+    qsop_delegate_refuse(error, "out of memory for rankwidth linear CRT result strings");
     goto cleanup;
   }
 
@@ -1149,19 +1150,10 @@ static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
       break;
     }
   }
-  if (!ok) {
+  if (!ok ||
+      !qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, budget, error)) {
+    ok = false;
     goto cleanup;
-  }
-
-  for (uint32_t residue = 0; residue < r32; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)r32 + residue];
-    }
-    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error)) {
-      ok = false;
-      goto cleanup;
-    }
   }
 
   *out = result;
@@ -1178,15 +1170,16 @@ static bool solve_count_coordinates(const qsop_instance_t *qsop,
                                     const qsop_rankwidth_decomposition_t *decomposition,
                                     const uint64_t *adj, const uint32_t *order, qsop_result_t **out,
                                     qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                    qsop_error_t *error) {
+                                    qsop_work_budget_t *budget, qsop_error_t *error) {
   if (qsop->nvars >= 64U) {
-    return solve_count_coordinate_crt(qsop, decomposition, adj, order, out, stats, trace, error);
+    return solve_count_coordinate_crt(qsop, decomposition, adj, order, out, stats, trace, budget,
+                                      error);
   }
 
   qsop_result_t *result = calloc(1, sizeof(*result));
   if (result == NULL || !qsop_counts_alloc((uint32_t)qsop->r, &result->counts, error)) {
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth count result");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth count result");
     return false;
   }
   result->r = (uint32_t)qsop->r;
@@ -1259,7 +1252,7 @@ static bool rw_transition_csr_build_sign(
   /* Pass 1: count transitions and assign compact, node-local rows to parent signatures. */
   uint64_t *counts = calloc(lreps, sizeof(*counts));
   if (counts == NULL) {
-    qsop_set_error(error, "out of memory building CSR transition counts");
+    qsop_delegate_refuse(error, "out of memory building CSR transition counts");
     return false;
   }
   uint32_t max_parent_rep = 0;
@@ -1311,7 +1304,7 @@ static bool rw_transition_csr_build_sign(
   uint32_t *offsets = malloc((left_rep_count + 1U) * sizeof(*offsets));
   if (offsets == NULL) {
     free(counts);
-    qsop_set_error(error, "out of memory building CSR offsets");
+    qsop_delegate_refuse(error, "out of memory building CSR offsets");
     return false;
   }
   offsets[0] = 0;
@@ -1330,7 +1323,7 @@ static bool rw_transition_csr_build_sign(
     }
     if (items == NULL) {
       free(offsets);
-      qsop_set_error(error, "out of memory building CSR transition items");
+      qsop_delegate_refuse(error, "out of memory building CSR transition items");
       return false;
     }
   }
@@ -1340,7 +1333,7 @@ static bool rw_transition_csr_build_sign(
   if (cursors == NULL) {
     free(offsets);
     free(items);
-    qsop_set_error(error, "out of memory building CSR cursors");
+    qsop_delegate_refuse(error, "out of memory building CSR cursors");
     return false;
   }
   memcpy(cursors, offsets, left_rep_count * sizeof(*cursors));
@@ -1409,7 +1402,7 @@ static bool rw_execute_csr_join_sign(const qsop_instance_t *qsop, const rw_trans
   const uint32_t r_mask = r - 1U;
   const bool r_pow2 = (r & r_mask) == 0;
   if (out->reps_len > SIZE_MAX / r) {
-    qsop_set_error(error, "rankwidth compact join accumulator is too large");
+    qsop_rankwidth_refuse(error, "rankwidth compact join accumulator is too large");
     return false;
   }
   join_workspace_reset(ws);
@@ -1531,7 +1524,7 @@ static bool rw_join_count_table_streaming_sign(
       if (out->reps_len > SIZE_MAX / r ||
           !join_workspace_reserve_values(ws, out->reps_len * (size_t)r, error)) {
         if (out->reps_len > SIZE_MAX / r) {
-          qsop_set_error(error, "rankwidth compact streaming accumulator is too large");
+          qsop_rankwidth_refuse(error, "rankwidth compact streaming accumulator is too large");
         }
         return false;
       }
@@ -1586,7 +1579,7 @@ static bool join_map_fill(const qsop_instance_t *qsop, const uint64_t *adj,
     const size_t memo_len = (size_t)1U << plan->pdim;
     coord_memo = malloc(memo_len * sizeof(*coord_memo));
     if (coord_memo == NULL) {
-      qsop_set_error(error, "out of memory while building rankwidth join map memo");
+      qsop_delegate_refuse(error, "out of memory while building rankwidth join map memo");
       return false;
     }
     memset(coord_memo, 0xFF, memo_len * sizeof(*coord_memo));
@@ -1670,7 +1663,7 @@ static bool join_map_fill(const qsop_instance_t *qsop, const uint64_t *adj,
     }
   }
   if (parent->reps_len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth join map has too many parent representatives");
+    qsop_delegate_refuse(error, "rankwidth join map has too many parent representatives");
     goto cleanup;
   }
   map->parent_len = (uint32_t)parent->reps_len;
@@ -1686,7 +1679,7 @@ static bool build_join_map(const qsop_instance_t *qsop,
                            const rw_table_t *right, rw_join_map_t *map, rw_table_t *parent,
                            qsop_error_t *error) {
   if (left->reps_len > 0 && right->reps_len > SIZE_MAX / left->reps_len) {
-    qsop_set_error(error, "rankwidth join map is too large");
+    qsop_rankwidth_refuse(error, "rankwidth join map is too large");
     return false;
   }
   const size_t words = decomposition->words;
@@ -1698,7 +1691,7 @@ static bool build_join_map(const qsop_instance_t *qsop,
   rw_join_plan_t plan = {0};
   bool ok = false;
   if (outside == NULL) {
-    qsop_set_error(error, "out of memory while building rankwidth join map");
+    qsop_delegate_refuse(error, "out of memory while building rankwidth join map");
     return false;
   }
   uint64_t *signature = outside + w;
@@ -1725,7 +1718,7 @@ static bool build_join_map_arena(const qsop_instance_t *qsop,
                                  rw_join_map_t *map, rw_table_t *parent, uint64_t *scratch,
                                  qsop_error_t *error) {
   if (left->reps_len > 0 && right->reps_len > SIZE_MAX / left->reps_len) {
-    qsop_set_error(error, "rankwidth join map is too large");
+    qsop_rankwidth_refuse(error, "rankwidth join map is too large");
     return false;
   }
   const size_t words = decomposition->words;
@@ -1780,7 +1773,7 @@ static bool solve_leaf_mod(const qsop_instance_t *qsop, const uint64_t *adj, con
     free(zero);
     free(assignment);
     free(signature);
-    qsop_set_error(error, "out of memory while solving modular rankwidth leaf");
+    qsop_delegate_refuse(error, "out of memory while solving modular rankwidth leaf");
     return false;
   }
 
@@ -1838,7 +1831,7 @@ static bool solve_join_acc_mod(const qsop_instance_t *qsop, const rw_join_map_t 
   if (out->reps_len > SIZE_MAX / r ||
       !join_workspace_reserve_values(ws, out->reps_len * (size_t)r, error)) {
     if (out->reps_len > SIZE_MAX / r) {
-      qsop_set_error(error, "rankwidth compact modular accumulator is too large");
+      qsop_rankwidth_refuse(error, "rankwidth compact modular accumulator is too large");
     }
     return false;
   }
@@ -1989,7 +1982,7 @@ static bool solve_fourier_join_dense_reference(const qsop_instance_t *qsop, cons
   const size_t w = words == 0 ? 1U : words;
   uint64_t *basis_scratch = calloc(w, sizeof(*basis_scratch));
   if (basis_scratch == NULL) {
-    qsop_set_error(error, "out of memory while allocating dense rankwidth scratch");
+    qsop_delegate_refuse(error, "out of memory while allocating dense rankwidth scratch");
     return false;
   }
 
@@ -2029,7 +2022,7 @@ static bool solve_fourier_join_dense_reference(const qsop_instance_t *qsop, cons
     rw_dense_basis_free(&left_basis);
     rw_dense_basis_free(&right_basis);
     free(basis_scratch);
-    qsop_set_error(error, "out of memory while allocating dense-reference rankwidth tables");
+    qsop_rankwidth_refuse(error, "out of memory while allocating dense-reference rankwidth tables");
     return false;
   }
   memset(left_index, 0xFF, left_signatures * sizeof(*left_index));
@@ -2297,7 +2290,7 @@ bool rw_solve_count_table_mod_once(const qsop_instance_t *qsop,
                                    qsop_error_t *error) {
   uint32_t *linear_order = calloc(qsop->nvars == 0 ? 1U : qsop->nvars, sizeof(*linear_order));
   if (linear_order == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth linear order");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth linear order");
     return false;
   }
   if (rw_extract_left_deep_order(decomposition, linear_order)) {
@@ -2316,7 +2309,7 @@ bool rw_solve_count_table_mod_once(const qsop_instance_t *qsop,
   rw_signature_pool_t pool = {0};
   if (tables == NULL || !rw_signature_pool_init(&pool, decomposition->words, error)) {
     free(tables);
-    qsop_set_error(error, "out of memory while allocating modular rankwidth solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating modular rankwidth solve state");
     return false;
   }
 
@@ -2422,7 +2415,7 @@ static bool solve_sign_edge_crt_build_maps(const qsop_instance_t *qsop,
   const uint32_t nnodes = decomposition->nnodes == 0 ? 1U : decomposition->nnodes;
   rw_table_t *tables = calloc(nnodes, sizeof(*tables));
   if (tables == NULL) {
-    qsop_set_error(error, "out of memory in sign-edge CRT transition build");
+    qsop_delegate_refuse(error, "out of memory in sign-edge CRT transition build");
     return false;
   }
   uint64_t join_pairs = 0, join_signature_pairs = 0;
@@ -2523,7 +2516,7 @@ static bool solve_sign_edge_crt_use_maps(const qsop_instance_t *qsop,
   if (tables == NULL || leaf_scratch == NULL) {
     free(tables);
     free(leaf_scratch);
-    qsop_set_error(error, "out of memory in sign-edge CRT cached pass");
+    qsop_delegate_refuse(error, "out of memory in sign-edge CRT cached pass");
     return false;
   }
   uint64_t join_pairs = 0;
@@ -2581,39 +2574,32 @@ static bool solve_rankwidth_count_table_crt(const qsop_instance_t *qsop,
                                             const qsop_rankwidth_decomposition_t *decomposition,
                                             const uint64_t *adj, qsop_result_t **out,
                                             qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                            qsop_error_t *error) {
+                                            qsop_work_budget_t *budget, qsop_error_t *error) {
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *primes = NULL;
   size_t nprimes = 0;
-  if (!qsop_crt_find_primes_for_nvars(qsop->nvars, &primes, &nprimes, error)) {
+  if (!qsop_crt_find_primes_bounded(qsop->nvars, &primes, &nprimes, budget, error)) {
     return false;
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
     free(primes);
-    qsop_set_error(error, "rankwidth CRT count table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth CRT count table is too large");
     return false;
   }
   uint64_t *all_counts = calloc(nprimes * (size_t)r32, sizeof(*all_counts));
   uint64_t *residues = calloc(nprimes == 0 ? 1U : nprimes, sizeof(*residues));
   qsop_result_t *result = calloc(1, sizeof(*result));
+  bool ok = false;
   if (all_counts == NULL || residues == NULL || result == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory for rankwidth CRT state");
-    return false;
+    qsop_delegate_refuse(error, "out of memory for rankwidth CRT state");
+    goto cleanup;
   }
   result->r = r32;
   result->norm_h = qsop->norm_h;
   result->count_strings = calloc(r32, sizeof(*result->count_strings));
   if (result->count_strings == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory for rankwidth CRT result strings");
-    return false;
+    qsop_delegate_refuse(error, "out of memory for rankwidth CRT result strings");
+    goto cleanup;
   }
   const uint32_t nnodes = decomposition->nnodes == 0 ? 1U : decomposition->nnodes;
   const size_t w = decomposition->words == 0 ? 1U : decomposition->words;
@@ -2627,15 +2613,11 @@ static bool solve_rankwidth_count_table_crt(const qsop_instance_t *qsop,
     if (pool.bits != NULL) {
       rw_signature_pool_free(&pool);
     }
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory for rankwidth CRT transition cache");
-    return false;
+    qsop_delegate_refuse(error, "out of memory for rankwidth CRT transition cache");
+    goto cleanup;
   }
-  bool ok = solve_sign_edge_crt_build_maps(qsop, decomposition, adj, primes[0], &all_counts[0],
-                                           &pool, maps, scratch, stats, trace, error);
+  ok = solve_sign_edge_crt_build_maps(qsop, decomposition, adj, primes[0], &all_counts[0], &pool,
+                                      maps, scratch, stats, trace, error);
   /* The maps carry dense representative indices, so the per-prime passes never touch the
    * signature pool again -- release its full-width bits before the long tail of primes. */
   rw_signature_pool_free(&pool);
@@ -2648,22 +2630,19 @@ static bool solve_rankwidth_count_table_crt(const qsop_instance_t *qsop,
   }
   free(maps);
   free(scratch);
-  for (uint32_t residue = 0; ok && residue < r32; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)r32 + residue];
-    }
-    ok = qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error);
-  }
+  ok = ok &&
+       qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, budget, error);
+
+cleanup:
   free(primes);
   free(all_counts);
   free(residues);
-  if (!ok) {
+  if (ok) {
+    *out = result;
+  } else {
     qsop_result_free(result);
-    return false;
   }
-  *out = result;
-  return true;
+  return ok;
 }
 static void rankwidth_no_edges_stats(const qsop_instance_t *qsop, qsop_solve_stats_t *stats) {
   if (stats == NULL) {
@@ -2704,8 +2683,9 @@ bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_
                                             uint64_t *counts, qsop_solve_stats_t *stats,
                                             qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (count_modulus == 0 && qsop->nvars >= 64U) {
-    qsop_set_error(error,
-                   "rankwidth exact no-edge count-table handoff requires fewer than 64 variables");
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO,
+        "rankwidth exact no-edge count-table handoff requires fewer than 64 variables");
     return false;
   }
   const uint32_t r32 = (uint32_t)qsop->r;
@@ -2768,8 +2748,8 @@ bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_
 }
 bool rw_solve_no_edges_count_table(const qsop_instance_t *qsop, qsop_result_t **out,
                                    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                   qsop_error_t *error) {
-  return solve_count_coordinates(qsop, NULL, NULL, NULL, out, stats, trace, error);
+                                   qsop_work_budget_t *budget, qsop_error_t *error) {
+  return solve_count_coordinates(qsop, NULL, NULL, NULL, out, stats, trace, budget, error);
 }
 
 bool rw_solve_count_table(const qsop_instance_t *qsop,
@@ -2777,23 +2757,23 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
                           qsop_rankwidth_join_strategy_t join_strategy,
                           uint64_t materialize_join_max_pairs, qsop_result_t **out,
                           qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                          qsop_error_t *error) {
+                          qsop_work_budget_t *budget, qsop_error_t *error) {
   if (qsop->nedges == 0) {
     (void)decomposition;
     (void)adj;
     (void)join_strategy;
     (void)materialize_join_max_pairs;
-    return rw_solve_no_edges_count_table(qsop, out, stats, trace, error);
+    return rw_solve_no_edges_count_table(qsop, out, stats, trace, budget, error);
   }
   if (join_strategy == QSOP_RANKWIDTH_JOIN_AUTO) {
     uint32_t *linear_order = calloc(qsop->nvars == 0 ? 1U : qsop->nvars, sizeof(*linear_order));
     if (linear_order == NULL) {
-      qsop_set_error(error, "out of memory while allocating rankwidth linear order");
+      qsop_delegate_refuse(error, "out of memory while allocating rankwidth linear order");
       return false;
     }
     if (rw_extract_left_deep_order(decomposition, linear_order)) {
-      const bool ok =
-          solve_count_coordinates(qsop, decomposition, adj, linear_order, out, stats, trace, error);
+      const bool ok = solve_count_coordinates(qsop, decomposition, adj, linear_order, out, stats,
+                                              trace, budget, error);
       free(linear_order);
       return ok;
     }
@@ -2804,16 +2784,21 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
         dense_stats = *stats;
       }
       if (solve_count_coordinates(qsop, decomposition, adj, NULL, out,
-                                  stats != NULL ? &dense_stats : NULL, trace, NULL)) {
+                                  stats != NULL ? &dense_stats : NULL, trace, budget,
+                                  budget != NULL ? error : NULL)) {
         if (stats != NULL) {
           *stats = dense_stats;
         }
         return true;
       }
+      if (budget != NULL) {
+        return false;
+      }
     }
   }
   if (qsop->nvars >= 64U) {
-    return solve_rankwidth_count_table_crt(qsop, decomposition, adj, out, stats, trace, error);
+    return solve_rankwidth_count_table_crt(qsop, decomposition, adj, out, stats, trace, budget,
+                                           error);
   }
 
   /* Gated by qsop_solve_rankwidth_options_mode_trace_stats above to qsop->r <= UINT32_MAX
@@ -2825,7 +2810,7 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
   if (result == NULL || tables == NULL || !qsop_counts_alloc(r32, &result->counts, error)) {
     free(tables);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth solve state");
     return false;
   }
   result->r = r32;
@@ -2847,7 +2832,7 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
     free(tables);
     rw_signature_pool_free(&pool);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth scratch");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth scratch");
     return false;
   }
 
@@ -2868,7 +2853,7 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
     free(tables);
     rw_signature_pool_free(&pool);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth outside bitset");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth outside bitset");
     return false;
   }
 
@@ -3069,7 +3054,7 @@ bool rw_solve_constant_result(const qsop_instance_t *qsop, qsop_result_t **out,
   qsop_result_t *result = calloc(1, sizeof(*result));
   if (result == NULL || !qsop_counts_alloc(r32, &result->counts, error)) {
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth constant result");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth constant result");
     return false;
   }
   result->r = r32;
@@ -3118,7 +3103,8 @@ static bool solve_rankwidth_fourier_no_edges_mod_once(
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *modes = calloc(r32, sizeof(*modes));
   if (modes == NULL) {
-    qsop_set_error(error, "out of memory while allocating factorized rankwidth Fourier modes");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating factorized rankwidth Fourier modes");
     return false;
   }
   const uint64_t start = qsop_trace_begin(trace);
@@ -3157,7 +3143,7 @@ static bool solve_rankwidth_fourier_mod_once(const qsop_instance_t *qsop,
       calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes, sizeof(*tables));
   if (tables == NULL) {
     free(tables);
-    qsop_set_error(error, "out of memory while allocating rankwidth Fourier solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth Fourier solve state");
     return false;
   }
 
@@ -3172,7 +3158,7 @@ static bool solve_rankwidth_fourier_mod_once(const qsop_instance_t *qsop,
   if (scratch == NULL) {
     free(tables);
     rw_signature_pool_free(&pool);
-    qsop_set_error(error, "out of memory while allocating rankwidth Fourier scratch");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth Fourier scratch");
     return false;
   }
   uint64_t *outside = scratch;
@@ -3201,7 +3187,7 @@ static bool solve_rankwidth_fourier_mod_once(const qsop_instance_t *qsop,
       const size_t left_len = tables[node->left].len;
       const size_t right_len = tables[node->right].len;
       if (left_len > 0 && right_len > UINT64_MAX / left_len) {
-        qsop_set_error(error, "rankwidth Fourier streaming join is too large");
+        qsop_rankwidth_refuse(error, "rankwidth Fourier streaming join is too large");
         ok = false;
       } else {
         const uint64_t pair_forecast = (uint64_t)left_len * (uint64_t)right_len;
@@ -3262,7 +3248,7 @@ static bool solve_rankwidth_fourier_mod_once(const qsop_instance_t *qsop,
     free(scratch);
     free(tables);
     rw_signature_pool_free(&pool);
-    qsop_set_error(error, "out of memory while allocating rankwidth Fourier root modes");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth Fourier root modes");
     return false;
   }
   const uint64_t even_start = qsop_trace_begin(trace);
@@ -3364,7 +3350,7 @@ bool rw_solve_fourier(const qsop_instance_t *qsop,
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
     free(primes);
-    qsop_set_error(error, "rankwidth Fourier CRT count table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth Fourier CRT count table is too large");
     return false;
   }
 
@@ -3376,7 +3362,7 @@ bool rw_solve_fourier(const qsop_instance_t *qsop,
     free(all_counts);
     free(residues);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth Fourier CRT solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth Fourier CRT solve state");
     return false;
   }
   result->r = r32;
@@ -3396,7 +3382,8 @@ bool rw_solve_fourier(const qsop_instance_t *qsop,
       free(all_counts);
       free(residues);
       qsop_result_free(result);
-      qsop_set_error(error, "out of memory while allocating rankwidth Fourier CRT result strings");
+      qsop_delegate_refuse(error,
+                           "out of memory while allocating rankwidth Fourier CRT result strings");
       return false;
     }
   }
@@ -3427,18 +3414,12 @@ bool rw_solve_fourier(const qsop_instance_t *qsop,
   if (nprimes == 1U) {
     memcpy(result->counts, all_counts, (size_t)r32 * sizeof(*result->counts));
   } else {
-    for (uint32_t residue = 0; residue < r32; residue++) {
-      for (size_t p = 0; p < nprimes; p++) {
-        residues[p] = all_counts[p * (size_t)r32 + residue];
-      }
-      if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                        error)) {
-        free(primes);
-        free(all_counts);
-        free(residues);
-        qsop_result_free(result);
-        return false;
-      }
+    if (!qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, NULL, error)) {
+      free(primes);
+      free(all_counts);
+      free(residues);
+      qsop_result_free(result);
+      return false;
     }
   }
 

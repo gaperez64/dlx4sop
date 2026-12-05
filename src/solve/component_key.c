@@ -144,7 +144,7 @@ bool qsop_canonicalize_small_component(qsop_instance_t *sub, uint32_t max_nvars,
     free(ctx.best_unary);
     free(ctx.best_edge_u);
     free(ctx.best_edge_v);
-    qsop_set_error(error, "out of memory while canonicalizing small component");
+    qsop_delegate_refuse(error, "out of memory while canonicalizing small component");
     return false;
   }
 

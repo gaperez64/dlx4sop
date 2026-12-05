@@ -183,8 +183,9 @@ typedef struct tw_complex64_context {
  * truncating it; the single-mode path (tw_complex_context_t below) has no such limit. */
 static bool treewidth_refuse_large_modulus(const qsop_instance_t *qsop, qsop_error_t *error) {
   if (qsop != NULL && qsop->r > UINT32_MAX) {
-    qsop_set_error(error, "treewidth count-table/all-modes-Fourier solve refuses modulus > 2^32-1; use "
-                     "--solve-mode single-fourier");
+    qsop_refuse(error,
+                "treewidth count-table/all-modes-Fourier solve refuses modulus > 2^32-1; use "
+                "--solve-mode single-fourier");
     return false;
   }
   return true;
@@ -239,7 +240,7 @@ static void factor_free(tw_factor_t *factor) {
 
 static bool checked_assignment_count(uint32_t arity, size_t *out, qsop_error_t *error) {
   if (arity >= sizeof(size_t) * CHAR_BIT) {
-    qsop_set_error(error, "treewidth bag has too many variables for dense factor storage");
+    qsop_refuse(error, "treewidth bag has too many variables for dense factor storage");
     return false;
   }
   *out = (size_t)1U << arity;
@@ -255,7 +256,7 @@ static bool factor_alloc_scope(const uint32_t *vars, uint32_t arity, uint32_t r,
     return false;
   }
   if (assignments > SIZE_MAX / (r == 0 ? 1U : (size_t)r) / sizeof(uint64_t)) {
-    qsop_set_error(error, "treewidth factor table is too large");
+    qsop_refuse(error, "treewidth factor table is too large");
     return false;
   }
 
@@ -264,7 +265,7 @@ static bool factor_alloc_scope(const uint32_t *vars, uint32_t arity, uint32_t r,
   if (scope == NULL || counts == NULL) {
     free(scope);
     free(counts);
-    qsop_set_error(error, "out of memory while allocating treewidth factor");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth factor");
     return false;
   }
   if (arity != 0) {
@@ -330,7 +331,7 @@ static bool make_scope_union(const uint32_t *left_vars, uint32_t left_arity,
   uint32_t arity = 0;
   uint32_t *vars = malloc(((size_t)left_arity + right_arity + 1U) * sizeof(*vars));
   if (vars == NULL) {
-    qsop_set_error(error, "out of memory while building treewidth factor scope");
+    qsop_delegate_refuse(error, "out of memory while building treewidth factor scope");
     return false;
   }
 
@@ -389,7 +390,7 @@ static bool projection_map_alloc(size_t assignments, uint32_t superset_arity,
                                  qsop_error_t *error) {
   size_t *map = calloc(assignments == 0 ? 1U : assignments, sizeof(*map));
   if (map == NULL) {
-    qsop_set_error(error, "out of memory while allocating treewidth projection map");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth projection map");
     return false;
   }
 
@@ -545,10 +546,10 @@ static bool factor_multiply(const tw_factor_t *left, const tw_factor_t *right,
   }
   if (arity > ctx->max_bag_vars) {
     free(vars);
-    qsop_set_error(error,
-              "treewidth backend refuses a %" PRIu32
-              "-variable bag; pass a larger --max-vars or use another backend",
-              arity);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "treewidth backend refuses a %" PRIu32
+                     "-variable bag; pass a larger --max-vars or use another backend",
+                     arity);
     return false;
   }
 
@@ -560,7 +561,7 @@ static bool factor_multiply(const tw_factor_t *left, const tw_factor_t *right,
     free(vars);
     free(left_positions);
     free(right_positions);
-    qsop_set_error(error, "out of memory while multiplying treewidth factors");
+    qsop_delegate_refuse(error, "out of memory while multiplying treewidth factors");
     return false;
   }
   if (!map_scope_positions(vars, arity, left->vars, left->arity, left_positions, error) ||
@@ -645,10 +646,10 @@ static bool factor_multiply_fourier(const tw_factor_t *left, const tw_factor_t *
   }
   if (arity > ctx->max_bag_vars) {
     free(vars);
-    qsop_set_error(error,
-              "treewidth backend refuses a %" PRIu32
-              "-variable bag; pass a larger --max-vars or use another backend",
-              arity);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "treewidth backend refuses a %" PRIu32
+                     "-variable bag; pass a larger --max-vars or use another backend",
+                     arity);
     return false;
   }
 
@@ -660,7 +661,7 @@ static bool factor_multiply_fourier(const tw_factor_t *left, const tw_factor_t *
     free(vars);
     free(left_positions);
     free(right_positions);
-    qsop_set_error(error, "out of memory while multiplying treewidth Fourier factors");
+    qsop_delegate_refuse(error, "out of memory while multiplying treewidth Fourier factors");
     return false;
   }
   if (!map_scope_positions(vars, arity, left->vars, left->arity, left_positions, error) ||
@@ -763,7 +764,7 @@ static bool factor_sum_out(const tw_factor_t *input, uint32_t var, const tw_cont
 
   uint32_t *vars = malloc((input->arity == 0 ? 1U : (size_t)input->arity) * sizeof(*vars));
   if (vars == NULL) {
-    qsop_set_error(error, "out of memory while projecting treewidth factor");
+    qsop_delegate_refuse(error, "out of memory while projecting treewidth factor");
     return false;
   }
   uint32_t arity = 0;
@@ -804,7 +805,7 @@ static bool factor_sum_out_fourier(const tw_factor_t *input, uint32_t var, const
 
   uint32_t *vars = malloc((input->arity == 0 ? 1U : (size_t)input->arity) * sizeof(*vars));
   if (vars == NULL) {
-    qsop_set_error(error, "out of memory while projecting treewidth Fourier factor");
+    qsop_delegate_refuse(error, "out of memory while projecting treewidth Fourier factor");
     return false;
   }
   uint32_t arity = 0;
@@ -891,7 +892,7 @@ static bool factor_complex_alloc_scope(const uint32_t *vars, uint32_t arity,
     return false;
   }
   if (assignments > SIZE_MAX / sizeof(long double)) {
-    qsop_set_error(error, "treewidth single-mode factor table is too large");
+    qsop_refuse(error, "treewidth single-mode factor table is too large");
     return false;
   }
 
@@ -906,7 +907,7 @@ static bool factor_complex_alloc_scope(const uint32_t *vars, uint32_t arity,
     free(scope);
     free(re);
     free(im);
-    qsop_set_error(error, "out of memory while allocating treewidth single-mode factor");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth single-mode factor");
     return false;
   }
   if (arity != 0) {
@@ -955,10 +956,10 @@ static bool factor_multiply_complex(const tw_factor_complex_t *left,
   }
   if (arity > ctx->max_bag_vars) {
     free(vars);
-    qsop_set_error(error,
-              "treewidth backend refuses a %" PRIu32
-              "-variable bag; pass a larger --max-vars or use another backend",
-              arity);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "treewidth backend refuses a %" PRIu32
+                     "-variable bag; pass a larger --max-vars or use another backend",
+                     arity);
     return false;
   }
 
@@ -970,7 +971,7 @@ static bool factor_multiply_complex(const tw_factor_complex_t *left,
     free(vars);
     free(left_positions);
     free(right_positions);
-    qsop_set_error(error, "out of memory while multiplying treewidth single-mode factors");
+    qsop_delegate_refuse(error, "out of memory while multiplying treewidth single-mode factors");
     return false;
   }
   if (!map_scope_positions(vars, arity, left->vars, left->arity, left_positions, error) ||
@@ -1040,7 +1041,7 @@ static bool factor_sum_out_complex(const tw_factor_complex_t *input, uint32_t va
 
   uint32_t *vars = malloc((input->arity == 0 ? 1U : (size_t)input->arity) * sizeof(*vars));
   if (vars == NULL) {
-    qsop_set_error(error, "out of memory while projecting treewidth single-mode factor");
+    qsop_delegate_refuse(error, "out of memory while projecting treewidth single-mode factor");
     return false;
   }
   uint32_t arity = 0;
@@ -1084,14 +1085,14 @@ static bool factor_list_reserve(tw_factor_list_t *list, size_t needed, qsop_erro
   size_t new_cap = list->cap == 0 ? 16U : list->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "treewidth factor list is too large");
+      qsop_refuse(error, "treewidth factor list is too large");
       return false;
     }
     new_cap *= 2U;
   }
   tw_factor_t *items = realloc(list->items, new_cap * sizeof(*items));
   if (items == NULL) {
-    qsop_set_error(error, "out of memory while growing treewidth factor list");
+    qsop_delegate_refuse(error, "out of memory while growing treewidth factor list");
     return false;
   }
   for (size_t i = list->cap; i < new_cap; i++) {
@@ -1151,14 +1152,14 @@ static bool factor_complex_list_reserve(tw_factor_complex_list_t *list, size_t n
   size_t new_cap = list->cap == 0 ? 16U : list->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "treewidth single-mode factor list is too large");
+      qsop_refuse(error, "treewidth single-mode factor list is too large");
       return false;
     }
     new_cap *= 2U;
   }
   tw_factor_complex_t *items = realloc(list->items, new_cap * sizeof(*items));
   if (items == NULL) {
-    qsop_set_error(error, "out of memory while growing treewidth single-mode factor list");
+    qsop_delegate_refuse(error, "out of memory while growing treewidth single-mode factor list");
     return false;
   }
   for (size_t i = list->cap; i < new_cap; i++) {
@@ -1714,7 +1715,7 @@ static bool factor_complex64_alloc_scope(tw_pool_t *pool, const uint32_t *vars, 
     return false;
   }
   if (assignments > SIZE_MAX / sizeof(double)) {
-    qsop_set_error(error, "treewidth double single-mode factor table is too large");
+    qsop_refuse(error, "treewidth double single-mode factor table is too large");
     return false;
   }
 
@@ -1733,7 +1734,8 @@ static bool factor_complex64_alloc_scope(tw_pool_t *pool, const uint32_t *vars, 
     free(scope);
     tw_pool_give(pool, arity, re);
     tw_pool_give(pool, arity, im);
-    qsop_set_error(error, "out of memory while allocating treewidth double single-mode factor");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating treewidth double single-mode factor");
     return false;
   }
   if (arity != 0) {
@@ -1932,10 +1934,10 @@ static bool factor_multiply_complex64(const tw_factor_complex64_t *left,
   }
   if (arity > ctx->max_bag_vars) {
     free(vars);
-    qsop_set_error(error,
-              "treewidth backend refuses a %" PRIu32
-              "-variable bag; pass a larger --max-vars or use another backend",
-              arity);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "treewidth backend refuses a %" PRIu32
+                     "-variable bag; pass a larger --max-vars or use another backend",
+                     arity);
     return false;
   }
 
@@ -1947,7 +1949,8 @@ static bool factor_multiply_complex64(const tw_factor_complex64_t *left,
     free(vars);
     free(left_positions);
     free(right_positions);
-    qsop_set_error(error, "out of memory while multiplying treewidth double single-mode factors");
+    qsop_delegate_refuse(error,
+                         "out of memory while multiplying treewidth double single-mode factors");
     return false;
   }
   if (!map_scope_positions(vars, arity, left->vars, left->arity, left_positions, error) ||
@@ -2035,14 +2038,15 @@ static bool factor_complex64_list_reserve(tw_factor_complex64_list_t *list, size
   size_t new_cap = list->cap == 0 ? 16U : list->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "treewidth double single-mode factor list is too large");
+      qsop_refuse(error, "treewidth double single-mode factor list is too large");
       return false;
     }
     new_cap *= 2U;
   }
   tw_factor_complex64_t *items = realloc(list->items, new_cap * sizeof(*items));
   if (items == NULL) {
-    qsop_set_error(error, "out of memory while growing treewidth double single-mode factor list");
+    qsop_delegate_refuse(error,
+                         "out of memory while growing treewidth double single-mode factor list");
     return false;
   }
   for (size_t i = list->cap; i < new_cap; i++) {
@@ -2334,9 +2338,10 @@ static bool solve_treewidth_once(const qsop_instance_t *qsop, uint32_t max_bag_v
     return false;
   }
   if (max_bag_vars == 0 && qsop->nvars != 0) {
-    qsop_set_error(error,
-              "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
-              "--max-vars");
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+        "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
+        "--max-vars");
     return false;
   }
 
@@ -2428,9 +2433,10 @@ static bool solve_treewidth_fourier_mod_once(const qsop_instance_t *qsop, uint32
     return false;
   }
   if (max_bag_vars == 0 && qsop->nvars != 0) {
-    qsop_set_error(error,
-              "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
-              "--max-vars");
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+        "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
+        "--max-vars");
     return false;
   }
 
@@ -2498,7 +2504,7 @@ static bool solve_treewidth_fourier_once(const qsop_instance_t *qsop, uint32_t m
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
     free(primes);
-    qsop_set_error(error, "treewidth Fourier CRT count table is too large");
+    qsop_refuse(error, "treewidth Fourier CRT count table is too large");
     return false;
   }
 
@@ -2510,7 +2516,7 @@ static bool solve_treewidth_fourier_once(const qsop_instance_t *qsop, uint32_t m
     free(all_counts);
     free(residues);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating treewidth Fourier CRT solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth Fourier CRT solve state");
     return false;
   }
   result->r = r32;
@@ -2530,7 +2536,8 @@ static bool solve_treewidth_fourier_once(const qsop_instance_t *qsop, uint32_t m
       free(all_counts);
       free(residues);
       qsop_result_free(result);
-      qsop_set_error(error, "out of memory while allocating treewidth Fourier CRT result strings");
+      qsop_delegate_refuse(error,
+                           "out of memory while allocating treewidth Fourier CRT result strings");
       return false;
     }
   }
@@ -2558,18 +2565,12 @@ static bool solve_treewidth_fourier_once(const qsop_instance_t *qsop, uint32_t m
   if (nprimes == 1U) {
     memcpy(result->counts, all_counts, (size_t)r32 * sizeof(*result->counts));
   } else {
-    for (uint32_t residue = 0; residue < r32; residue++) {
-      for (size_t p = 0; p < nprimes; p++) {
-        residues[p] = all_counts[p * (size_t)r32 + residue];
-      }
-      if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                        error)) {
-        free(primes);
-        free(all_counts);
-        free(residues);
-        qsop_result_free(result);
-        return false;
-      }
+    if (!qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, NULL, error)) {
+      free(primes);
+      free(all_counts);
+      free(residues);
+      qsop_result_free(result);
+      return false;
     }
   }
 
@@ -2633,9 +2634,10 @@ static bool solve_treewidth_single_mode_once(const qsop_instance_t *qsop, uint32
     return false;
   }
   if (max_bag_vars == 0 && qsop->nvars != 0) {
-    qsop_set_error(error,
-              "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
-              "--max-vars");
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+        "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
+        "--max-vars");
     return false;
   }
 
@@ -2721,9 +2723,10 @@ static bool solve_treewidth_single_mode_once_f64(
     return false;
   }
   if (max_bag_vars == 0 && qsop->nvars != 0) {
-    qsop_set_error(error,
-              "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
-              "--max-vars");
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+        "treewidth backend refuses non-constant instances with --max-vars 0; pass a larger "
+        "--max-vars");
     return false;
   }
 
@@ -2746,7 +2749,7 @@ static bool solve_treewidth_single_mode_once_f64(
    * live, hence last in every scope. See build_initial_factors_complex64. */
   uint32_t *relabel = malloc((qsop->nvars == 0 ? 1U : qsop->nvars) * sizeof(*relabel));
   if (relabel == NULL) {
-    qsop_set_error(error, "out of memory while relabelling treewidth single-mode variables");
+    qsop_delegate_refuse(error, "out of memory while relabelling treewidth single-mode variables");
     return false;
   }
   /* Everything below frees its factors before returning, so every exit path drains the recycler
@@ -2761,7 +2764,7 @@ static bool solve_treewidth_single_mode_once_f64(
       calloc(qsop->nvars == 0U ? 1U : qsop->nvars, sizeof(*buckets));
   if (buckets == NULL) {
     free(relabel);
-    qsop_set_error(error, "out of memory while allocating treewidth elimination buckets");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth elimination buckets");
     return false;
   }
   const uint64_t factors_start = qsop_trace_begin(trace);
@@ -2885,7 +2888,7 @@ static bool solve_treewidth_crt(const qsop_instance_t *qsop, uint32_t max_bag_va
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
     free(primes);
-    qsop_set_error(error, "treewidth CRT count table is too large");
+    qsop_refuse(error, "treewidth CRT count table is too large");
     return false;
   }
 
@@ -2897,7 +2900,7 @@ static bool solve_treewidth_crt(const qsop_instance_t *qsop, uint32_t max_bag_va
     free(all_counts);
     free(residues);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating treewidth CRT solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth CRT solve state");
     return false;
   }
   result->r = r32;
@@ -2908,7 +2911,7 @@ static bool solve_treewidth_crt(const qsop_instance_t *qsop, uint32_t max_bag_va
     free(all_counts);
     free(residues);
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating treewidth CRT result strings");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth CRT result strings");
     return false;
   }
 
@@ -2926,18 +2929,12 @@ static bool solve_treewidth_crt(const qsop_instance_t *qsop, uint32_t max_bag_va
     }
   }
 
-  for (uint32_t residue = 0; residue < r32; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)r32 + residue];
-    }
-    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error)) {
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
-    }
+  if (!qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, NULL, error)) {
+    free(primes);
+    free(all_counts);
+    free(residues);
+    qsop_result_free(result);
+    return false;
   }
 
   free(primes);
@@ -2962,31 +2959,24 @@ static bool solve_treewidth_precomputed_crt(const qsop_instance_t *qsop, uint32_
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
     free(primes);
-    qsop_set_error(error, "treewidth CRT count table is too large");
+    qsop_refuse(error, "treewidth CRT count table is too large");
     return false;
   }
 
   uint64_t *all_counts = calloc(nprimes * (size_t)r32, sizeof(*all_counts));
   uint64_t *residues = calloc(nprimes == 0 ? 1U : nprimes, sizeof(*residues));
   qsop_result_t *result = calloc(1, sizeof(*result));
+  bool ok = false;
   if (all_counts == NULL || residues == NULL || result == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating treewidth CRT solve state");
-    return false;
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth CRT solve state");
+    goto cleanup;
   }
   result->r = r32;
   result->norm_h = qsop->norm_h;
   result->count_strings = calloc(r32, sizeof(*result->count_strings));
   if (result->count_strings == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating treewidth CRT result strings");
-    return false;
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth CRT result strings");
+    goto cleanup;
   }
 
   for (size_t p = 0; p < nprimes; p++) {
@@ -2995,40 +2985,22 @@ static bool solve_treewidth_precomputed_crt(const qsop_instance_t *qsop, uint32_
     if (!solve_treewidth_once(qsop, max_bag_vars, order, order_width, primes[p],
                               &all_counts[p * (size_t)r32], stats_for_prime, trace_for_prime,
                               error)) {
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
+      goto cleanup;
     }
   }
 
-  if (!qsop_charge_crt_reconstruction(budget, r32, nprimes)) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    return false;
-  }
-  for (uint32_t residue = 0; residue < r32; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)r32 + residue];
-    }
-    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error)) {
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
-    }
-  }
+  ok = qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, budget, error);
 
+cleanup:
   free(primes);
   free(all_counts);
   free(residues);
-  *out = result;
-  return true;
+  if (ok) {
+    *out = result;
+  } else {
+    qsop_result_free(result);
+  }
+  return ok;
 }
 
 bool qsop_solve_treewidth_stats(const qsop_instance_t *qsop, uint32_t max_bag_vars,
@@ -3069,7 +3041,7 @@ bool qsop_treewidth_order_alloc_bounded(const qsop_instance_t *qsop,
   }
   uint32_t *order = calloc(slots, sizeof(*order));
   if (order == NULL) {
-    qsop_set_error(error, "out of memory while allocating treewidth order");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth order");
     return false;
   }
 
@@ -3142,7 +3114,7 @@ bool qsop_solve_treewidth_precomputed_order_bounded(
 
   qsop_result_t *result = calloc(1, sizeof(*result));
   if (result == NULL) {
-    qsop_set_error(error, "out of memory while allocating treewidth result");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth result");
     return false;
   }
   result->r = (uint32_t)qsop->r;
@@ -3200,7 +3172,7 @@ bool qsop_solve_treewidth_order_mode_trace_stats(const qsop_instance_t *qsop, ui
 
   qsop_result_t *result = calloc(1, sizeof(*result));
   if (result == NULL) {
-    qsop_set_error(error, "out of memory while allocating treewidth result");
+    qsop_delegate_refuse(error, "out of memory while allocating treewidth result");
     return false;
   }
   result->r = (uint32_t)qsop->r;

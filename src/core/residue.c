@@ -21,7 +21,7 @@ bool qsop_counts_alloc(uint32_t r, uint64_t **out, qsop_error_t *error) {
 
   uint64_t *counts = calloc(r, sizeof(*counts));
   if (counts == NULL) {
-    qsop_set_error(error, "out of memory while allocating residue counts");
+    qsop_delegate_refuse(error, "out of memory while allocating residue counts");
     return false;
   }
 
@@ -42,7 +42,7 @@ bool qsop_count_add(uint64_t *dst, uint64_t value, qsop_error_t *error) {
     return false;
   }
   if (UINT64_MAX - *dst < value) {
-    qsop_set_error(error, "residue count exceeds uint64 capacity; use a CRT-backed solver path");
+    qsop_refuse(error, "residue count exceeds uint64 capacity; use a CRT-backed solver path");
     return false;
   }
   *dst += value;
@@ -55,10 +55,10 @@ bool qsop_count_mul(uint64_t left, uint64_t right, uint64_t *out, qsop_error_t *
     return false;
   }
   if (left != 0 && right > UINT64_MAX / left) {
-    qsop_set_error(error,
-              "residue count product %" PRIu64 " * %" PRIu64
-              " exceeds uint64 capacity; use a CRT-backed solver path",
-              left, right);
+    qsop_refuse(error,
+                "residue count product %" PRIu64 " * %" PRIu64
+                " exceeds uint64 capacity; use a CRT-backed solver path",
+                left, right);
     return false;
   }
   *out = left * right;
@@ -160,14 +160,14 @@ static bool big_uint_reserve(big_uint_t *value, size_t needed, qsop_error_t *err
   size_t new_cap = value->cap == 0 ? 4U : value->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "CRT integer is too large");
+      qsop_refuse(error, "CRT integer is too large");
       return false;
     }
     new_cap *= 2U;
   }
   uint32_t *limbs = realloc(value->limbs, new_cap * sizeof(*limbs));
   if (limbs == NULL) {
-    qsop_set_error(error, "out of memory while growing CRT integer");
+    qsop_delegate_refuse(error, "out of memory while growing CRT integer");
     return false;
   }
   for (size_t i = value->cap; i < new_cap; i++) {
@@ -281,7 +281,7 @@ static char *big_uint_to_string(const big_uint_t *value, qsop_error_t *error) {
   if (value->len == 0) {
     char *zero = malloc(2);
     if (zero == NULL) {
-      qsop_set_error(error, "out of memory while formatting CRT count");
+      qsop_delegate_refuse(error, "out of memory while formatting CRT count");
       return NULL;
     }
     zero[0] = '0';
@@ -291,7 +291,7 @@ static char *big_uint_to_string(const big_uint_t *value, qsop_error_t *error) {
   const size_t cap = value->len * 9U + 2U;
   char *text = malloc(cap);
   if (text == NULL) {
-    qsop_set_error(error, "out of memory while formatting CRT count");
+    qsop_delegate_refuse(error, "out of memory while formatting CRT count");
     return NULL;
   }
   size_t offset = (size_t)snprintf(text, cap, "%" PRIu32, value->limbs[value->len - 1U]);
@@ -340,6 +340,26 @@ bool qsop_crt_reconstruct_decimal(const uint64_t *residues, const uint64_t *prim
   return *out != NULL;
 }
 
+bool qsop_crt_reconstruct_counts(qsop_result_t *result, const uint64_t *all_counts,
+                                 const uint64_t *primes, size_t nprimes, uint64_t *residues,
+                                 qsop_work_budget_t *budget, qsop_error_t *error) {
+  const size_t r = result->r;
+  /* Modular inverses per prime, then limb arithmetic and decimal formatting. */
+  if (!qsop_charge_work(budget, (uint64_t)r * nprimes * (1024U + 64U * nprimes))) {
+    return false;
+  }
+  for (size_t residue = 0; residue < r; residue++) {
+    for (size_t p = 0; p < nprimes; p++) {
+      residues[p] = all_counts[p * r + residue];
+    }
+    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
+                                      error)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool qsop_crt_find_primes_bounded(uint32_t nvars, uint64_t **out_primes, size_t *out_len,
                                   qsop_work_budget_t *budget, qsop_error_t *error) {
   if (out_primes == NULL || out_len == NULL) {
@@ -349,13 +369,13 @@ bool qsop_crt_find_primes_bounded(uint32_t nvars, uint64_t **out_primes, size_t 
   *out_primes = NULL;
   *out_len = 0;
 
-  const size_t needed = (size_t)nvars / 63U + 1U;
+  const size_t needed = qsop_crt_count_primes_required(nvars);
   if (!qsop_charge_work(budget, needed)) {
     return false;
   }
   uint64_t *primes = calloc(needed, sizeof(*primes));
   if (primes == NULL) {
-    qsop_set_error(error, "out of memory while allocating CRT primes");
+    qsop_delegate_refuse(error, "out of memory while allocating CRT primes");
     return false;
   }
 
@@ -448,7 +468,7 @@ bool qsop_fourier_find_ntt_primes_for_nvars(uint32_t r, uint32_t nvars, uint64_t
   if (nvars < 64U) {
     uint64_t *primes = calloc(1, sizeof(*primes));
     if (primes == NULL) {
-      qsop_set_error(error, "out of memory while allocating Fourier CRT primes");
+      qsop_delegate_refuse(error, "out of memory while allocating Fourier CRT primes");
       return false;
     }
     if (!qsop_fourier_find_ntt_prime(r, nvars, &primes[0], error)) {
@@ -463,7 +483,7 @@ bool qsop_fourier_find_ntt_primes_for_nvars(uint32_t r, uint32_t nvars, uint64_t
   const size_t needed = (size_t)nvars / 63U + 1U;
   uint64_t *primes = calloc(needed, sizeof(*primes));
   if (primes == NULL) {
-    qsop_set_error(error, "out of memory while allocating Fourier CRT primes");
+    qsop_delegate_refuse(error, "out of memory while allocating Fourier CRT primes");
     return false;
   }
 
@@ -529,12 +549,12 @@ bool qsop_fourier_make_root_powers(uint32_t r, uint64_t root, uint64_t prime,
   }
   *out = NULL;
   if ((size_t)r > SIZE_MAX / (r == 0 ? 1U : (size_t)r) / sizeof(uint64_t)) {
-    qsop_set_error(error, "Fourier modulus is too large for dense mode tables");
+    qsop_refuse(error, "Fourier modulus is too large for dense mode tables");
     return false;
   }
   uint64_t *powers = calloc((size_t)r * r, sizeof(*powers));
   if (powers == NULL) {
-    qsop_set_error(error, "out of memory while allocating Fourier powers");
+    qsop_delegate_refuse(error, "out of memory while allocating Fourier powers");
     return false;
   }
   for (uint32_t mode = 0; mode < r; mode++) {

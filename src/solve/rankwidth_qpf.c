@@ -1,3 +1,4 @@
+#include "cost.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qpf.h"
 #include "rankwidth_internal.h"
@@ -6,8 +7,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-
-#define RW_QPF_DEFAULT_MAX_TERMS UINT64_C(4096)
 
 typedef struct rw_qpf_list_term {
   qsop_qpf_t qpf;
@@ -89,7 +88,7 @@ bool rw_linear_section_build(const qsop_instance_t *qsop,
     free(row);
     free(preimage);
     rw_linear_section_free(out);
-    qsop_set_error(error, "out of memory while building a rankwidth linear section");
+    qsop_delegate_refuse(error, "out of memory while building a rankwidth linear section");
     return false;
   }
   for (uint32_t v = 0; v < qsop->nvars; v++) {
@@ -143,7 +142,7 @@ bool rw_linear_section_coord(const rw_linear_section_t *section, const uint64_t 
   qsop_bitset_zero(coord, coord_words);
   uint64_t *row = calloc(section->words == 0 ? 1U : section->words, sizeof(*row));
   if (row == NULL) {
-    qsop_set_error(error, "out of memory while coordinatizing a rankwidth signature");
+    qsop_delegate_refuse(error, "out of memory while coordinatizing a rankwidth signature");
     return false;
   }
   qsop_bitset_copy(row, signature, section->words);
@@ -214,7 +213,7 @@ bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop,
   uint64_t *rows = calloc((size_t)(left->dim == 0 ? 1U : left->dim) * allocation_words,
                           sizeof(*rows));
   if (rows == NULL) {
-    qsop_set_error(error, "out of memory while allocating a rankwidth QPF crossing matrix");
+    qsop_delegate_refuse(error, "out of memory while allocating a rankwidth QPF crossing matrix");
     return false;
   }
   if (adj != NULL) {
@@ -248,7 +247,7 @@ static bool rw_qpf_order(uint64_t r, uint32_t *out, qsop_error_t *error) {
   }
   const uint64_t multiplier = 8U / qpf_gcd(r, 8U);
   if (r > UINT32_MAX / multiplier) {
-    qsop_set_error(error, "rankwidth QPF phase order exceeds 32 bits");
+    qsop_delegate_refuse(error, "rankwidth QPF phase order exceeds 32 bits");
     return false;
   }
   *out = (uint32_t)(r * multiplier);
@@ -270,7 +269,7 @@ static bool build_induced_instance(const qsop_instance_t *qsop, const uint64_t *
   if (map == NULL || vars == NULL) {
     free(map);
     free(vars);
-    qsop_set_error(error, "out of memory while building a rankwidth QPF node instance");
+    qsop_delegate_refuse(error, "out of memory while building a rankwidth QPF node instance");
     return false;
   }
   for (uint32_t v = 0; v < qsop->nvars; v++) {
@@ -298,7 +297,7 @@ static bool build_induced_instance(const qsop_instance_t *qsop, const uint64_t *
     free(map);
     free(vars);
     free_induced_instance(sub);
-    qsop_set_error(error, "out of memory while allocating a rankwidth QPF node instance");
+    qsop_delegate_refuse(error, "out of memory while allocating a rankwidth QPF node instance");
     return false;
   }
   for (uint32_t i = 0; i < nvars; i++) {
@@ -338,7 +337,7 @@ static bool rw_qpf_rebuild(const qsop_instance_t *qsop,
     free(globals);
     free_induced_instance(&sub);
     qsop_qpf_term_list_free(&decomposition_terms);
-    qsop_set_error(error, "out of memory while allocating a rebuilt rankwidth QPF list");
+    qsop_delegate_refuse(error, "out of memory while allocating a rebuilt rankwidth QPF list");
     return false;
   }
   out->len = decomposition_terms.len;
@@ -353,7 +352,7 @@ static bool rw_qpf_rebuild(const qsop_instance_t *qsop,
     out->terms[i].fixed_assignment = calloc(decomposition->words == 0 ? 1U : decomposition->words,
                                             sizeof(*out->terms[i].fixed_assignment));
     if (out->terms[i].variables == NULL || out->terms[i].fixed_assignment == NULL) {
-      qsop_set_error(error, "out of memory while allocating a rebuilt rankwidth QPF term");
+      qsop_delegate_refuse(error, "out of memory while allocating a rebuilt rankwidth QPF term");
       ok = false;
     } else {
       memcpy(out->terms[i].variables, globals, (size_t)sub.nvars * sizeof(*globals));
@@ -386,7 +385,7 @@ static bool rw_qpf_term_product(const qsop_instance_t *qsop, const uint64_t *adj
   out->fixed_assignment = calloc(global_words == 0 ? 1U : global_words,
                                  sizeof(*out->fixed_assignment));
   if (out->variables == NULL || out->fixed_assignment == NULL) {
-    qsop_set_error(error, "out of memory while joining rankwidth QPF terms");
+    qsop_delegate_refuse(error, "out of memory while joining rankwidth QPF terms");
     return false;
   }
   memcpy(out->variables, left->variables, (size_t)left_m * sizeof(*out->variables));
@@ -413,7 +412,7 @@ static bool rw_qpf_term_product(const qsop_instance_t *qsop, const uint64_t *adj
   uint64_t *constraint = calloc(out->qpf.words == 0 ? 1U : out->qpf.words,
                                 sizeof(*constraint));
   if (constraint == NULL) {
-    qsop_set_error(error, "out of memory while joining rankwidth QPF constraints");
+    qsop_delegate_refuse(error, "out of memory while joining rankwidth QPF constraints");
     return false;
   }
   for (uint32_t row = 0; row < left->qpf.aff_len; row++) {
@@ -481,7 +480,7 @@ static bool rw_qpf_join(const qsop_instance_t *qsop, const uint64_t *adj, uint32
                         const rw_qpf_list_t *left, const rw_qpf_list_t *right, uint64_t budget,
                         rw_qpf_list_t *out, qsop_error_t *error) {
   if (left->len != 0U && right->len > budget / left->len) {
-    qsop_set_error(error, "rankwidth QPF join exceeds the term budget");
+    qsop_delegate_refuse(error, "rankwidth QPF join exceeds the term budget");
     return false;
   }
   out->len = left->len * right->len;
@@ -489,7 +488,7 @@ static bool rw_qpf_join(const qsop_instance_t *qsop, const uint64_t *adj, uint32
   out->words = left->words;
   out->terms = calloc((size_t)out->len, sizeof(*out->terms));
   if (out->terms == NULL) {
-    qsop_set_error(error, "out of memory while allocating a rankwidth QPF join");
+    qsop_delegate_refuse(error, "out of memory while allocating a rankwidth QPF join");
     return false;
   }
   uint64_t index = 0;
@@ -538,7 +537,7 @@ static bool rw_qpf_collapse(const qsop_instance_t *qsop,
     free(signature);
     free(coordinate);
     rw_qpf_list_free(out);
-    qsop_set_error(error, "out of memory while collapsing a rankwidth QPF list");
+    qsop_delegate_refuse(error, "out of memory while collapsing a rankwidth QPF list");
     return false;
   }
 
@@ -565,7 +564,7 @@ static bool rw_qpf_collapse(const qsop_instance_t *qsop,
         free(variable_coordinates);
         free(unit_assignment);
         free(constraint);
-        qsop_set_error(error, "out of memory while building QPF collapse constraints");
+        qsop_delegate_refuse(error, "out of memory while building QPF collapse constraints");
         ok = false;
         break;
       }
@@ -613,7 +612,7 @@ static bool rw_qpf_collapse(const qsop_instance_t *qsop,
                                                 sizeof(*out->terms[alpha].fixed_assignment));
     coordinate[0] = alpha;
     if (out->terms[alpha].variables == NULL || out->terms[alpha].fixed_assignment == NULL) {
-      qsop_set_error(error, "out of memory while storing a collapsed rankwidth QPF point");
+      qsop_delegate_refuse(error, "out of memory while storing a collapsed rankwidth QPF point");
       ok = false;
       break;
     }
@@ -647,18 +646,8 @@ static uint32_t rw_qpf_node_magic(const qsop_instance_t *qsop,
 static uint64_t rw_qpf_node_rebuild_bound(const qsop_instance_t *qsop,
                                           const qsop_rankwidth_decomposition_t *decomposition,
                                           uint32_t node, uint32_t target_mode) {
-  const uint32_t magic = rw_qpf_node_magic(qsop, decomposition, node, target_mode);
-  if (qsop->r != 8U || magic < 6U) {
-    return qsop_qpf_naive_term_bound(magic);
-  }
-  uint64_t bound = 1U;
-  for (uint32_t block = 0; block < magic / 6U; block++) {
-    if (bound > UINT64_MAX / 6U) {
-      return UINT64_MAX;
-    }
-    bound *= 6U;
-  }
-  return bound > (UINT64_MAX >> (magic % 6U)) ? UINT64_MAX : bound << (magic % 6U);
+  return qsop_cost_qpf_term_bound(qsop->r,
+                                  rw_qpf_node_magic(qsop, decomposition, node, target_mode));
 }
 
 static bool rw_qpf_forecast(const qsop_instance_t *qsop,
@@ -703,7 +692,7 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
     return false;
   }
   *out_handled = false;
-  const uint64_t budget = max_terms == 0U ? RW_QPF_DEFAULT_MAX_TERMS : max_terms;
+  const uint64_t budget = qsop_qpf_term_budget(max_terms);
   uint32_t order = 0;
   if (!rw_qpf_order(qsop->r, &order, error)) {
     return false;
@@ -720,7 +709,7 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
     free(bounds);
     free(sections);
     free(lists);
-    qsop_set_error(error, "out of memory while allocating rankwidth QPF hybrid state");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth QPF hybrid state");
     return false;
   }
   bool ok = rw_qpf_forecast(qsop, decomposition, adj, target_mode, budget, bounds, sections, error);

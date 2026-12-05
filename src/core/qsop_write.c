@@ -12,6 +12,7 @@ static bool write_failed(FILE *file, qsop_error_t *error) {
     return false;
   }
   if (error != NULL) {
+    error->refusal = QSOP_REFUSAL_NONE;
     error->path = NULL;
     error->line = 0;
     error->column = 0;
@@ -23,6 +24,7 @@ static bool write_failed(FILE *file, qsop_error_t *error) {
 bool qsop_write_file(FILE *file, const qsop_instance_t *qsop, qsop_error_t *error) {
   if (file == NULL || qsop == NULL) {
     if (error != NULL) {
+      error->refusal = QSOP_REFUSAL_NONE;
       error->path = NULL;
       error->line = 0;
       error->column = 0;
@@ -76,6 +78,7 @@ bool qsop_result_write_residue_vector(FILE *file, const qsop_result_t *result,
                                       qsop_error_t *error) {
   if (file == NULL || result == NULL) {
     if (error != NULL) {
+      error->refusal = QSOP_REFUSAL_NONE;
       error->path = NULL;
       error->line = 0;
       error->column = 0;

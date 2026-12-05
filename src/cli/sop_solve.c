@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "../core/qsop_internal.h"
-#include "../solve/rankwidth_internal.h"
+#include "../solve/cost.h"
 #include "../solve/trace.h"
 #include "cli_common.h"
 #include "dlx4sop/min_fill.h"
@@ -75,17 +75,6 @@ static uint64_t fallback_now_ns(void) {
 static uint64_t fallback_elapsed_ns(uint64_t start) {
   const uint64_t end = fallback_now_ns();
   return start != 0 && end >= start ? end - start : 0;
-}
-
-static uint64_t exact_retry_work_budget(const qsop_instance_t *qsop,
-                                        const qsop_solve_stats_t *floating) {
-  uint64_t work = 32ULL * (1ULL + qsop->nvars + qsop->nedges);
-  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(256U, floating->search_nodes));
-  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(16U, floating->table_entries));
-  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(16U, floating->join_pairs));
-  qsop_add_saturating_u64(
-      &work, qsop_saturating_mul_u64(QSOP_WORK_PER_NS, floating->rankwidth_predicted_solve_ns));
-  return 2000000U + work / 4U;
 }
 
 static void print_usage_mode(FILE *file, bool advanced) {
@@ -394,19 +383,6 @@ static const char *solve_mode_kernel_name(solve_backend_t backend, qsop_solve_mo
              : "hybrid-fourier";
 }
 
-static bool branch_auto_refusal_is_safe_fallback(const qsop_error_t *error) {
-  const char *message = error != NULL ? error->message : NULL;
-  if (message == NULL) {
-    return false;
-  }
-  return strstr(message, "requires R <= UINT32_MAX") != NULL ||
-         strstr(message, "modulus > 2^32-1") != NULL || strstr(message, "forecast") != NULL ||
-         strstr(message, "table") != NULL || strstr(message, "bag") != NULL ||
-         strstr(message, "cap") != NULL || strstr(message, "refuses") != NULL ||
-         strstr(message, "too large") != NULL || strstr(message, "memory-skip") != NULL ||
-         strstr(message, "no delegate available") != NULL;
-}
-
 #define BRANCH_AUTO_SINGLE_FOURIER_MIN_VARS 16U
 #define BRANCH_AUTO_SINGLE_FOURIER_MAX_WIDTH 25U
 #define BRANCH_AUTO_COUNT_VECTOR_MAX_BYTES (UINT64_C(2) * 1024U * 1024U * 1024U)
@@ -539,7 +515,7 @@ static const char *run_summary_reason_name(bool solved, const qsop_solve_stats_t
   if (!solved &&
       (stats->termination_reason == QSOP_SOLVE_TERMINATION_NONE ||
        stats->termination_reason == QSOP_SOLVE_TERMINATION_OTHER_ERROR) &&
-      diagnostic != NULL && strstr(diagnostic->message, "pass a larger --max-vars") != NULL) {
+      diagnostic != NULL && (diagnostic->refusal & QSOP_REFUSAL_MAX_VARS)) {
     return "max_vars";
   }
   return reason;
@@ -1101,13 +1077,13 @@ static bool result_count_difference(const qsop_result_t *result, uint32_t residu
   }
   /* At most UINT32_MAX counts can contribute, so ten extra digits suffice. */
   if (longest > SIZE_MAX / 2U - 11U) {
-    qsop_set_error(error, "exact count is too large");
+    qsop_refuse(error, "exact count is too large");
     return false;
   }
   const size_t width = longest + 10U;
   char *totals = malloc(2U * (width + 1U));
   if (totals == NULL) {
-    qsop_set_error(error, "out of memory while accumulating exact counts");
+    qsop_delegate_refuse(error, "out of memory while accumulating exact counts");
     return false;
   }
   char *a = totals, *b = a + width + 1U;
@@ -1237,9 +1213,8 @@ static bool result_cyclotomic_zero(const qsop_result_t *result, uint32_t target_
   }
   const uint32_t reduced = period / divisor;
   const uint64_t order = (uint64_t)reduced * (4U / gcd_u32(reduced, 4U));
-  /* The first proof may also initialize the shared cyclotomic polynomial cache. */
   if (order > QSOP_QPF_CYCLOTOMIC_MAX_ORDER ||
-      !qsop_charge_work(budget, scan_work + 65536U + 4U * occupied * order * order)) {
+      !qsop_charge_work(budget, qsop_cost_exact_retry_proof_work(occupied, order, scan_work))) {
     return false;
   }
   qsop_qpf_scalar_t sum;
@@ -2292,8 +2267,19 @@ int main(int argc, char **argv) {
     solve_mode_auto = true;
     solve_mode_set = true;
   }
-  if (solve_mode_auto && backend != SOLVE_BACKEND_BRANCH) {
-    fputs("error: --solve-mode auto is currently supported only with --backend branch\n", stderr);
+  const bool rankwidth_auto = solve_mode_auto && backend == SOLVE_BACKEND_RANKWIDTH;
+  if (solve_mode_auto && backend != SOLVE_BACKEND_BRANCH && !rankwidth_auto) {
+    fputs("error: --solve-mode auto requires --backend branch or rankwidth\n", stderr);
+    return 2;
+  }
+  if (rankwidth_auto && rankwidth_mode_set) {
+    fputs("error: --solve-mode auto conflicts with --rankwidth-mode\n", stderr);
+    return 2;
+  }
+  if (rankwidth_auto && (include_result || include_probability)) {
+    fputs("error: --backend rankwidth --solve-mode auto cannot report --include-result or "
+          "--include-probability. Use --solve-mode count-table.\n",
+          stderr);
     return 2;
   }
   if (branch_heuristic_set && backend != SOLVE_BACKEND_BRANCH) {
@@ -2366,11 +2352,11 @@ int main(int argc, char **argv) {
     fputs("error: --rankwidth-fourier-kernel requires --rankwidth-mode fourier\n", stderr);
     return 2;
   }
-  if (rw_single_kernel_set && !single_fourier_mode) {
+  if (rw_single_kernel_set && !single_fourier_mode && !rankwidth_auto) {
     fputs("error: --rankwidth-single-kernel requires --solve-mode single-fourier\n", stderr);
     return 2;
   }
-  if (rw_best_search_set && !single_fourier_mode) {
+  if (rw_best_search_set && !single_fourier_mode && !rankwidth_auto) {
     fputs("error: --rankwidth-best-search requires --solve-mode single-fourier\n", stderr);
     return 2;
   }
@@ -2430,7 +2416,8 @@ int main(int argc, char **argv) {
           stderr);
     return 2;
   }
-  if (fourier_target_mode_set && !single_fourier_mode && format != SOLVE_FORMAT_AMPLITUDE) {
+  if (fourier_target_mode_set && !single_fourier_mode && !rankwidth_auto &&
+      format != SOLVE_FORMAT_AMPLITUDE) {
     fputs("error: --fourier-target-mode requires --format amplitude or --solve-mode "
           "single-fourier\n",
           stderr);
@@ -2457,7 +2444,7 @@ int main(int argc, char **argv) {
    * and delegate to the treewidth DP. Align with the AUTO single-fourier ceiling so both entry
    * paths admit the same instances; a component the width-bounded delegate cannot take still gets
    * a clean no-delegate refusal. Callers can still pass --max-vars explicitly. */
-  if (single_fourier_mode && !max_vars_set) {
+  if ((single_fourier_mode || rankwidth_auto) && !max_vars_set) {
     max_vars = BRANCH_AUTO_SINGLE_FOURIER_DEFAULT_MAX_VARS;
   }
 
@@ -2465,7 +2452,8 @@ int main(int argc, char **argv) {
     fputs("error: --single-mode-precision requires --solve-mode single-fourier or auto\n", stderr);
     return 2;
   }
-  if (rw_strassen_crossover_set && (backend != SOLVE_BACKEND_RANKWIDTH || !single_fourier_mode)) {
+  if (rw_strassen_crossover_set &&
+      (backend != SOLVE_BACKEND_RANKWIDTH || (!single_fourier_mode && !rankwidth_auto))) {
     fputs("error: --rankwidth-strassen-crossover requires --backend rankwidth "
           "and --solve-mode single-fourier\n", stderr);
     return 2;
@@ -2585,7 +2573,9 @@ int main(int argc, char **argv) {
   };
   qsop_error_t count_error = {0};
   const bool exact_fallback_enabled =
-      default_auto && !no_exact_fallback && !single_mode_precision_set;
+      !no_exact_fallback &&
+      ((default_auto && !single_mode_precision_set) ||
+       (rankwidth_auto && single_mode_precision == SINGLE_MODE_PRECISION_AUTO));
   const bool measure_fallback =
       exact_fallback_enabled &&
       (jsonl_file != NULL || trace_ptr != NULL || format == SOLVE_FORMAT_STATS);
@@ -2601,10 +2591,12 @@ int main(int argc, char **argv) {
       }
       return 2;
     }
-    if (!calibrate_backends && !branch_single_option_set &&
-        branch_auto_prepare_treewidth_single(
-            qsop, max_vars, max_vars_set, branch_rw_source, &branch_policy, &auto_treewidth_order,
-            &auto_treewidth_order_width, &auto_treewidth_dp_work)) {
+    if (rankwidth_auto) {
+      auto_fallback_single_fourier = true;
+    } else if (!calibrate_backends && !branch_single_option_set &&
+               branch_auto_prepare_treewidth_single(
+                   qsop, max_vars, max_vars_set, branch_rw_source, &branch_policy,
+                   &auto_treewidth_order, &auto_treewidth_order_width, &auto_treewidth_dp_work)) {
       auto_fallback_single_fourier = true;
       auto_direct_treewidth_single = true;
     } else if (!calibrate_backends && branch_auto_count_vector_too_large(qsop)) {
@@ -2629,7 +2621,7 @@ int main(int argc, char **argv) {
       if (ok) {
         result_ready = true;
         solve_mode = QSOP_SOLVE_MODE_COUNT_TABLE;
-      } else if (!branch_auto_refusal_is_safe_fallback(&count_error)) {
+      } else if (!(count_error.refusal & QSOP_REFUSAL_AUTO)) {
         if (solve_stats.termination_reason == QSOP_SOLVE_TERMINATION_NONE) {
           solve_stats.termination_reason = QSOP_SOLVE_TERMINATION_OTHER_ERROR;
         }
@@ -2657,11 +2649,17 @@ int main(int argc, char **argv) {
 
   if (single_fourier_mode && !result_ready) {
     const uint64_t floating_start = measure_fallback ? fallback_now_ns() : 0;
+    qsop_rankwidth_decomposition_t *single_mode_decomposition = NULL;
     qsop_amplitude_t amplitude = {0};
     qsop_solve_stats_t amp_stats = {0};
     if (backend == SOLVE_BACKEND_QPF) {
       ok = qsop_solve_qpf_single_mode(qsop, fourier_target_mode, qpf_max_terms, &amplitude,
                                       &amp_stats, &error);
+    } else if (rankwidth_auto && !rankwidth_dump_only && qsop->nvars > max_vars) {
+      qsop_set_refusal(&error, QSOP_REFUSAL_RANKWIDTH | QSOP_REFUSAL_MAX_VARS,
+                       "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
+                       qsop->nvars);
+      ok = false;
     } else if (backend == SOLVE_BACKEND_RANKWIDTH) {
       const qsop_rankwidth_single_precision_t precision =
           single_mode_precision == SINGLE_MODE_PRECISION_LONG_DOUBLE
@@ -2669,7 +2667,6 @@ int main(int argc, char **argv) {
               : QSOP_RANKWIDTH_SINGLE_PRECISION_F64;
       const uint32_t crossover = rw_strassen_crossover_set ? rw_strassen_crossover
                                                           : rw_strassen_default_crossover(precision);
-      qsop_rankwidth_decomposition_t *single_mode_decomposition = NULL;
       const uint64_t decomposition_start = qsop_trace_begin(trace_ptr);
       if (rankwidth_decomposition_path != NULL) {
         FILE *decomposition_file = fopen(rankwidth_decomposition_path, "r");
@@ -2726,12 +2723,12 @@ int main(int argc, char **argv) {
         if (!ok || rankwidth_dump_only) {
           if (ok && single_mode_decomposition->single_score_cached) {
             const qsop_rankwidth_decomposition_t *d = single_mode_decomposition;
-            qsop_trace_emit(trace_ptr, "rankwidth.cutrank_width_probe", 0, d->cached_cutrank_width,
-                            0);
+            qsop_trace_emit(trace_ptr, "rankwidth.cutrank_width_probe", 0,
+                            d->cached_score.cutrank_width, 0);
             qsop_trace_emit(trace_ptr, "rankwidth.single_predicted_join_ns", 0,
                             d->cached_single_predicted_join_ns, 0);
             qsop_trace_emit(trace_ptr, "rankwidth.single_predicted_peak_bytes", 0,
-                            d->cached_single_peak_bytes, 0);
+                            d->cached_score.single_peak_bytes, 0);
             qsop_trace_emit(trace_ptr, "rankwidth.planner_candidates", 0, d->planner_candidates, 0);
             qsop_trace_emit(trace_ptr, "rankwidth.planner_budget_ns", 0, d->planner_budget_ns, 0);
             qsop_trace_emit(trace_ptr, "rankwidth.planner_budget_exhaustions", 0,
@@ -2763,7 +2760,6 @@ int main(int argc, char **argv) {
             qsop, single_mode_decomposition, max_vars, fourier_target_mode,
             &rankwidth_single_options, &amplitude, &amp_stats, trace_ptr, &error);
       }
-      qsop_rankwidth_decomposition_free(single_mode_decomposition);
     } else if (backend == SOLVE_BACKEND_BRANCH && auto_direct_treewidth_single) {
       /* AUTO takes the f64 tables. Long double used to be the safe default because the raw
        * amplitude overflowed a double past ~1024 variables; the DP now carries a binary exponent,
@@ -2844,21 +2840,34 @@ int main(int argc, char **argv) {
         fallback.error = count_error;
       } else if (branch_auto_count_vector_too_large(qsop)) {
         qsop_set_error(&fallback.error, "count vector exceeds the auto memory limit");
-      } else if (branch_single_delegate_max_memory_mib || rw_memory_budget_bytes ||
-                 branch_single_cache_budget_mib || branch_single_delegate_max_width ||
-                 branch_single_max_fallback_vars || branch_single_max_dp_work ||
-                 branch_single_cutset_max_dp_work || branch_single_max_search_nodes ||
-                 branch_single_max_conditioning_nodes) {
+      } else if (!rankwidth_auto &&
+                 (branch_single_delegate_max_memory_mib || rw_memory_budget_bytes ||
+                  branch_single_cache_budget_mib || branch_single_delegate_max_width ||
+                  branch_single_max_fallback_vars || branch_single_max_dp_work ||
+                  branch_single_cutset_max_dp_work || branch_single_max_search_nodes ||
+                  branch_single_max_conditioning_nodes)) {
         qsop_set_error(&fallback.error, "exact retry cannot enforce the requested solve budget");
       } else {
         fallback.work_budget = exact_retry_work_budget(qsop, &amp_stats);
         qsop_work_budget_t budget = {.left = fallback.work_budget};
         qsop_solve_stats_t exact_stats = {0};
         qsop_amplitude_t exact_amplitude = {0};
-        const uint64_t scan_work = qsop->r * (32U + 16ULL * (qsop->nvars / 3U + 1U));
-        if (qsop_solve_branch_bounded(qsop, count_max_vars, &count_options, &result, &exact_stats,
-                                      auto_treewidth_dp_work, &budget, &fallback.error) &&
-            qsop_charge_work(&budget, scan_work + 256U * qsop->r) &&
+        const uint64_t scan_work = qsop_cost_exact_retry_scan_work(qsop);
+        const bool counted =
+            rankwidth_auto
+                ? rw_solve_with_decomposition_score(
+                      qsop, single_mode_decomposition, count_max_vars,
+                      QSOP_RANKWIDTH_SOLVE_COUNT_TABLE,
+                      &(qsop_rankwidth_solve_options_t){.join_strategy = rw_join_strategy,
+                                                        .materialize_join_max_pairs =
+                                                            rw_materialize_join_max_pairs},
+                      NULL, &result, &exact_stats, trace_ptr, &budget, rw_memory_budget_bytes,
+                      &fallback.error)
+                : qsop_solve_branch_bounded(qsop, count_max_vars, &count_options, &result,
+                                            &exact_stats, auto_treewidth_dp_work, &budget,
+                                            &fallback.error);
+        if (counted &&
+            qsop_charge_work(&budget, qsop_cost_exact_retry_conversion_work(qsop->r, scan_work)) &&
             result_to_amplitude(result, fourier_target_mode, &exact_amplitude, &fallback.error)) {
           if (amplitude_is_exact_zero(&exact_amplitude) ||
               qsop_amplitude_certificate_excludes_zero(&exact_amplitude, result->norm_h)) {
@@ -2870,7 +2879,7 @@ int main(int argc, char **argv) {
             fallback.status = "uncertified";
             qsop_set_error(&fallback.error, "converted exact counts did not certify the amplitude");
           }
-        } else if (!budget.exhausted && !branch_auto_refusal_is_safe_fallback(&fallback.error)) {
+        } else if (!budget.exhausted && !(fallback.error.refusal & QSOP_REFUSAL_AUTO)) {
           fallback.status = "failed";
         }
         fallback.work_charged = fallback.work_budget - budget.left;
@@ -2892,6 +2901,7 @@ int main(int argc, char **argv) {
         write_exact_fallback_trace(trace_ptr, &fallback);
       }
     }
+    qsop_rankwidth_decomposition_free(single_mode_decomposition);
     amp_stats.simd_kernel = (uint32_t)simd_kernel_from_vtable(simd);
     amp_stats.bitset_kernel = (uint32_t)simd_kernel_from_vtable(simd);
     if (single_mode_precision_set) {
@@ -3027,7 +3037,7 @@ int main(int argc, char **argv) {
         if (!ok || rankwidth_dump_only) {
           if (ok && rankwidth_generator == QSOP_RANKWIDTH_GENERATOR_EXACT) {
             qsop_trace_emit(trace_ptr, "rankwidth.cutrank_width_probe", 0,
-                            rankwidth_decomposition->cached_cutrank_width, 0);
+                            rankwidth_decomposition->cached_score.cutrank_width, 0);
           }
           qsop_rankwidth_decomposition_free(rankwidth_decomposition);
           qsop_free(qsop);
@@ -3043,17 +3053,16 @@ int main(int argc, char **argv) {
         qsop_error_t fe_err = {0};
         if (fe != 0U || qsop_rankwidth_decomposition_forecast(qsop, rankwidth_decomposition, &fe,
                                                               NULL, &fe_err)) {
-          forecast_bytes = fe * (uint64_t)qsop->r * sizeof(uint64_t);
+          forecast_bytes = qsop_cost_count_table_bytes(qsop, fe);
         }
       }
       if ((ok || rankwidth_dump_path == NULL) && forecast_bytes > rw_memory_budget_bytes) {
         if (rw_memory_policy == RW_MEMORY_POLICY_HARD_ERROR) {
           if (ok) {
-            qsop_set_error(&error,
-                           "rankwidth memory forecast %" PRIu64 " MiB exceeds budget %" PRIu64
-                           " MiB",
-                           (uint64_t)(forecast_bytes / (1024ULL * 1024ULL)),
-                           (uint64_t)(rw_memory_budget_bytes / (1024ULL * 1024ULL)));
+            qsop_rankwidth_refuse(
+                &error, "rankwidth memory forecast %" PRIu64 " MiB exceeds budget %" PRIu64 " MiB",
+                (uint64_t)(forecast_bytes / (1024ULL * 1024ULL)),
+                (uint64_t)(rw_memory_budget_bytes / (1024ULL * 1024ULL)));
             ok = false;
           }
         } else if (rw_memory_policy == RW_MEMORY_POLICY_SKIP) {
@@ -3087,7 +3096,7 @@ int main(int argc, char **argv) {
       if (ok) {
         ok = rw_solve_with_decomposition_score(
             qsop, rankwidth_decomposition, max_vars, rankwidth_mode, &rankwidth_options,
-            count_best ? &count_score : NULL, &result, &solve_stats, trace_ptr, &error);
+            count_best ? &count_score : NULL, &result, &solve_stats, trace_ptr, NULL, 0, &error);
       }
     rankwidth_done:;
     } else {

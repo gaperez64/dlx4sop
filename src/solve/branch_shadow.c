@@ -12,7 +12,7 @@ static bool branch_shadow_adjlist_push(branch_shadow_adjlist_t *a, uint32_t x,
     const uint32_t ncap = a->cap == 0U ? 4U : (a->cap > UINT32_MAX / 2U ? UINT32_MAX : a->cap * 2U);
     uint32_t *nd = realloc(a->data, (size_t)ncap * sizeof(*nd));
     if (nd == NULL) {
-      qsop_set_error(error, "out of memory while growing shadow adjacency list");
+      qsop_delegate_refuse(error, "out of memory while growing shadow adjacency list");
       return false;
     }
     a->data = nd;
@@ -39,7 +39,7 @@ static bool branch_shadow_alloc(branch_shadow_t *shadow, uint32_t nvars, qsop_er
   shadow->adj = calloc(nvars == 0U ? 1U : nvars, sizeof(*shadow->adj));
   if (shadow->alive == NULL || shadow->adj == NULL) {
     branch_shadow_free(shadow);
-    qsop_set_error(error, "out of memory while allocating shadow graph");
+    qsop_delegate_refuse(error, "out of memory while allocating shadow graph");
     return false;
   }
   return true;
@@ -112,7 +112,7 @@ bool branch_shadow_clone(const branch_shadow_t *src, branch_shadow_t *out, qsop_
     out->adj[v].data = malloc((size_t)sadj->len * sizeof(*out->adj[v].data));
     if (out->adj[v].data == NULL) {
       branch_shadow_free(out);
-      qsop_set_error(error, "out of memory while cloning shadow graph");
+      qsop_delegate_refuse(error, "out of memory while cloning shadow graph");
       return false;
     }
     memcpy(out->adj[v].data, sadj->data, (size_t)sadj->len * sizeof(*out->adj[v].data));
@@ -242,7 +242,7 @@ bool branch_shadow_component_stats(const branch_shadow_t *shadow, uint32_t *out_
   if (visited == NULL || stack == NULL) {
     free(visited);
     free(stack);
-    qsop_set_error(error, "out of memory while measuring shadow component shape");
+    qsop_delegate_refuse(error, "out of memory while measuring shadow component shape");
     return false;
   }
   for (uint32_t v = 0; v < shadow->nvars; v++) {
@@ -329,7 +329,7 @@ static uint32_t *branch_shadow_select_degree_pool(const branch_shadow_t *shadow,
   uint32_t *top = malloc((size_t)limit * sizeof(*top));
   if (top == NULL) {
     free(pool);
-    qsop_set_error(error, "out of memory while filtering shadow candidate pool");
+    qsop_delegate_refuse(error, "out of memory while filtering shadow candidate pool");
     *out_len = 0;
     return NULL;
   }
@@ -415,7 +415,7 @@ bool branch_shadow_shortlist(const qsop_residual_t *residual, uint32_t limit, ui
   uint32_t *pool = malloc((size_t)shadow.alive_vars * sizeof(*pool));
   if (pool == NULL) {
     branch_shadow_free(&shadow);
-    qsop_set_error(error, "out of memory while building shadow candidate pool");
+    qsop_delegate_refuse(error, "out of memory while building shadow candidate pool");
     return false;
   }
   uint32_t pool_len = 0;
@@ -437,7 +437,7 @@ bool branch_shadow_shortlist(const qsop_residual_t *residual, uint32_t limit, ui
   if (top == NULL) {
     free(pool);
     branch_shadow_free(&shadow);
-    qsop_set_error(error, "out of memory while scoring shadow candidates");
+    qsop_delegate_refuse(error, "out of memory while scoring shadow candidates");
     return false;
   }
   uint32_t top_len = 0;
@@ -481,7 +481,7 @@ bool branch_shadow_shortlist(const qsop_residual_t *residual, uint32_t limit, ui
   uint32_t *vars = malloc((size_t)top_len * sizeof(*vars));
   if (vars == NULL) {
     free(top);
-    qsop_set_error(error, "out of memory while finalizing shadow shortlist");
+    qsop_delegate_refuse(error, "out of memory while finalizing shadow shortlist");
     return false;
   }
   uint32_t vlen = 0;

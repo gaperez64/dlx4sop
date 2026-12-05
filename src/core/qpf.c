@@ -477,7 +477,7 @@ bool qsop_qpf_init(qsop_qpf_t *qpf, uint32_t m, const qsop_qpf_scalar_t *eps,
   qpf->quad = calloc(quad_len, sizeof(*qpf->quad));
   if (qpf->ell == NULL || qpf->quad == NULL) {
     qsop_qpf_free(qpf);
-    qsop_set_error(error, "out of memory while allocating a QPF");
+    qsop_delegate_refuse(error, "out of memory while allocating a QPF");
     return false;
   }
   return true;
@@ -569,7 +569,7 @@ bool qsop_qpf_add_constraint(qsop_qpf_t *qpf, const uint64_t *row, uint64_t rhs,
       if (values != NULL) {
         qpf->aff_rhs = values;
       }
-      qsop_set_error(error, "out of memory while growing QPF constraints");
+      qsop_delegate_refuse(error, "out of memory while growing QPF constraints");
       return false;
     }
     qpf->aff_rows = rows;
@@ -674,7 +674,7 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
     free(matrix);
     free(rhs);
     free(pivot_row);
-    qsop_set_error(error, "out of memory while reducing QPF constraints");
+    qsop_delegate_refuse(error, "out of memory while reducing QPF constraints");
     return false;
   }
   memcpy(matrix, qpf->aff_rows, (size_t)qpf->aff_len * old_words * sizeof(*matrix));
@@ -752,7 +752,7 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
     free(free_columns);
     free(preimages);
     free(constants);
-    qsop_set_error(error, "out of memory while parameterizing a QPF");
+    qsop_delegate_refuse(error, "out of memory while parameterizing a QPF");
     return false;
   }
   uint32_t free_index = 0;
@@ -793,7 +793,7 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
     free(constants);
     free(new_ell);
     free(new_quad);
-    qsop_set_error(error, "out of memory while substituting QPF coordinates");
+    qsop_delegate_refuse(error, "out of memory while substituting QPF coordinates");
     return false;
   }
   uint32_t constant_phase = 0;
@@ -846,7 +846,7 @@ static bool qpf_shrink_last(qsop_qpf_t *qpf, qsop_error_t *error) {
   if (ell == NULL || quad == NULL) {
     free(ell);
     free(quad);
-    qsop_set_error(error, "out of memory while eliminating a QPF variable");
+    qsop_delegate_refuse(error, "out of memory while eliminating a QPF variable");
     return false;
   }
   memcpy(ell, qpf->ell, (size_t)new_m * sizeof(*ell));
@@ -936,7 +936,7 @@ bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out,
     uint64_t *lambda = calloc(lambda_words == 0 ? 1U : lambda_words, sizeof(*lambda));
     if (lambda == NULL) {
       qsop_qpf_free(&work);
-      qsop_set_error(error, "out of memory while summing a QPF variable");
+      qsop_delegate_refuse(error, "out of memory while summing a QPF variable");
       return false;
     }
     for (uint32_t i = 0; i < last; i++) {

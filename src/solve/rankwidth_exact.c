@@ -1,24 +1,8 @@
 #include "../core/qsop_internal.h"
-#include "rankwidth_internal.h"
+#include "cost.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
-
-static uint64_t component_estimate_ns(uint32_t size) {
-  if (size <= 1U) {
-    return 0U;
-  }
-  uint64_t power = 1U;
-  for (uint32_t i = 0; i < size; i++) {
-    power *= 3U;
-  }
-  /* One split per unordered pair of disjoint nonempty subsets in the worst case. */
-  const uint64_t entries = UINT64_C(1) << size;
-  const uint64_t pairs = (power - 2U * entries + 1U) / 2U;
-  /* Two row insertions can each visit every pivot. */
-  const uint64_t cut_ns = rw_estimated_ns_for_work(7U + 2U * size) * entries;
-  return pairs + cut_ns;
-}
 
 static uint32_t insert_row(uint32_t *basis, uint32_t row, qsop_work_budget_t *work) {
   while (row != 0U) {
@@ -103,7 +87,7 @@ static uint32_t build_component(rw_node_t *nodes, uint32_t *next, const uint32_t
   if (width == NULL || splits == NULL) {
     free(width);
     free(splits);
-    qsop_set_error(error, "out of memory allocating rankwidth exact subset tables");
+    qsop_rankwidth_refuse(error, "out of memory allocating rankwidth exact subset tables");
     return UINT32_MAX;
   }
   uint32_t basis[RW_EXACT_MAX_VARS + 1U] = {0};
@@ -185,7 +169,7 @@ rw_exact_graph_t *rw_exact_prepare(const qsop_instance_t *qsop, uint32_t limit, 
   }
   const uint64_t edge_slots = 2ULL * qsop->nedges + 1U;
   if (edge_slots > SIZE_MAX / sizeof(exact_edge_t)) {
-    qsop_set_error(error, "rankwidth exact adjacency is too large");
+    qsop_rankwidth_refuse(error, "rankwidth exact adjacency is too large");
     return NULL;
   }
   const uint64_t graph_size = (uint64_t)qsop->nvars + qsop->nedges;
@@ -194,7 +178,7 @@ rw_exact_graph_t *rw_exact_prepare(const qsop_instance_t *qsop, uint32_t limit, 
   }
   rw_exact_graph_t *graph = calloc(1, sizeof(*graph));
   if (graph == NULL) {
-    qsop_set_error(error, "out of memory allocating rankwidth exact adjacency");
+    qsop_delegate_refuse(error, "out of memory allocating rankwidth exact adjacency");
     return NULL;
   }
   if (estimate_ns != NULL) {
@@ -207,7 +191,7 @@ rw_exact_graph_t *rw_exact_prepare(const qsop_instance_t *qsop, uint32_t limit, 
   exact_edge_t *edges = graph->edges = calloc((size_t)edge_slots, sizeof(*edges));
   uint32_t *order = graph->order = calloc(qsop->nvars, sizeof(*order));
   if (vertices == NULL || edges == NULL || order == NULL) {
-    qsop_set_error(error, "out of memory allocating rankwidth exact adjacency");
+    qsop_delegate_refuse(error, "out of memory allocating rankwidth exact adjacency");
     goto done;
   }
   size_t slot = 1U;
@@ -247,27 +231,26 @@ rw_exact_graph_t *rw_exact_prepare(const qsop_instance_t *qsop, uint32_t limit, 
     vertices[start].component_size = size;
     end += size;
     if (estimate_ns != NULL) {
-      qsop_add_saturating_u64(estimate_ns, component_estimate_ns(size));
+      qsop_add_saturating_u64(estimate_ns, qsop_cost_exact_component(size).ns);
     }
     if (size > largest) {
       largest = size;
     }
   }
 
-  /* The two tables are live together, one component at a time. */
-  const uint64_t bytes =
-      largest > 1U ? (UINT64_C(1) << largest) * (sizeof(uint8_t) + sizeof(uint32_t)) : 0U;
+  const uint64_t bytes = qsop_cost_exact_component(largest).peak_bytes;
   if (bytes > SIZE_MAX) {
-    qsop_set_error(error, "rankwidth exact subset tables are too large");
+    qsop_rankwidth_refuse(error, "rankwidth exact subset tables are too large");
     goto done;
   }
   if (memory != 0U && bytes > memory) {
     if (refused_bytes != NULL) {
       *refused_bytes = bytes;
     }
-    qsop_set_error(error, "rankwidth exact subset tables need %" PRIu64
-                          " bytes, exceeding the memory budget of %" PRIu64 " bytes",
-                   bytes, memory);
+    qsop_refuse(error,
+                "rankwidth exact subset tables need %" PRIu64
+                " bytes, exceeding the memory budget of %" PRIu64 " bytes",
+                bytes, memory);
     goto done;
   }
   return graph;
@@ -316,7 +299,7 @@ qsop_rankwidth_decomposition_t *rw_generate_exact(const qsop_instance_t *qsop, u
   const size_t words = qsop_bitset_words(n);
   const uint64_t nnodes = n == 0U ? 0U : 2ULL * n - 1U;
   if (nnodes > UINT32_MAX || (words != 0U && nnodes > SIZE_MAX / sizeof(uint64_t) / words)) {
-    qsop_set_error(error, "rankwidth exact decomposition is too large");
+    qsop_rankwidth_refuse(error, "rankwidth exact decomposition is too large");
     return NULL;
   }
   rw_exact_graph_t *owned = NULL;
@@ -331,7 +314,7 @@ qsop_rankwidth_decomposition_t *rw_generate_exact(const qsop_instance_t *qsop, u
   if (decomposition == NULL || n == 0U) {
     rw_exact_graph_free(owned);
     if (decomposition == NULL) {
-      qsop_set_error(error, "out of memory allocating rankwidth exact decomposition");
+      qsop_delegate_refuse(error, "out of memory allocating rankwidth exact decomposition");
     }
     return decomposition;
   }
@@ -341,7 +324,7 @@ qsop_rankwidth_decomposition_t *rw_generate_exact(const qsop_instance_t *qsop, u
   decomposition->nodes = calloc((size_t)nnodes, sizeof(*decomposition->nodes));
   if (decomposition->nodes == NULL) {
     rw_exact_graph_free(owned);
-    qsop_set_error(error, "out of memory allocating rankwidth exact nodes");
+    qsop_delegate_refuse(error, "out of memory allocating rankwidth exact nodes");
     qsop_rankwidth_decomposition_free(decomposition);
     return NULL;
   }
@@ -358,7 +341,7 @@ qsop_rankwidth_decomposition_t *rw_generate_exact(const qsop_instance_t *qsop, u
   decomposition->node_vars = calloc((size_t)nnodes * words, sizeof(*decomposition->node_vars));
   decomposition->postorder = calloc((size_t)nnodes, sizeof(*decomposition->postorder));
   if (decomposition->node_vars == NULL || decomposition->postorder == NULL) {
-    qsop_set_error(error, "out of memory allocating rankwidth exact node data");
+    qsop_delegate_refuse(error, "out of memory allocating rankwidth exact node data");
     qsop_rankwidth_decomposition_free(decomposition);
     return NULL;
   }

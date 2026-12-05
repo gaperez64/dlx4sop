@@ -222,7 +222,7 @@ bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, uint32_t max_dim, qsop_error
   const size_t memo_bytes = ((size_t)1 << plan->pdim) * sizeof(*plan->sig_memo);
   plan->sig_memo = malloc(memo_bytes);
   if (!plan->lproj || !plan->rproj || !plan->mfold || !plan->sig_memo) {
-    qsop_set_error(error, "out of memory while building rankwidth join plan");
+    qsop_delegate_refuse(error, "out of memory while building rankwidth join plan");
     return false;
   }
   memset(plan->sig_memo, 0xFF, memo_bytes);
@@ -254,7 +254,7 @@ bool rw_join_plan_build(uint32_t nvars, const rw_signature_pool_t *pool, const u
     return true; /* nothing to join (or no bitset lanes); stay inactive */
   }
   if (llen - 1 > UINT32_MAX || rlen - 1 > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth join plan exceeds uint32 row indices");
+    qsop_delegate_refuse(error, "rankwidth join plan exceeds uint32 row indices");
     return false;
   }
   uint64_t *scratch = calloc(words, sizeof(*scratch));
@@ -264,7 +264,7 @@ bool rw_join_plan_build(uint32_t nvars, const rw_signature_pool_t *pool, const u
   rw_dense_basis_t basis = {0};
   uint32_t gen[2][RW_SIGNATURE_INDEX_BITS];
   if (!scratch || !plan->lcoord || !plan->rcoord) {
-    qsop_set_error(error, "out of memory while building rankwidth join plan");
+    qsop_delegate_refuse(error, "out of memory while building rankwidth join plan");
     goto cleanup;
   }
   plan->llen = llen;

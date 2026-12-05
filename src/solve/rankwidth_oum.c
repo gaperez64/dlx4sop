@@ -399,7 +399,7 @@ static bool generate_component(const uint64_t *adj, size_t words, const uint32_t
   bool ok = false;
   if (g.adj == NULL || g.pivoted == NULL || g.rows == NULL || bits == NULL || lists == NULL ||
       stack == NULL || (try_left_deep && leaves == NULL)) {
-    qsop_set_error(error, "out of memory while building Oum rankwidth decomposition");
+    qsop_delegate_refuse(error, "out of memory while building Oum rankwidth decomposition");
     goto done;
   }
   g.all = bits;
@@ -512,7 +512,7 @@ bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d
   uint32_t *roots = calloc(n, sizeof(*roots));
   bool ok = false;
   if (adj == NULL || seen == NULL || vertices == NULL || roots == NULL) {
-    qsop_set_error(error, "out of memory while finding rankwidth components");
+    qsop_delegate_refuse(error, "out of memory while finding rankwidth components");
     goto done;
   }
   uint32_t next_node = n, nroots = 0;
