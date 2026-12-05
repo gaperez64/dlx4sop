@@ -230,53 +230,6 @@ def test_all_backends_agree(exe: pathlib.Path, verbose: bool = False) -> None:
         )
 
 
-def test_metamorphic_variable_rename(exe: pathlib.Path) -> None:
-    """Metamorphic: renaming variables must not change the residue vector."""
-    rng = random.Random(SEED + 1)
-    for _ in range(10):
-        inst = random_qsop(rng, 6, 8)
-        nvars = inst.nvars
-
-        # Renaming = permuting variable ids
-        perm = list(range(nvars))
-        rng.shuffle(perm)
-        inv_perm = [0] * nvars
-        for i, p in enumerate(perm):
-            inv_perm[p] = i
-
-        # Rewrite QSOP with permuted ids
-        lines_new = []
-        for line in inst.text.splitlines():
-            if line.startswith("u "):
-                parts = line.split()
-                v = int(parts[1])
-                lines_new.append(f"u {perm[v]} {parts[2]}")
-            elif line.startswith("e "):
-                parts = line.split()
-                u, v = int(parts[1]), int(parts[2])
-                # Sort u/v to keep canonical form (u < v)
-                pu, pv = perm[u], perm[v]
-                if pu > pv:
-                    pu, pv = pv, pu
-                lines_new.append(f"e {pu} {pv}")
-            else:
-                lines_new.append(line)
-        renamed_text = "\n".join(lines_new) + "\n"
-
-        orig_out = run_sop_solve(exe, inst.text, ["--backend", "branch", "--solve-mode", "count-table"])
-        renamed_out = run_sop_solve(exe, renamed_text, ["--backend", "branch", "--solve-mode", "count-table"])
-        if orig_out is None or renamed_out is None:
-            continue
-        orig = parse_residue_vector(orig_out)
-        renamed = parse_residue_vector(renamed_out)
-        assert orig == renamed, (
-            f"Variable rename changed residue vector!\n"
-            f"  original:  {orig}\n"
-            f"  renamed:   {renamed}\n"
-            f"  original QSOP:\n{inst.text}"
-        )
-
-
 def test_metamorphic_duplicate_edge_pair(exe: pathlib.Path) -> None:
     """Metamorphic: adding the same sign edge twice must not change the result."""
     rng = random.Random(SEED + 2)
@@ -1113,7 +1066,6 @@ def main(argv: list[str]) -> None:
     verbose = "--verbose" in argv or "-v" in argv
 
     test_all_backends_agree(exe, verbose=verbose)
-    test_metamorphic_variable_rename(exe)
     test_metamorphic_duplicate_edge_pair(exe)
     test_single_fourier_mode_matches_exact_counts(
         exe, ["--backend", "treewidth", "--solve-mode", "single-fourier"], "treewidth", 3,

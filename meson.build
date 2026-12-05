@@ -531,6 +531,17 @@ if python3.found()
     env: ['DLX4SOP_TEST_LDBL_MAX_EXP=' + cc.get_define('LDBL_MAX_EXP', prefix: '#include <float.h>')],
   )
   test(
+    'QSOP relabelling invariance',
+    python3,
+    args: [
+      files('tests/test_relabel_qsop.py'),
+      sop_solve.full_path(),
+      qasm2sop.full_path(),
+    ],
+    depends: [sop_solve, qasm2sop],
+    timeout: 30,
+  )
+  test(
     'sop-solve jsonl smoke',
     python3,
     args: [
@@ -725,6 +736,14 @@ if python3.found()
     ],
     depends: qasm2sop,
   )
+  if host_machine.system() == 'linux'
+    test(
+      'bench relabelling smoke',
+      python3,
+      args: [files('tests/test_bench_relabel.py'), sop_solve.full_path()],
+      depends: sop_solve,
+    )
+  endif
   test(
     'branch policy smoke',
     python3,

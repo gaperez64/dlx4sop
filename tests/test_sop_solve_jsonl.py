@@ -218,7 +218,7 @@ def test_auto_exact_fallback(exe: pathlib.Path, tmpdir: pathlib.Path) -> None:
     epr += "".join(f"u {i} {(3 * i + 1) % 8}\n" for i in range(36))
     epr += "".join(f"e {a + i} {b + i}\n" for a, b in ((0, 12), (6, 24), (18, 30))
                    for i in range(6))
-    cancellation = "p qsop-sign 8 16 1\nn 32\ncst 0\nu 0 4\nu 1 1\ne 1 2\n"
+    cancellation = (pathlib.Path(__file__).parent / "golden/solve_auto_cancellation.qsop").read_text()
     for qsop in (epr, cancellation):
         old, summary, old_fields = solve(qsop, "--no-exact-fallback")
         assert old_fields["solve_mode_kernel"] == "single-fourier", old_fields
