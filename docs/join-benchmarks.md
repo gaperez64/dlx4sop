@@ -426,11 +426,12 @@ without per-row assignment weights. Local signatures are freed with
 their child tables. The dense allocation cap is 1 GiB. Sparse pair joins
 and tables above the cap keep the hashed path.
 
-The default left-deep generator tries the count-table pairing order on
-graphs with at most 64 vertices when the largest table is forecast to
-exceed the cap or a smaller user budget. It uses the new order when it
-fits the configured budget and lowers both the cut rank and predicted
-peak memory. An explicit generator or decomposition file takes priority.
+In these runs, the default left-deep generator tried the count-table
+pairing order on graphs with at most 64 vertices when the largest table
+was forecast to exceed the cap or a smaller user budget. It used the
+paired order when it fit the configured budget and lowered both cut rank
+and predicted peak memory. An explicit generator or decomposition file
+took priority.
 
 The GCC 16.2.1 release builds ran one solve at a time on logical CPU 4.
 The four HEAD timeouts come from the original benchmark runs with the
@@ -525,3 +526,55 @@ On the modulus-8 `K₃,₄₅` review input, the exact retry proved zero with
 either rank-width source. `from-treewidth` used 1,400,302 work units.
 `both` used 1,640,044 of 2,009,324, including 239,742 spent on the native
 probe before it ran out of its own allowance.
+
+## BEST for forced single-Fourier solves
+
+Without a generator or decomposition file, forced rank-width
+single-Fourier starts with the left-deep tree and its pairing check. BEST
+can spend 5% of that tree's solve forecast, capped at five seconds of
+modeled work. It replaces the tree when it finds a lower, finite solve
+forecast. Use `--rankwidth-generate left-deep` to solve in input order.
+
+The v1.5 (`406600f`) and updated defaults ran once per precision on the 19
+inputs in `bench/ablation/inputs.txt` and the PortfolioVQE input in
+`bench/corpus/` from the TQC artifact. Both release builds used GCC 16.2.1
+on an Intel Core i7-11850H. Solves ran one at a time on logical CPU 4.
+
+```sh
+ulimit -v 6291456
+taskset -c 4 timeout 300 sop-solve --backend rankwidth --solve-mode single-fourier \
+    --single-mode-precision "$precision" --max-vars 4096 --format stats input.qsop
+```
+
+Each cell gives wall seconds, decomposition width, and whether the disk
+excludes zero. Multiply the printed error bound by `2^(-norm_h/2)` to get
+the disk radius. Widths for allocation failures come from separate
+`--rankwidth-dump-only` runs.
+
+| Input | Double v1.5 | Double updated | Long double v1.5 | Long double updated |
+| --- | ---: | ---: | ---: | ---: |
+| EPR k=10 | 0.0015 / 10 / yes | 0.0013 / 1 / yes | 0.0015 / 10 / yes | 0.0011 / 1 / yes |
+| EPR k=12 | 0.0043 / 12 / no | 0.0011 / 1 / no | 0.0070 / 12 / no | 0.0011 / 1 / no |
+| EPR k=14 | 0.0191 / 14 / no | 0.0012 / 1 / yes | 0.0351 / 14 / yes | 0.0012 / 1 / yes |
+| EPR k=16 | 0.0853 / 16 / no | 0.0023 / 1 / yes | 0.1635 / 16 / yes | 0.0023 / 1 / yes |
+| EPR k=18 | 0.3830 / 18 / no | 0.0028 / 1 / yes | 0.8008 / 18 / no | 0.0028 / 1 / yes |
+| EPR k=20 | 1.8194 / 20 / no | 0.0035 / 1 / no | 3.6576 / 20 / no | 0.0034 / 1 / no |
+| EPR k=22 | 9.2876 / 22 / no | 0.0050 / 1 / yes | 14.4190 / 22 / no | 0.0048 / 1 / yes |
+| `qaoa-complete-22-p1-exact` | 0.0014 / 1 / yes | 0.0010 / 1 / yes | 0.0011 / 1 / yes | 0.0010 / 1 / yes |
+| `qaoa-complete-22-p2-exact` | 2.9242 / 22 / no | 0.0052 / 7 / yes | 6.0854 / 22 / no | 0.0052 / 7 / yes |
+| `qaoa-complete-30-p1-exact` | 0.0015 / 1 / yes | 0.0010 / 1 / yes | 0.0011 / 1 / yes | 0.0010 / 1 / yes |
+| `qaoa-complete-30-p2-exact` | 0.0015 / 3 / yes | 0.0015 / 3 / yes | 0.0018 / 3 / yes | 0.0015 / 3 / yes |
+| `qaoa-complete-8-p1-exact` | 0.0009 / 1 / yes | 0.0009 / 1 / yes | 0.0009 / 1 / yes | 0.0009 / 1 / yes |
+| `qaoa-complete-8-p2-exact` | 0.0010 / 8 / yes | 0.0010 / 8 / yes | 0.0010 / 8 / yes | 0.0010 / 8 / yes |
+| `qaoa-dense-22-p1-exact` | 0.0012 / 10 / yes | 0.0013 / 8 / yes | 0.0017 / 10 / yes | 0.0014 / 8 / yes |
+| `qaoa-dense-22-p2-exact` | 2.9788 / 22 / no | 0.0191 / 15 / yes | 5.9474 / 22 / no | 0.0627 / 15 / yes |
+| `qaoa-dense-34-p1-exact` | 0.0604 / 16 / no | 0.0058 / 12 / yes | 0.1223 / 16 / yes | 0.0090 / 12 / yes |
+| `qaoa-dense-34-p2-exact` | 23.5359 (OOM) / 34 / n/a | 23.6107 (OOM) / 34 / n/a | 18.4474 (OOM) / 34 / n/a | 18.6005 (OOM) / 34 / n/a |
+| `qaoa-dense-8-p1-exact` | 0.0023 / 2 / yes | 0.0014 / 2 / yes | 0.0010 / 2 / yes | 0.0010 / 2 / yes |
+| `qaoa-dense-8-p2-exact` | 0.0009 / 8 / yes | 0.0010 / 5 / yes | 0.0010 / 8 / yes | 0.0009 / 5 / yes |
+| `mqt-easy__portfoliovqe_indep_qiskit_16.approx` | 1.2606 / 16 / no | 0.0240 / 10 / no | 2.4747 / 16 / no | 0.0276 / 10 / yes |
+
+All 38 runs that completed in both builds had overlapping disks. Their
+combined wall time fell from 52.56 s to 0.210 s. Every solve with a v1.5
+wall time of at least 0.05 s stayed within the 1.5× limit. Count-table
+solves give exact zero for EPR k=12 and k=20.
