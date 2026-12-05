@@ -216,6 +216,16 @@ static bool test_best_strassen_retry_score(void) {
   return retry_charged && cubic_only;
 }
 
+static bool test_certificate_norm(void) {
+  qsop_amplitude_t amplitude = {.re = 3, .im = 4, .numeric_error_bound = 6};
+  if (qsop_amplitude_certificate_excludes_zero(&amplitude, 0)) {
+    fprintf(stderr, "the Euclidean error disk contains zero\n");
+    return false;
+  }
+  amplitude.numeric_error_bound = 4;
+  return qsop_amplitude_certificate_excludes_zero(&amplitude, 0);
+}
+
 static bool test_dispatch_work_budget(void) {
   enum { n = 7, edges = 10 };
   uint32_t u[edges] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 5};
@@ -659,7 +669,8 @@ int main(void) {
   }
   if (!test_sparse_fill_exhaustion() || !test_best_work_budget() || !test_dispatch_work_budget() ||
       !test_exact_work_budget() || !test_oum_separator_work_budget() ||
-      !test_dh_simple_adjacency() || !test_best_strassen_retry_score()) {
+      !test_dh_simple_adjacency() || !test_best_strassen_retry_score() ||
+      !test_certificate_norm()) {
     return 1;
   }
 #ifdef TEST_WRAP_ALLOC

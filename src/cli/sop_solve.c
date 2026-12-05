@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "../core/qsop_internal.h"
 #include "../solve/rankwidth_internal.h"
 #include "../solve/trace.h"
@@ -52,11 +54,48 @@ typedef struct csv_trace_writer {
   bool wrote_header;
 } csv_trace_writer_t;
 
+typedef struct exact_fallback_stats {
+  const char *status;
+  long double floating_radius;
+  uint64_t floating_ns;
+  uint64_t exact_ns;
+  uint64_t work_budget;
+  uint64_t work_charged;
+  qsop_error_t error;
+} exact_fallback_stats_t;
+
+static uint64_t fallback_now_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    return 0;
+  }
+  return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t fallback_elapsed_ns(uint64_t start) {
+  const uint64_t end = fallback_now_ns();
+  return start != 0 && end >= start ? end - start : 0;
+}
+
+static uint64_t exact_retry_work_budget(const qsop_instance_t *qsop,
+                                        const qsop_solve_stats_t *floating) {
+  uint64_t work = 32ULL * (1ULL + qsop->nvars + qsop->nedges);
+  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(256U, floating->search_nodes));
+  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(16U, floating->table_entries));
+  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(16U, floating->join_pairs));
+  qsop_add_saturating_u64(
+      &work, qsop_saturating_mul_u64(QSOP_WORK_PER_NS, floating->rankwidth_predicted_solve_ns));
+  return 2000000U + work / 4U;
+}
+
 static void print_usage_mode(FILE *file, bool advanced) {
   static const char *const core[] = {
       "--format amplitude|residue-vector|stats",
       "--backend branch|qpf|treewidth|rankwidth",
       "--solve-mode auto|count-table|fourier|single-fourier",
+      "--no-exact-fallback\n"
+      "    Keep the default floating answer when its error disk includes zero.\n"
+      "    The solver normally tries exact counts if they fit its retry budget.",
       "--max-vars N",
       "--fourier-target-mode N",
       "--include-result",
@@ -411,10 +450,8 @@ static bool branch_auto_prepare_treewidth_single(const qsop_instance_t *qsop, ui
                                                  bool max_vars_set,
                                                  qsop_branch_rw_source_t rw_source,
                                                  const qsop_branch_policy_t *policy,
-                                                 uint32_t **order_out, uint32_t *width_out) {
-  if (order_out == NULL || width_out == NULL) {
-    return false;
-  }
+                                                 uint32_t **order_out, uint32_t *width_out,
+                                                 uint64_t *dp_work_out) {
   *order_out = NULL;
   *width_out = 0;
   if (qsop == NULL || qsop->nedges == 0 || qsop->nvars < BRANCH_AUTO_SINGLE_FOURIER_MIN_VARS) {
@@ -436,6 +473,7 @@ static bool branch_auto_prepare_treewidth_single(const qsop_instance_t *qsop, ui
     free(order);
     return false;
   }
+  *dp_work_out = dp_work; /* The exact retry can use the estimate even if this order is declined. */
   if (width > BRANCH_AUTO_SINGLE_FOURIER_MAX_WIDTH) {
     free(order);
     return false;
@@ -463,6 +501,14 @@ static void write_csv_trace_event(void *user, const qsop_solve_trace_event_t *ev
   }
   fprintf(writer->file, "%s,%" PRIu32 ",%" PRIu64 ",%" PRIu64 "\n", event->phase, event->depth,
           event->items, event->elapsed_ns);
+}
+
+static void write_exact_fallback_trace(qsop_solve_trace_t *trace,
+                                       const exact_fallback_stats_t *fallback) {
+  char phase[64];
+  snprintf(phase, sizeof(phase), "auto.exact_fallback_%s", fallback->status);
+  qsop_trace_emit(trace, "auto.floating_uncertified", 0, 0, fallback->floating_ns);
+  qsop_trace_emit(trace, phase, 0, 0, fallback->exact_ns);
 }
 
 static const char *termination_reason_name(qsop_solve_termination_reason_t reason) {
@@ -531,8 +577,8 @@ static void jsonl_write_string(FILE *file, const char *text) {
 }
 
 static void write_run_summary_jsonl(FILE *file, const char *instance, bool solved,
-                                    const qsop_solve_stats_t *stats,
-                                    const qsop_error_t *diagnostic) {
+                                    const qsop_solve_stats_t *stats, const qsop_error_t *diagnostic,
+                                    const exact_fallback_stats_t *fallback) {
   if (file == NULL || stats == NULL) {
     return;
   }
@@ -621,8 +667,39 @@ static void write_run_summary_jsonl(FILE *file, const char *instance, bool solve
   } else {
     fputs("null", file);
   }
+  if (fallback != NULL && fallback->status != NULL) {
+    fprintf(file,
+            ",\"exact_fallback\":\"%s\",\"exact_fallback_reason\":\"uncertified\""
+            ",\"exact_fallback_floating_ns\":%" PRIu64 ",\"exact_fallback_exact_ns\":%" PRIu64
+            ",\"exact_fallback_work_budget\":%" PRIu64 ",\"exact_fallback_work_charged\":%" PRIu64
+            ",\"exact_fallback_floating_radius\":",
+            fallback->status, fallback->floating_ns, fallback->exact_ns, fallback->work_budget,
+            fallback->work_charged);
+    if (isfinite(fallback->floating_radius)) {
+      fprintf(file, "%.*Lg", LDBL_DECIMAL_DIG, fallback->floating_radius);
+    } else {
+      fputs("\"inf\"", file);
+    }
+    if (fallback->error.message[0] != '\0') {
+      fputs(",\"exact_fallback_diagnostic\":", file);
+      jsonl_write_string(file, fallback->error.message);
+    }
+  }
   fputs("}\n", file);
   (void)fflush(file);
+}
+
+static void write_exact_fallback_stats(FILE *file, const exact_fallback_stats_t *fallback) {
+  fprintf(file,
+          "exact_fallback: %s\nexact_fallback_reason: uncertified\n"
+          "exact_fallback_floating_radius: %.*Lg\nexact_fallback_floating_ns: %" PRIu64
+          "\nexact_fallback_exact_ns: %" PRIu64 "\nexact_fallback_work_budget: %" PRIu64
+          "\nexact_fallback_work_charged: %" PRIu64 "\n",
+          fallback->status, LDBL_DECIMAL_DIG, fallback->floating_radius, fallback->floating_ns,
+          fallback->exact_ns, fallback->work_budget, fallback->work_charged);
+  if (fallback->error.message[0] != '\0') {
+    fprintf(file, "exact_fallback_diagnostic: %s\n", fallback->error.message);
+  }
 }
 
 static void write_tripartite_stats(FILE *file, const qsop_solve_stats_t *stats) {
@@ -1065,6 +1142,15 @@ static bool result_count_difference(const qsop_result_t *result, uint32_t residu
   return ok;
 }
 
+static uint32_t gcd_u32(uint32_t a, uint32_t b) {
+  while (b != 0) {
+    const uint32_t rem = a % b;
+    a = b;
+    b = rem;
+  }
+  return a;
+}
+
 static bool result_to_amplitude(const qsop_result_t *result, uint32_t target_mode,
                                 qsop_amplitude_t *out, qsop_error_t *error) {
   if (result == NULL || out == NULL) {
@@ -1072,13 +1158,7 @@ static bool result_to_amplitude(const qsop_result_t *result, uint32_t target_mod
     return false;
   }
   const uint32_t r = result->r;
-  uint32_t gcd = r;
-  for (uint32_t b = target_mode; b != 0;) {
-    const uint32_t rem = gcd % b;
-    gcd = b;
-    b = rem;
-  }
-  const uint32_t period = r / gcd;
+  const uint32_t period = r / gcd_u32(r, target_mode);
   const uint32_t stride = period % 2U == 0 ? period / 2U : period;
   qsop_qpf_scalar_t sum = {.backend = QSOP_QPF_SCALAR_COMPLEX, .order = r};
   for (uint32_t residue = 0; residue < stride; residue++) {
@@ -1097,6 +1177,118 @@ static bool result_to_amplitude(const qsop_result_t *result, uint32_t target_mod
                             .numeric_error_bound =
                                 qsop_scale_radius(sum.numeric_error_bound, sum.scale_exp2)};
   return true;
+}
+
+static bool amplitude_is_exact_zero(const qsop_amplitude_t *amplitude) {
+  return amplitude->re == 0 && amplitude->im == 0 && amplitude->numeric_error_bound == 0;
+}
+
+static bool result_exact_difference(const qsop_result_t *result, uint32_t residue, uint32_t period,
+                                    uint32_t stride, qsop_qpf_i128_t *diff) {
+  *diff = 0;
+  for (uint64_t i = residue; i < result->r; i += stride) {
+    qsop_qpf_i128_t count = 0;
+    if (result->count_strings == NULL) {
+      count = result->counts[i];
+    } else {
+      for (const char *digit = result->count_strings[i]; *digit; digit++) {
+        if (__builtin_mul_overflow(count, 10, &count) ||
+            __builtin_add_overflow(count, *digit - '0', &count)) {
+          return false;
+        }
+      }
+    }
+    if (__builtin_add_overflow(*diff, i % period == residue ? count : -count, diff)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* Factor out a common phase and reduce the order using the occupied difference buckets. */
+static bool result_cyclotomic_zero(const qsop_result_t *result, uint32_t target_mode,
+                                   qsop_work_budget_t *budget, uint64_t scan_work) {
+  const uint32_t gcd = gcd_u32(result->r, target_mode);
+  const uint32_t period = result->r / gcd;
+  const uint32_t stride = period % 2U == 0 ? period / 2U : period;
+  if (!qsop_charge_work(budget, scan_work)) {
+    return false;
+  }
+  uint32_t first = stride;
+  uint32_t divisor = period;
+  uint32_t occupied = 0;
+  for (uint32_t i = 0; i < stride; i++) {
+    qsop_qpf_i128_t diff;
+    if (!result_exact_difference(result, i, period, stride, &diff)) {
+      return false;
+    }
+    if (diff != 0) {
+      if (first == stride) {
+        first = i;
+      }
+      divisor = gcd_u32(divisor, i - first);
+      occupied++;
+    }
+  }
+  if (occupied == 0) {
+    return true;
+  }
+  const uint32_t reduced = period / divisor;
+  const uint64_t order = (uint64_t)reduced * (4U / gcd_u32(reduced, 4U));
+  /* The first proof may also initialize the shared cyclotomic polynomial cache. */
+  if (order > QSOP_QPF_CYCLOTOMIC_MAX_ORDER ||
+      !qsop_charge_work(budget, scan_work + 65536U + 4U * occupied * order * order)) {
+    return false;
+  }
+  qsop_qpf_scalar_t sum;
+  if (!qsop_qpf_scalar_cyclotomic(&sum, (uint32_t)order, 0, NULL)) {
+    return false;
+  }
+  qsop_qpf_scalar_set_zero(&sum);
+  const uint32_t step = ((uint32_t)order / reduced) * ((target_mode / gcd) % reduced);
+  for (uint64_t i = first; i < stride; i += divisor) {
+    qsop_qpf_i128_t diff;
+    if (!result_exact_difference(result, (uint32_t)i, period, stride, &diff)) {
+      return false;
+    }
+    if (diff == 0) {
+      continue;
+    }
+    qsop_qpf_scalar_t term;
+    if (!qsop_qpf_scalar_cyclotomic(&term, (uint32_t)order,
+                                    (uint32_t)((i - first) / divisor) * step, NULL)) {
+      return false;
+    }
+    for (uint32_t j = 0; j < term.cyclotomic_degree; j++) {
+      if (__builtin_mul_overflow(term.coefficients[j], diff, &term.coefficients[j])) {
+        return false;
+      }
+    }
+    if (!qsop_qpf_scalar_add(&sum, &term, NULL)) {
+      return false;
+    }
+  }
+  return qsop_qpf_scalar_is_zero(&sum);
+}
+
+static long double amplitude_output_radius(const qsop_amplitude_t *amplitude, uint64_t norm_h,
+                                           long double re, long double im, bool *exact) {
+  long double radius = amplitude->numeric_error_bound;
+  const bool zero = amplitude->re == 0 && amplitude->im == 0;
+  const int undo_shift = zero ? 0 : (int)(norm_h / 2U) - amplitude->scale_exp2;
+  *exact = radius == 0 && (zero || (!(norm_h & 1U) && ldexpl(re, undo_shift) == amplitude->re &&
+                                    ldexpl(im, undo_shift) == amplitude->im));
+  if (!*exact && !zero) {
+    /* Include normalization and printing in raw sum units. A subnormal shift
+     * followed by odd normalization can lose up to twice the original component. */
+    const int exp = amplitude->scale_exp2;
+    const long double dr =
+        ldexpl(fabsl(amplitude->re), exp + (isnormal(re) ? 4 - LDBL_MANT_DIG : 1));
+    const long double di =
+        ldexpl(fabsl(amplitude->im), exp + (isnormal(im) ? 4 - LDBL_MANT_DIG : 1));
+    return nextafterl(radius + (dr + di), INFINITY);
+  }
+  return radius > 0 ? nextafterl(radius, INFINITY) : radius;
 }
 
 /* amplitude_re/amplitude_im are the *normalized* amplitude, amp * 2^(-norm_h/2): the physical
@@ -1133,30 +1325,14 @@ static bool write_amplitude_output(FILE *file, const char *solve_mode,
   fprintf(file, "solve_mode_kernel: %s\n", solve_mode_kernel);
   fprintf(file, "fourier_target_mode: %" PRIu32 "\n", target_mode);
   fprintf(file, "norm_h: %" PRIu64 "\n", norm_h);
-  long double radius = amplitude->numeric_error_bound;
   /* Print exact dyadics in full when both the solver and normalization were exact.
    * For x = m * 2^e, its decimal numerator needs at most p + |ilogb(x)| + 2 digits. */
-  const bool zero = amplitude->re == 0 && amplitude->im == 0;
-  const int undo_shift = zero ? 0 : (int)(norm_h / 2U) - amplitude->scale_exp2;
-  const bool exact =
-      radius == 0 && (zero || (!(norm_h & 1U) && ldexpl(re, undo_shift) == amplitude->re &&
-                               ldexpl(im, undo_shift) == amplitude->im));
+  bool exact;
+  const long double radius = amplitude_output_radius(amplitude, norm_h, re, im, &exact);
   const int re_digits = exact && re ? LDBL_MANT_DIG + abs(ilogbl(re)) + 2 : LDBL_DECIMAL_DIG;
   const int im_digits = exact && im ? LDBL_MANT_DIG + abs(ilogbl(im)) + 2 : LDBL_DECIMAL_DIG;
   fprintf(file, "amplitude_re: %.*Lg\n", re_digits, re);
   fprintf(file, "amplitude_im: %.*Lg\n", im_digits, im);
-  if (!exact && !zero) {
-    /* Include normalization and printing in raw sum units. A subnormal shift
-     * followed by odd normalization can lose up to twice the original component. */
-    const int exp = amplitude->scale_exp2;
-    const long double dr =
-        ldexpl(fabsl(amplitude->re), exp + (isnormal(re) ? 4 - LDBL_MANT_DIG : 1));
-    const long double di =
-        ldexpl(fabsl(amplitude->im), exp + (isnormal(im) ? 4 - LDBL_MANT_DIG : 1));
-    radius = nextafterl(radius + (dr + di), INFINITY);
-  } else if (radius > 0) {
-    radius = nextafterl(radius, INFINITY);
-  }
   fprintf(file, "numeric_error_bound: %.*Lg\n", LDBL_DECIMAL_DIG, radius);
   if (ferror(file)) {
     error->path = NULL;
@@ -1168,24 +1344,11 @@ static bool write_amplitude_output(FILE *file, const char *solve_mode,
   return true;
 }
 
-static bool write_probability_stats(FILE *file, const qsop_result_t *result, qsop_error_t *error) {
-  if (file == NULL || result == NULL) {
-    error->path = NULL;
-    error->line = 0;
-    error->column = 0;
-    snprintf(error->message, sizeof(error->message),
-             "internal error: null probability-stats write argument");
-    return false;
-  }
-
-  qsop_amplitude_t amplitude = {0};
-  if (!result_to_amplitude(result, 1U, &amplitude, error)) {
-    return false;
-  }
-
+static bool write_amplitude_probability(FILE *file, const qsop_amplitude_t *amplitude,
+                                        uint64_t norm_h, qsop_error_t *error) {
   long double norm_re = 0.0L;
   long double norm_im = 0.0L;
-  if (!qsop_amplitude_normalized(&amplitude, result->norm_h, &norm_re, &norm_im)) {
+  if (!qsop_amplitude_normalized(amplitude, norm_h, &norm_re, &norm_im)) {
     error->path = NULL;
     error->line = 0;
     error->column = 0;
@@ -1203,6 +1366,12 @@ static bool write_probability_stats(FILE *file, const qsop_result_t *result, qso
     return false;
   }
   return true;
+}
+
+static bool write_probability_stats(FILE *file, const qsop_result_t *result, qsop_error_t *error) {
+  qsop_amplitude_t amplitude = {0};
+  return result_to_amplitude(result, 1U, &amplitude, error) &&
+         write_amplitude_probability(file, &amplitude, result->norm_h, error);
 }
 
 static bool parse_max_vars(const char *text, uint32_t *out) {
@@ -1276,6 +1445,7 @@ int main(int argc, char **argv) {
   bool rankwidth_mode_set = false;
   bool solve_mode_set = false;
   bool solve_mode_auto = false;
+  bool no_exact_fallback = false;
   bool max_vars_set = false;
   bool single_fourier_mode = false;
   uint32_t fourier_target_mode = 1;
@@ -2038,6 +2208,10 @@ int main(int argc, char **argv) {
       }
       continue;
     }
+    if (strcmp(argv[i], "--no-exact-fallback") == 0) {
+      no_exact_fallback = true;
+      continue;
+    }
     if (strcmp(argv[i], "--fourier-target-mode") == 0) {
       if (i + 1 >= argc) {
         fputs("error: --fourier-target-mode requires a value\n", stderr);
@@ -2110,7 +2284,9 @@ int main(int argc, char **argv) {
     }
     input_path = argv[i];
   }
-  if (!solve_mode_set && backend == SOLVE_BACKEND_BRANCH && format != SOLVE_FORMAT_RESIDUE_VECTOR) {
+  const bool default_auto =
+      !solve_mode_set && backend == SOLVE_BACKEND_BRANCH && format != SOLVE_FORMAT_RESIDUE_VECTOR;
+  if (default_auto) {
     solve_mode_auto = true;
     solve_mode_set = true;
   }
@@ -2386,6 +2562,7 @@ int main(int argc, char **argv) {
   bool auto_direct_treewidth_single = false;
   uint32_t *auto_treewidth_order = NULL;
   uint32_t auto_treewidth_order_width = 0;
+  uint64_t auto_treewidth_dp_work = 0;
 
   qsop_backend_stats_sink_t sink = {
       .file = jsonl_file,
@@ -2394,6 +2571,22 @@ int main(int argc, char **argv) {
       .calibrate_backends = calibrate_backends,
   };
   qsop_backend_stats_sink_t *sink_ptr = jsonl_file != NULL ? &sink : NULL;
+  const uint32_t count_max_vars = max_vars;
+  const qsop_branch_solve_options_t count_options = {
+      .heuristic = branch_heuristic,
+      .rw_source = branch_rw_source,
+      .mode = QSOP_SOLVE_MODE_COUNT_TABLE,
+      .policy = branch_policy,
+      .qpf_max_terms = qpf_max_terms,
+      .sink = sink_ptr,
+      .trace = trace_ptr,
+  };
+  qsop_error_t count_error = {0};
+  const bool exact_fallback_enabled =
+      default_auto && !no_exact_fallback && !single_mode_precision_set;
+  const bool measure_fallback =
+      exact_fallback_enabled &&
+      (jsonl_file != NULL || trace_ptr != NULL || format == SOLVE_FORMAT_STATS);
 
   if (solve_mode_auto) {
     if (format == SOLVE_FORMAT_RESIDUE_VECTOR) {
@@ -2406,11 +2599,10 @@ int main(int argc, char **argv) {
       }
       return 2;
     }
-    qsop_error_t count_error = {0};
     if (!calibrate_backends && !branch_single_option_set &&
-        branch_auto_prepare_treewidth_single(qsop, max_vars, max_vars_set, branch_rw_source,
-                                             &branch_policy, &auto_treewidth_order,
-                                             &auto_treewidth_order_width)) {
+        branch_auto_prepare_treewidth_single(
+            qsop, max_vars, max_vars_set, branch_rw_source, &branch_policy, &auto_treewidth_order,
+            &auto_treewidth_order_width, &auto_treewidth_dp_work)) {
       auto_fallback_single_fourier = true;
       auto_direct_treewidth_single = true;
     } else if (!calibrate_backends && branch_auto_count_vector_too_large(qsop)) {
@@ -2430,16 +2622,8 @@ int main(int argc, char **argv) {
         branch_single_fallback = QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY;
       }
     } else if (qsop->r <= UINT32_MAX) {
-      ok = qsop_solve_branch(qsop, max_vars,
-                             &(qsop_branch_solve_options_t){
-                                 .heuristic = branch_heuristic,
-                                 .rw_source = branch_rw_source,
-                                 .mode = QSOP_SOLVE_MODE_COUNT_TABLE,
-                                 .policy = branch_policy,
-                                 .sink = sink_ptr,
-                                 .trace = trace_ptr,
-                             },
-                             &result, &solve_stats, &count_error);
+      ok = qsop_solve_branch(qsop, count_max_vars, &count_options, &result, &solve_stats,
+                             &count_error);
       if (ok) {
         result_ready = true;
         solve_mode = QSOP_SOLVE_MODE_COUNT_TABLE;
@@ -2447,7 +2631,7 @@ int main(int argc, char **argv) {
         if (solve_stats.termination_reason == QSOP_SOLVE_TERMINATION_NONE) {
           solve_stats.termination_reason = QSOP_SOLVE_TERMINATION_OTHER_ERROR;
         }
-        write_run_summary_jsonl(jsonl_file, sink.instance, false, &solve_stats, &count_error);
+        write_run_summary_jsonl(jsonl_file, sink.instance, false, &solve_stats, &count_error, NULL);
         if (jsonl_file != NULL) {
           fclose(jsonl_file);
         }
@@ -2470,6 +2654,7 @@ int main(int argc, char **argv) {
   }
 
   if (single_fourier_mode && !result_ready) {
+    const uint64_t floating_start = measure_fallback ? fallback_now_ns() : 0;
     qsop_amplitude_t amplitude = {0};
     qsop_solve_stats_t amp_stats = {0};
     if (backend == SOLVE_BACKEND_QPF) {
@@ -2634,7 +2819,73 @@ int main(int argc, char **argv) {
                                             &amplitude, &amp_stats, trace_ptr, &error);
     }
     free(auto_treewidth_order);
-    auto_treewidth_order = NULL;
+    exact_fallback_stats_t fallback = {0};
+    if (ok && exact_fallback_enabled && !amplitude_is_exact_zero(&amplitude) &&
+        !qsop_amplitude_certificate_excludes_zero(&amplitude, qsop->norm_h)) {
+      if (measure_fallback) {
+        fallback.floating_ns = fallback_elapsed_ns(floating_start);
+        long double re, im;
+        bool exact;
+        fallback.floating_radius =
+            qsop_amplitude_normalized(&amplitude, qsop->norm_h, &re, &im)
+                ? amplitude_output_radius(&amplitude, qsop->norm_h, re, im, &exact)
+                : amplitude.numeric_error_bound;
+      }
+      const uint64_t exact_start =
+          measure_fallback && count_error.message[0] == '\0' ? fallback_now_ns() : 0;
+      fallback.status = "refused";
+      if (count_error.message[0] != '\0') {
+        fallback.error = count_error;
+      } else if (branch_auto_count_vector_too_large(qsop)) {
+        qsop_set_error(&fallback.error, "count vector exceeds the auto memory limit");
+      } else if (branch_single_delegate_max_memory_mib || rw_memory_budget_bytes ||
+                 branch_single_cache_budget_mib || branch_single_delegate_max_width ||
+                 branch_single_max_fallback_vars || branch_single_max_dp_work ||
+                 branch_single_cutset_max_dp_work || branch_single_max_search_nodes ||
+                 branch_single_max_conditioning_nodes) {
+        qsop_set_error(&fallback.error, "exact retry cannot enforce the requested solve budget");
+      } else {
+        fallback.work_budget = exact_retry_work_budget(qsop, &amp_stats);
+        qsop_work_budget_t budget = {.left = fallback.work_budget};
+        qsop_solve_stats_t exact_stats = {0};
+        qsop_amplitude_t exact_amplitude = {0};
+        const uint64_t scan_work = qsop->r * (32U + 16ULL * (qsop->nvars / 3U + 1U));
+        if (qsop_solve_branch_bounded(qsop, count_max_vars, &count_options, &result, &exact_stats,
+                                      auto_treewidth_dp_work, &budget, &fallback.error) &&
+            qsop_charge_work(&budget, scan_work + 256U * qsop->r) &&
+            result_to_amplitude(result, fourier_target_mode, &exact_amplitude, &fallback.error)) {
+          if (amplitude_is_exact_zero(&exact_amplitude) ||
+              qsop_amplitude_certificate_excludes_zero(&exact_amplitude, result->norm_h)) {
+            fallback.status = "solved";
+          } else if (result_cyclotomic_zero(result, fourier_target_mode, &budget, scan_work)) {
+            exact_amplitude = (qsop_amplitude_t){0};
+            fallback.status = "solved";
+          } else if (!budget.exhausted) {
+            fallback.status = "uncertified";
+            qsop_set_error(&fallback.error, "converted exact counts did not certify the amplitude");
+          }
+        } else if (!budget.exhausted && !branch_auto_refusal_is_safe_fallback(&fallback.error)) {
+          fallback.status = "failed";
+        }
+        fallback.work_charged = fallback.work_budget - budget.left;
+        if (budget.exhausted && fallback.error.message[0] == '\0') {
+          qsop_set_error(&fallback.error, "exact retry exhausted its work budget");
+        }
+        if (strcmp(fallback.status, "solved") == 0) {
+          amplitude = exact_amplitude;
+          amp_stats = exact_stats;
+        } else {
+          qsop_result_free(result);
+          result = NULL;
+        }
+      }
+      if (exact_start != 0) {
+        fallback.exact_ns = fallback_elapsed_ns(exact_start);
+      }
+      if (trace_ptr != NULL) {
+        write_exact_fallback_trace(trace_ptr, &fallback);
+      }
+    }
     amp_stats.simd_kernel = (uint32_t)simd_kernel_from_vtable(simd);
     amp_stats.bitset_kernel = (uint32_t)simd_kernel_from_vtable(simd);
     if (single_mode_precision_set) {
@@ -2643,7 +2894,7 @@ int main(int argc, char **argv) {
     if (!ok && amp_stats.termination_reason == QSOP_SOLVE_TERMINATION_NONE) {
       amp_stats.termination_reason = QSOP_SOLVE_TERMINATION_OTHER_ERROR;
     }
-    write_run_summary_jsonl(jsonl_file, sink.instance, ok, &amp_stats, &error);
+    write_run_summary_jsonl(jsonl_file, sink.instance, ok, &amp_stats, &error, &fallback);
     /* The amplitude is normalized against norm_h below, after the instance is gone. */
     const uint64_t amplitude_norm_h = qsop->norm_h;
     qsop_free(qsop);
@@ -2654,27 +2905,26 @@ int main(int argc, char **argv) {
       print_error(&error, diagnostic_path);
       return 1;
     }
-    if (format == SOLVE_FORMAT_STATS) {
-      ok = write_amplitude_output(stdout, solve_mode_auto ? "auto" : "single-fourier",
-                                  "single-fourier", fourier_target_mode, &amplitude,
-                                  amplitude_norm_h, &error);
-      if (ok) {
-        ok = write_solver_stats(stdout, backend, &amp_stats, solve_mode, false, false,
-                                rankwidth_mode, rankwidth_decomposition_label, treewidth_order,
-                                &error);
+    ok = write_amplitude_output(stdout, solve_mode_auto ? "auto" : "single-fourier",
+                                result != NULL ? "count-table" : "single-fourier",
+                                fourier_target_mode, &amplitude, amplitude_norm_h, &error);
+    if (ok && format == SOLVE_FORMAT_STATS) {
+      if (fallback.status != NULL) {
+        write_exact_fallback_stats(stdout, &fallback);
       }
-      if (!ok) {
-        print_error(&error, "<stdout>");
-        return 1;
+      ok = write_solver_stats(stdout, backend, &amp_stats, solve_mode, false, false, rankwidth_mode,
+                              rankwidth_decomposition_label, treewidth_order, &error);
+      if (ok && result != NULL && include_result) {
+        ok = write_result_stats(stdout, result, &error);
       }
-    } else {
-      ok = write_amplitude_output(stdout, solve_mode_auto ? "auto" : "single-fourier",
-                                  "single-fourier", fourier_target_mode, &amplitude,
-                                  amplitude_norm_h, &error);
-      if (!ok) {
-        print_error(&error, "<stdout>");
-        return 1;
+      if (ok && result != NULL && include_probability) {
+        ok = write_amplitude_probability(stdout, &amplitude, amplitude_norm_h, &error);
       }
+    }
+    qsop_result_free(result);
+    if (!ok) {
+      print_error(&error, "<stdout>");
+      return 1;
     }
     return 0;
   }
@@ -2843,7 +3093,7 @@ int main(int argc, char **argv) {
   if (!ok && solve_stats.termination_reason == QSOP_SOLVE_TERMINATION_NONE) {
     solve_stats.termination_reason = QSOP_SOLVE_TERMINATION_OTHER_ERROR;
   }
-  write_run_summary_jsonl(jsonl_file, sink.instance, ok, &solve_stats, &error);
+  write_run_summary_jsonl(jsonl_file, sink.instance, ok, &solve_stats, &error, NULL);
   qsop_rankwidth_decomposition_free(rankwidth_decomposition);
   qsop_free(qsop);
   if (jsonl_file != NULL) {

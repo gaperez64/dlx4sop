@@ -1523,7 +1523,7 @@ static uint64_t best_extra_estimate_ns(const qsop_instance_t *qsop,
 
 /* The estimates are in nanoseconds. Allow four row words or scalar steps per estimated ns. */
 static qsop_work_budget_t work_budget(uint64_t estimated_ns) {
-  return (qsop_work_budget_t){.left = qsop_saturating_mul_u64(estimated_ns, RW_WORK_PER_NS)};
+  return (qsop_work_budget_t){.left = qsop_saturating_mul_u64(estimated_ns, QSOP_WORK_PER_NS)};
 }
 
 bool rw_decomposition_best_next(const qsop_instance_t *qsop,
@@ -2225,6 +2225,15 @@ bool qsop_rankwidth_decomposition_generate(const qsop_instance_t *qsop,
                                            qsop_rankwidth_decomposition_t **out,
                                            qsop_error_t *error) {
   return qsop_rankwidth_decomposition_generate_options(qsop, generator, NULL, out, error);
+}
+
+bool rw_decomposition_generate_bounded(const qsop_instance_t *qsop,
+                                       qsop_rankwidth_generator_t generator, const uint32_t *order,
+                                       qsop_work_budget_t *budget,
+                                       qsop_rankwidth_decomposition_t **out, qsop_error_t *error) {
+  return order != NULL
+             ? from_order(qsop, order, budget, out, error)
+             : generate_decomposition(qsop, generator, NULL, false, budget, NULL, NULL, out, error);
 }
 
 void qsop_rankwidth_decomposition_free(qsop_rankwidth_decomposition_t *decomposition) {

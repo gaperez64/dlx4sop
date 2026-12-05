@@ -144,6 +144,17 @@ cubic retry. Long double excludes zero and keeps the Strassen product. The
 scalar coverage test checks the radius cap on rank 14, where the optimized
 solve keeps a Strassen product with leaf side 64.
 
+On the EPR k=18 graph, setting the modulus to `2^24`, the constant to
+9172952, and all unary phases to `2^21` except vertex 9 (`2^22`) and vertex
+36 (12584931) gives a Strassen radius of 75.327 in normalized units. The
+center has Euclidean magnitude 53.277 and component magnitudes summing to
+75.345. The corrected test retries with cubic, whose radius of 73.880 still
+includes zero. In 13 alternating GCC release pairs on CPU 4, forced
+tripartite double with crossover 128 took a median 189.6 ms with the
+Euclidean test and 94.3 ms on `3da6bce`, which accepted the Strassen disk.
+The per-join cubic radius uses the current child tables. It cannot determine
+whether recomputing the full tree will produce a disk that excludes zero.
+
 ### Dense QAOA
 
 The `qaoa-complete-*` and `qaoa-dense-*` dispatch families ran in double
@@ -469,3 +480,48 @@ planes alone. BEST reached cut rank 7 in both builds.
 | `left-deep` | long-double | 30.82 (allocation failed) | 5,225,328 | n/a | 28.47 (allocation failed) | 4,983,832 | n/a |
 | `best` | double | 0.01 | 3,616 | yes | 0.01 | 3,068 | yes |
 | `best` | long-double | 0.01 | 3,396 | yes | 0.01 | 3,360 | yes |
+
+### Exact fallback in the default solve mode
+
+The GCC 16.2.1 release build ran one solve at a time on logical CPU 4 of the
+i7-11850H under `timeout 300` and a 6 GiB address-space limit. Runs alternated
+between default options and `--no-exact-fallback`, each with `--stats-jsonl`.
+Wall times are medians, including startup, and RSS is the largest peak across
+seven runs per setting. Dense 34-p2 used one run per setting. EPR k=12 came from
+`controlled-work` and k=20 and k=22 from `controlled-large-work`. The QAOA inputs
+came from `dispatch-families` and the last three inputs from `corpus`.
+
+With fallback disabled, none of the runs had retry work or a retry budget.
+
+| Input | Default wall (ms) | Disabled wall (ms) | Default RSS (KiB) | Disabled RSS (KiB) | Default retry | Work charged / budget | Default certificate |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | --- |
+| EPR k=12 | 1.631 | 1.644 | 3,440 | 3,272 | Solved, 40.5 µs | 176,856 / 2,000,944 | Exact zero |
+| EPR k=20 | 1.573 | 1.556 | 3,280 | 3,376 | Solved, 51.7 µs | 417,720 / 2,001,568 | Exact zero |
+| EPR k=22 | 1.548 | 1.512 | 3,376 | 3,216 | None | 0 / 0 | Disk excludes zero |
+| `qaoa-dense-34-p2-exact` | 52,024 | 50,785 | 552,836 | 552,720 | Prior refusal reused, 0 µs | 0 / 0 | Disk contains zero |
+| `qaoa-complete-30-p2-exact` | 10.648 | 10.656 | 3,464 | 3,568 | None | 0 / 0 | Disk excludes zero |
+| `qaoa-dense-22-p2-exact` | 16.204 | 16.205 | 5,644 | 5,572 | None | 0 / 0 | Disk excludes zero |
+| `alg85__vqe_real_amp_large.approx` | 1.759 | 1.757 | 3,632 | 3,632 | Modulus guard, 1.7 µs | 0 / 0 | Disk contains zero |
+| `mqt2040__su2random_indep_qiskit_24.approx` | 1.891 | 1.911 | 3,632 | 3,632 | Modulus guard, 1.8 µs | 0 / 0 | Disk contains zero |
+| `mqt-easy__grover-v-chain_indep_qiskit_9` | 10.181 | 10.113 | 8,132 | 8,140 | Workspace cap, 2.6 µs | 0 / 3,532,340 | Disk contains zero |
+
+Both EPR zeros lie inside the disabled runs' floating disks. The other seven
+inputs printed byte-identical answers with either setting. Dense 34-p2 kept
+its normalized radius of 158.3 after the count dispatcher refused the
+68-variable component at the default count limit. Wall time varied by 1.24 s
+in that pair, with zero retry work in either run.
+
+The fixed 2,000,000-unit allowance covered the two EPR retries. The
+additional allowance comes from the floating solve's operation counts and
+cost estimate. The 8 MiB forecast cap rejected Grover-v-chain-9 before
+planning.
+
+The 320-variable modulus-256 star refused before either retry width probe,
+with 55,232 of 2,015,324 units charged. Across 31 pairs, the retry took a
+median 8.4 µs. Median wall was 2.417 ms with fallback and 2.523 ms with it
+disabled. Both settings printed the same floating disk.
+
+On the modulus-8 `K₃,₄₅` review input, the exact retry proved zero with
+either rank-width source. `from-treewidth` used 1,400,302 work units.
+`both` used 1,640,044 of 2,009,324, including 239,742 spent on the native
+probe before it ran out of its own allowance.

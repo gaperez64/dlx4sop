@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Smoke tests for --stats-jsonl backend-decision logging (Phase 1)."""
 
+import csv
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+from bench_common import parse_join_trace
 
 
 def make_path_qsop(nvars: int, r: int = 8) -> str:
@@ -192,6 +197,154 @@ def test_jsonl_max_vars_refusal_summary(exe: pathlib.Path, tmpdir: pathlib.Path)
     assert "pass a larger --max-vars" in summary["diagnostic"], summary
 
 
+def test_auto_exact_fallback(exe: pathlib.Path, tmpdir: pathlib.Path) -> None:
+    jsonl_path = tmpdir / "exact-fallback.jsonl"
+
+    def solve(qsop, *args):
+        run = subprocess.run(
+            [str(exe), "--stats-jsonl", str(jsonl_path), *args, "-"],
+            input=qsop, capture_output=True, text=True, check=True, timeout=10,
+        )
+        summary = json.loads(jsonl_path.read_text().splitlines()[-1], parse_float=Decimal)
+        fields = dict(line.split(": ", 1) for line in run.stdout.splitlines())
+        return run, summary, fields
+
+    # EPR triangle with k=12, as in the precision benchmark.
+    epr = "p qsop-sign 8 36 18\nn 24\ncst 0\n"
+    epr += "".join(f"u {i} {(3 * i + 1) % 8}\n" for i in range(36))
+    epr += "".join(f"e {a + i} {b + i}\n" for a, b in ((0, 12), (6, 24), (18, 30))
+                   for i in range(6))
+    cancellation = "p qsop-sign 8 16 1\nn 32\ncst 0\nu 0 4\nu 1 1\ne 1 2\n"
+    for qsop in (epr, cancellation):
+        old, summary, old_fields = solve(qsop, "--no-exact-fallback")
+        assert old_fields["solve_mode_kernel"] == "single-fourier", old_fields
+        assert "exact_fallback" not in summary, summary
+        assert Decimal(old_fields["numeric_error_bound"]) > 0, old_fields
+        run, summary, fields = solve(qsop, "--format", "stats", "--trace", "csv")
+        assert fields["solve_mode_kernel"] == "count-table", fields
+        assert (fields["amplitude_re"], fields["amplitude_im"], fields["numeric_error_bound"]) == (
+            "0", "0", "0")
+        assert summary["exact_fallback"] == fields["exact_fallback"] == "solved", summary
+        assert 0 < summary["exact_fallback_work_charged"] <= summary["exact_fallback_work_budget"]
+        repeat_run, repeat_summary, _ = solve(qsop, "--format", "stats")
+        for key in ("exact_fallback_work_charged", "exact_fallback_work_budget"):
+            assert repeat_summary[key] == summary[key] == int(fields[key]), repeat_run.stdout
+        assert summary["exact_fallback_reason"] == fields["exact_fallback_reason"] == "uncertified"
+        radius = Decimal(old_fields["numeric_error_bound"])
+        assert summary["exact_fallback_floating_radius"] == radius
+        assert Decimal(fields["exact_fallback_floating_radius"]) == radius
+        trace = {row["phase"]: row for row in csv.DictReader(run.stderr.splitlines())}
+        floating = trace["auto.floating_uncertified"]
+        assert int(floating["items"]) == 0
+        assert not parse_join_trace(run.stderr.splitlines(keepends=True))[1], run.stderr
+        assert int(floating["elapsed_ns"]) == summary["exact_fallback_floating_ns"] > 0
+        assert int(trace["auto.exact_fallback_solved"]["elapsed_ns"]) == summary[
+            "exact_fallback_exact_ns"] > 0
+        for option in ("--solve-mode", "--single-mode-precision"):
+            explicit, summary, _ = solve(qsop, option, "auto")
+            assert explicit.stdout == old.stdout and "exact_fallback" not in summary, summary
+
+    certified = cancellation.replace("u 0 4", "u 0 2")
+    run, summary, fields = solve(certified)
+    assert fields["solve_mode_kernel"] == "single-fourier", fields
+    assert "exact_fallback" not in summary, summary
+    assert run.stdout == solve(certified, "--no-exact-fallback")[0].stdout
+
+    # A floating solve can establish exact zero by simplifying an edgeless factor.
+    zero = "p qsop-sign 8 1600 0\nn 3200\ncst 0\nu 0 4\n"
+    run, summary, fields = solve(zero)
+    assert "exact_fallback" not in summary, summary
+    assert fields["numeric_error_bound"] == "0", fields
+    assert run.stdout == solve(zero, "--no-exact-fallback")[0].stdout
+
+    # The count path refuses this component. The simplified floating answer underflows
+    # on normalization, so the CLI would otherwise consider an exact retry.
+    repeat = "p qsop-sign 8 2 1\nn 100000\ncst 1\nu 1 1\ne 0 1\n"
+    run, summary, _ = solve(repeat, "--max-vars", "1")
+    assert summary["exact_fallback"] == "refused", summary
+    assert "refuses a 2-variable component" in summary["exact_fallback_diagnostic"], summary
+    assert summary["exact_fallback_exact_ns"] == 0, summary
+    assert run.stdout == solve(repeat, "--max-vars", "1", "--no-exact-fallback")[0].stdout
+
+    for args in (("--branch-single-delegate-max-memory-mib", "1"),
+                 ("--branch-single-max-search-nodes", "1000"),
+                 ("--branch-single-max-conditioning-nodes", "1000")):
+        run, summary, _ = solve(epr, *args)
+        assert summary["exact_fallback"] == "refused", summary
+        assert "requested solve budget" in summary["exact_fallback_diagnostic"], summary
+        assert run.stdout == solve(epr, *args, "--no-exact-fallback")[0].stdout
+    assert solve(epr, "--branch-single-max-stagnant-levels", "1")[1]["exact_fallback"] == "solved"
+
+    def star(r, n):
+        return (f"p qsop-sign {r} {n} {n - 1}\nn {2 * n}\ncst 0\nu 1 {r // 2}\nu 3 1\n"
+                + "".join(f"e 0 {i}\n" for i in range(1, n)))
+
+    # More than 63 variables uses CRT for the exact counts.
+    _, summary, fields = solve(star(8, 64))
+    assert summary["exact_fallback"] == "solved", summary
+    assert (fields["amplitude_re"], fields["amplitude_im"], fields["numeric_error_bound"]) == (
+        "0", "0", "0")
+
+    bipartite = ("p qsop-sign 8 48 135\nn 96\ncst 0\nu 3 4\nu 5 1\n"
+                 + "".join(f"e {i} {j}\n" for i in range(3) for j in range(3, 48)))
+    primary, primary_summary, _ = solve(bipartite, "--branch-rw-source", "from-treewidth")
+    run, summary, fields = solve(bipartite, "--branch-rw-source", "both", "--trace", "csv")
+    assert primary_summary["exact_fallback"] == summary["exact_fallback"] == "solved"
+    assert run.stdout == primary.stdout
+    assert (fields["amplitude_re"], fields["amplitude_im"], fields["numeric_error_bound"]) == (
+        "0", "0", "0")
+    trace = {row["phase"]: row for row in csv.DictReader(run.stderr.splitlines())}
+    optional_work = int(trace["branch.rankwidth_source_native_budget"]["items"])
+    assert optional_work > 0
+    assert summary["exact_fallback_work_charged"] == (
+        primary_summary["exact_fallback_work_charged"] + optional_work)
+    assert summary["exact_fallback_work_charged"] <= summary["exact_fallback_work_budget"]
+
+    # The 2311-variable star hits the same pre-sanity route as Grover-v-chain-9.
+    for r, n, diagnostic in ((96, 128, "rankwidth planning"), (1024, 16, "workspace cap"),
+                             (2**22, 16, "workspace cap"), (128, 2311, "workspace cap")):
+        qsop = star(r, n)
+        run, summary, _ = solve(qsop, "--trace", "csv")
+        assert summary["exact_fallback"] == "refused", summary
+        assert diagnostic in summary["exact_fallback_diagnostic"], summary
+        assert "branch.root_treewidth_delegate," not in run.stderr, run.stderr
+        assert run.stdout == solve(qsop, "--no-exact-fallback")[0].stdout
+
+    # 4*x*Phi_24(x) after taking opposite-bucket differences.
+    def cyclotomic(scale):
+        return (f"p qsop-sign {24 * scale} 16 4\nn 32\ncst 0\n"
+                + "".join(f"u {i} {p * scale}\n" for i, p in enumerate((12, 1, 7, 9, 9)))
+                + "".join(f"e 0 {i}\n" for i in range(1, 5)))
+
+    for qsop in (cyclotomic(1), cyclotomic(5), cyclotomic(5).replace("cst 0", "cst 1")):
+        _, summary, fields = solve(qsop, "--format", "stats", "--include-probability")
+        assert summary["exact_fallback"] == "solved", summary
+        assert (fields["amplitude_re"], fields["amplitude_im"], fields["numeric_error_bound"],
+                fields["result_probability"]) == ("0", "0", "0", "0"), fields
+
+    # Multiplication by (1 + z) preserves cancellation but the support needs order 120.
+    unsupported = cyclotomic(5) + "u 5 1\n"
+    run, summary, _ = solve(unsupported)
+    assert summary["exact_fallback"] == "uncertified", summary
+    assert run.stdout == solve(unsupported, "--no-exact-fallback")[0].stdout
+
+    phases = (4, 5, 2, 12, 7, 8, 3, 2, 2, 1, 7, 9, 15, 5, 13, 13, 1, 4, 9, 9, 6, 5, 13, 3,
+              14, 2, 5, 4, 15, 1, 14, 11, 13, 5, 13, 5, 4, 3, 5, 5, 11, 14, 12, 14, 14, 15,
+              6, 2, 14, 10, 6, 11)
+    path = ("p qsop-sign 16 52 51\nn 104\ncst 4\n"
+            + "".join(f"u {i} {p}\n" for i, p in enumerate(phases))
+            + "".join(f"e {i} {i + 1}\n" for i in range(51)))
+    _, _, old_fields = solve(path, "--no-exact-fallback")
+    _, summary, fields = solve(path)
+    re, im = (Decimal(old_fields[key]) for key in ("amplitude_re", "amplitude_im"))
+    radius = Decimal(old_fields["numeric_error_bound"]) / 2**52
+    assert (re * re + im * im).sqrt() <= radius < abs(re) + abs(im), old_fields
+    assert summary["exact_fallback"] == "solved", summary
+    _, _, count_fields = solve(path, "--solve-mode", "count-table")
+    for key in ("amplitude_re", "amplitude_im", "numeric_error_bound"):
+        assert fields[key] == count_fields[key], (fields, count_fields)
+
+
 def test_conditioning_diagnostic_and_cutset(exe: pathlib.Path, tmpdir: pathlib.Path) -> None:
     """The deterministic shortlist starts at var 0, and depth-one cutset consumes two children."""
     lines = ["p qsop-sign 8 4 6", "n 8", "cst 1"]
@@ -328,6 +481,7 @@ def main(argv: list[str]) -> None:
         test_jsonl_small_instance_no_delegation(exe, tmpdir)
         test_jsonl_policy_refusal_summary(exe, tmpdir)
         test_jsonl_max_vars_refusal_summary(exe, tmpdir)
+        test_auto_exact_fallback(exe, tmpdir)
         test_conditioning_diagnostic_and_cutset(exe, tmpdir)
         test_jsonl_calibrate_output_unchanged(exe, tmpdir)
         test_jsonl_calibrate_rankwidth_timing(exe, tmpdir)

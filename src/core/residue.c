@@ -340,8 +340,8 @@ bool qsop_crt_reconstruct_decimal(const uint64_t *residues, const uint64_t *prim
   return *out != NULL;
 }
 
-bool qsop_crt_find_primes_for_nvars(uint32_t nvars, uint64_t **out_primes, size_t *out_len,
-                                    qsop_error_t *error) {
+bool qsop_crt_find_primes_bounded(uint32_t nvars, uint64_t **out_primes, size_t *out_len,
+                                  qsop_work_budget_t *budget, qsop_error_t *error) {
   if (out_primes == NULL || out_len == NULL) {
     qsop_set_error(error, "internal error: null CRT prime output");
     return false;
@@ -350,6 +350,9 @@ bool qsop_crt_find_primes_for_nvars(uint32_t nvars, uint64_t **out_primes, size_
   *out_len = 0;
 
   const size_t needed = (size_t)nvars / 63U + 1U;
+  if (!qsop_charge_work(budget, needed)) {
+    return false;
+  }
   uint64_t *primes = calloc(needed, sizeof(*primes));
   if (primes == NULL) {
     qsop_set_error(error, "out of memory while allocating CRT primes");
@@ -360,6 +363,10 @@ bool qsop_crt_find_primes_for_nvars(uint32_t nvars, uint64_t **out_primes, size_
   size_t found = 0;
   for (uint64_t attempts = 0; found < needed && attempts < UINT64_C(10000000);
        attempts++, candidate -= 2U) {
+    if (!qsop_charge_work(budget, 1024U)) {
+      free(primes);
+      return false;
+    }
     if (qsop_mod_is_prime_u64(candidate)) {
       primes[found++] = candidate;
     }
@@ -372,6 +379,11 @@ bool qsop_crt_find_primes_for_nvars(uint32_t nvars, uint64_t **out_primes, size_
   *out_primes = primes;
   *out_len = needed;
   return true;
+}
+
+bool qsop_crt_find_primes_for_nvars(uint32_t nvars, uint64_t **out_primes, size_t *out_len,
+                                    qsop_error_t *error) {
+  return qsop_crt_find_primes_bounded(nvars, out_primes, out_len, NULL, error);
 }
 
 static uint32_t factor_u32(uint32_t value, uint32_t *factors, uint32_t cap) {

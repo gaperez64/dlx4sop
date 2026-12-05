@@ -6,6 +6,7 @@
  * of the code, same as before, but from one source location instead of N hand-kept ones. */
 
 #include "dlx4sop/qsop.h"
+#include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/residue.h"
 
 #include <float.h>
@@ -17,6 +18,14 @@
 
 struct qsop_qpf_scalar;
 void qsop_qpf_scalar_set_zero(struct qsop_qpf_scalar *scalar);
+
+struct qsop_amplitude;
+/* E is an upper bound on the Euclidean error in raw Fourier-sum units. */
+bool qsop_amplitude_certificate_excludes_zero(const struct qsop_amplitude *amp, uint64_t norm_h);
+
+static inline bool qsop_disk_excludes_zero(long double magnitude, long double radius) {
+  return isnormal(magnitude) && radius < magnitude * (1 - 64 * LDBL_EPSILON);
+}
 
 /* Add the cyclic product of two count rows to dst. */
 bool qsop_treewidth_convolve_counts(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
@@ -72,6 +81,26 @@ typedef struct qsop_work_budget {
   bool exhausted;
 } qsop_work_budget_t;
 
+enum { QSOP_WORK_PER_NS = 4U };
+
+bool qsop_solve_branch_bounded(const qsop_instance_t *qsop, uint32_t max_vars,
+                               const qsop_branch_solve_options_t *options, qsop_result_t **out,
+                               qsop_solve_stats_t *stats, uint64_t root_min_fill_dp_work,
+                               qsop_work_budget_t *budget, qsop_error_t *error);
+
+bool qsop_treewidth_order_alloc_bounded(const qsop_instance_t *qsop,
+                                        qsop_treewidth_order_t order_policy, uint32_t **order_out,
+                                        uint32_t *width_out, uint64_t *dp_work_out,
+                                        qsop_work_budget_t *budget, qsop_error_t *error);
+
+bool qsop_solve_treewidth_precomputed_order_bounded(
+    const qsop_instance_t *qsop, uint32_t max_bag_vars, const uint32_t *order, uint32_t order_width,
+    qsop_solve_mode_t mode, qsop_result_t **out, qsop_solve_stats_t *stats,
+    qsop_solve_trace_t *trace, qsop_work_budget_t *budget, qsop_error_t *error);
+
+bool qsop_crt_find_primes_bounded(uint32_t nvars, uint64_t **out_primes, size_t *out_len,
+                                  qsop_work_budget_t *budget, qsop_error_t *error);
+
 static inline bool qsop_charge_work(qsop_work_budget_t *budget, uint64_t work) {
   if (budget == NULL) {
     return true;
@@ -84,9 +113,31 @@ static inline bool qsop_charge_work(qsop_work_budget_t *budget, uint64_t work) {
   return true;
 }
 
+static inline bool qsop_charge_crt_reconstruction(qsop_work_budget_t *budget, uint32_t r,
+                                                  size_t primes) {
+  /* Modular inverses per prime, then limb arithmetic and decimal formatting. */
+  return qsop_charge_work(budget, (uint64_t)r * primes * (1024U + 64U * primes));
+}
+
+bool qsop_prefix_cut_rank_bounded(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
+                                  uint32_t nedges, uint32_t *out_rank, qsop_work_budget_t *budget,
+                                  qsop_error_t *error);
+
 /* On work exhaustion, returns true with a partial order. */
 bool qsop_min_fill_order_bounded(const qsop_instance_t *qsop, qsop_work_budget_t *budget,
                                  uint32_t *order, qsop_error_t *error);
+
+bool qsop_min_fill_eliminate_bounded(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
+                                     uint32_t nedges, qsop_treewidth_order_t tie_break,
+                                     uint32_t width_abort_threshold, uint32_t *order_out,
+                                     uint32_t *width_out, uint64_t *fill_edges_out,
+                                     uint64_t *dp_work_out, bool *width_capped_out,
+                                     qsop_work_budget_t *budget, qsop_error_t *error);
+
+struct qsop_stats;
+bool qsop_compute_stats_with_order_bounded(const qsop_instance_t *qsop, struct qsop_stats *stats,
+                                           uint32_t *order, qsop_work_budget_t *budget,
+                                           qsop_error_t *error);
 
 struct qsop_simd_vtable;
 uint32_t qsop_gf2_rank_bitsets_bounded(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,

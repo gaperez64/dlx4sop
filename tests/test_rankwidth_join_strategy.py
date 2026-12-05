@@ -654,8 +654,23 @@ def check_strassen_epr(sop_solve, tmp, fault_lib):
         re, im, radius = fields(result, 128)
         assert (re, im, radius) == baseline and abs(re) + abs(im) <= radius / 2**16
 
+    tree.write_text(build_decomposition(18))
+    lines = build_epr_triangle(18).splitlines()
+    lines[0] = lines[0].replace("qsop-sign 8", f"qsop-sign {2**24}")
+    lines[2] = "cst 9172952"
+    phases = {9: 4194304, 36: 12584931}
+    for i, line in enumerate(lines):
+        if line.startswith("u "):
+            v = int(line.split()[1])
+            lines[i] = f"u {v} {phases.get(v, 2097152)}"
+    graph = "\n".join(lines) + "\n"
+    baseline = fields(run(0), 0)
+    result = run(128)
+    assert "rankwidth.strassen_certificate_retry,0,128,0\n" in result.stderr
+    re, im, radius = fields(result, 128)
+    assert (re, im, radius) == baseline and re**2 + im**2 < (radius / 2**18)**2
+
     if fault_lib:
-        tree.write_text(build_decomposition(18))
         graph = build_epr_triangle(18)
         clean = run(128)
         assert "rankwidth.single_join.strassen_leaf,70,256,0\n" in clean.stderr

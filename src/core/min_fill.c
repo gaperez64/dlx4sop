@@ -265,13 +265,17 @@ static bool gf2_basis_add(gf2_basis_t *b, uint64_t *row, qsop_error_t *error) {
   return true;
 }
 
-bool qsop_prefix_cut_rank(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
-                          uint32_t nedges, uint32_t *out_rank, qsop_error_t *error) {
+bool qsop_prefix_cut_rank_bounded(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
+                                  uint32_t nedges, uint32_t *out_rank, qsop_work_budget_t *budget,
+                                  qsop_error_t *error) {
   *out_rank = 0;
   if (nvars <= 1U) {
     return true;
   }
   const uint32_t words = (nvars + 63U) / 64U;
+  if (!qsop_charge_work(budget, 32ULL * ((uint64_t)nvars + nedges))) {
+    return false;
+  }
 
   adjlist_t *adj = calloc(nvars, sizeof(*adj));
   uint64_t *row = calloc(words, sizeof(*row));
@@ -295,6 +299,10 @@ bool qsop_prefix_cut_rank(uint32_t nvars, const uint32_t *edge_u, const uint32_t
   uint32_t maxrank = 0;
   for (uint32_t c = 1; c < nvars && ok; c++) {
     const uint32_t leaving = c - 1U;
+    if (!qsop_charge_work(budget, (16ULL + 32ULL * basis.len) * words + 8ULL * adj[leaving].len)) {
+      ok = false;
+      break;
+    }
     /* Delete column `leaving` (the minimum present column): at most one basis vector owns it as
      * its pivot, so clear that bit and re-insert the residual. */
     uint32_t owner = UINT32_MAX;
@@ -348,12 +356,17 @@ bool qsop_prefix_cut_rank(uint32_t nvars, const uint32_t *edge_u, const uint32_t
   return ok;
 }
 
-static bool min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
-                               uint32_t nedges, qsop_treewidth_order_t tie_break,
-                               uint32_t width_abort_threshold, uint32_t *order_out,
-                               uint32_t *width_out, uint64_t *fill_edges_out, uint64_t *dp_work_out,
-                               bool *width_capped_out, qsop_work_budget_t *budget,
-                               qsop_error_t *error) {
+bool qsop_prefix_cut_rank(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
+                          uint32_t nedges, uint32_t *out_rank, qsop_error_t *error) {
+  return qsop_prefix_cut_rank_bounded(nvars, edge_u, edge_v, nedges, out_rank, NULL, error);
+}
+
+bool qsop_min_fill_eliminate_bounded(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
+                                     uint32_t nedges, qsop_treewidth_order_t tie_break,
+                                     uint32_t width_abort_threshold, uint32_t *order_out,
+                                     uint32_t *width_out, uint64_t *fill_edges_out,
+                                     uint64_t *dp_work_out, bool *width_capped_out,
+                                     qsop_work_budget_t *budget, qsop_error_t *error) {
   if (dp_work_out != NULL) {
     *dp_work_out = 0;
   }
@@ -609,14 +622,14 @@ bool qsop_min_fill_eliminate(uint32_t nvars, const uint32_t *edge_u, const uint3
                              uint32_t width_abort_threshold, uint32_t *order_out,
                              uint32_t *width_out, uint64_t *fill_edges_out, uint64_t *dp_work_out,
                              bool *width_capped_out, qsop_error_t *error) {
-  return min_fill_eliminate(nvars, edge_u, edge_v, nedges, tie_break, width_abort_threshold,
-                            order_out, width_out, fill_edges_out, dp_work_out, width_capped_out,
-                            NULL, error);
+  return qsop_min_fill_eliminate_bounded(
+      nvars, edge_u, edge_v, nedges, tie_break, width_abort_threshold, order_out, width_out,
+      fill_edges_out, dp_work_out, width_capped_out, NULL, error);
 }
 
 bool qsop_min_fill_order_bounded(const qsop_instance_t *qsop, qsop_work_budget_t *budget,
                                  uint32_t *order, qsop_error_t *error) {
-  return min_fill_eliminate(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
-                            QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, order, NULL, NULL, NULL,
-                            NULL, budget, error);
+  return qsop_min_fill_eliminate_bounded(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
+                                         QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, order, NULL,
+                                         NULL, NULL, NULL, budget, error);
 }

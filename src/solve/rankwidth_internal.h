@@ -8,6 +8,7 @@
  * an `rw_` prefix added (if it didn't already carry one) where a definition moved to a
  * different translation unit than its callers. */
 
+#include "../core/qsop_internal.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/simd.h"
@@ -397,12 +398,13 @@ static inline uint32_t rw_ctz_u64(uint64_t value) {
 #endif
 }
 
-typedef struct qsop_work_budget qsop_work_budget_t;
-
-enum { RW_WORK_PER_NS = 4U };
+bool rw_decomposition_generate_bounded(const qsop_instance_t *qsop,
+                                       qsop_rankwidth_generator_t generator, const uint32_t *order,
+                                       qsop_work_budget_t *budget,
+                                       qsop_rankwidth_decomposition_t **out, qsop_error_t *error);
 
 static inline uint64_t rw_estimated_ns_for_work(uint64_t work) {
-  return work / RW_WORK_PER_NS + (work % RW_WORK_PER_NS != 0U);
+  return work / QSOP_WORK_PER_NS + (work % QSOP_WORK_PER_NS != 0U);
 }
 
 uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error);

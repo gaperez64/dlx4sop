@@ -14,10 +14,8 @@
 #include "qpf_magic.h"
 #include "trace.h"
 
-#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <math.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -231,17 +229,6 @@ static bool configure_strassen(const qsop_rankwidth_single_mode_options_t *optio
   return true;
 }
 
-static bool rankwidth_certificate_excludes_zero(const qsop_amplitude_t *amp, uint64_t norm_h) {
-  long double re, im;
-  if (!qsop_amplitude_normalized(amp, norm_h, &re, &im) ||
-      (amp->re && !isnormal(re)) || (amp->im && !isnormal(im))) {
-    return false;
-  }
-  const long double norm = ldexpl(fabsl(amp->re) + fabsl(amp->im), amp->scale_exp2);
-  /* Leave room for rounding the norm and for the CLI's normalization and printing. */
-  return isnormal(norm) && amp->numeric_error_bound < norm * (1 - 64 * LDBL_EPSILON);
-}
-
 static bool solve_rankwidth_single_mode(
     const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
     uint32_t max_vars, uint32_t target_mode, const qsop_rankwidth_single_mode_options_t *options,
@@ -323,7 +310,7 @@ static bool solve_rankwidth_single_mode(
       break;
     }
     amplitude.scale_exp2 = scale_exp2;
-    if (!used_strassen || rankwidth_certificate_excludes_zero(&amplitude, qsop->norm_h)) {
+    if (!used_strassen || qsop_amplitude_certificate_excludes_zero(&amplitude, qsop->norm_h)) {
       *out = amplitude;
       break;
     }
