@@ -578,3 +578,103 @@ All 38 runs that completed in both builds had overlapping disks. Their
 combined wall time fell from 52.56 s to 0.210 s. Every solve with a v1.5
 wall time of at least 0.05 s stayed within the 1.5× limit. Count-table
 solves give exact zero for EPR k=12 and k=20.
+
+## Variable relabelling
+
+The family suite contains 178 inputs and the precision ablation contains 19.
+The 12 shared inputs ran once per mode. The `4998edf` release build used GCC
+16.2.1 on an Intel Core i7-11850H. The benchmark ran solves one at a time
+on logical CPU 4, with a 60-second timeout and a 6 GiB address-space cap.
+The benchmark requires a working `RLIMIT_AS`.
+Forced rank-width used double for single-Fourier and a 4,096-variable
+limit for count-table. The test and coverage runs used CPUs 0 to 3
+during part of the ablation sweep.
+
+```sh
+bench=/path/to/tqc-20261201/bench
+scratch=build_scratch/ct8-relabel
+meson setup "$scratch/release" --buildtype=release
+meson compile -C "$scratch/release" -j 4
+taskset -c 4 python3 scripts/bench_relabel.py --build "$scratch/release" \
+    --workdir "$scratch" --timeout 60 --mem-max-gib 6 --seeds 3 \
+    --count-max-vars 4096 --inputs-file "$bench/ablation/inputs.txt" \
+    "$bench/dispatch/dispatch-families"
+```
+
+Each JSON line records one input and mode. The slowdown range divides
+the wall time for each relabelling by the original's. Ratios use pairs
+that both solved. Widths come from the solver's stats when available.
+Wall time includes process startup, which matters for solves that
+finish in a few milliseconds.
+
+The saved timings include startup through GNU `timeout`. The current
+script uses Python's subprocess timeout and preserves whitespace around
+variable tokens. It produces the same relabelled files for these inputs.
+Replaying the solver exit codes and refusal diagnostics left all 2,220
+recorded outcomes unchanged. Every saved successful solve recorded a kernel.
+
+### Precision ablation
+
+Every numbering solved in default mode. Both forced modes solved 18 of
+19 inputs for every numbering. `qaoa-dense-34-p2-exact` ran out of memory
+in both forced modes. In default mode it took 50.89 s in the original order
+and 51.11 to 59.18 s after relabelling. The decomposition width stayed at
+22, and the reported cut-rank rose from 31 to 32 for seeds 2 and 3.
+
+| Input | Forced mode | Original wall | Relabelled / original | Decomposition width |
+| --- | --- | ---: | ---: | --- |
+| `qaoa-complete-30-p2-exact` | Single-Fourier | 2.2 ms | 6.22 to 6.39× | 3 to 7 |
+| `qaoa-dense-22-p2-exact` | Count-table | 247 ms | 1.20 to 1.69× | 20, rising to 21 for seed 2 |
+
+The EPR triangles kept width 1 in both forced modes and every run
+finished within 6 ms. Relabelling also changed the forced width on
+`qaoa-complete-8-p2-exact`, `qaoa-dense-8-p1-exact`,
+`qaoa-dense-8-p2-exact`, and `qaoa-dense-22-p1-exact`. Those runs
+finished within 3 ms.
+
+### Family suite
+
+| Mode | Originals solved (of 178) | Relabellings solved (of 534) | Inputs with any reported width change |
+| --- | ---: | ---: | ---: |
+| Default | 176 | 528 | 5 |
+| Forced single-Fourier | 171 | 513 | 23 |
+| Forced count-table | 154 | 462 | 21 |
+
+Only `qaoa-dense-22-p2-approx` changed outcome with relabelling. Forced
+single-Fourier timed out on the original and seeds 2 and 3. Seed 1 ran
+out of memory after 18 s. The two default-mode timeouts were
+`qaoa-complete-30-p2-approx` and `qaoa-dense-34-p2-approx`, in every
+numbering. Forced count-table refused 23 inputs with moduli above
+`2^32 - 1` and ran out of memory on `qaoa-dense-34-p2-exact` in
+every numbering.
+
+The two exact QAOA cases in the ablation table also belong to the family
+suite. These other inputs had timing shifts of at least 10 ms and a
+factor of 1.5 in either direction.
+
+| Input | Mode | Original wall (s) | Relabelled / original | Decomposition width |
+| --- | --- | ---: | ---: | --- |
+| `mqt-big-qaoa-16` | Single-Fourier | 0.0028 | 106 to 426× | 6 |
+| `qaoa-complete-8-p1-approx` | Single-Fourier | 0.0023 | 53.3 to 138.5× | 8 |
+| `qaoa-regular-8-p2-approx` | Single-Fourier | 0.0022 | 74.4 to 128× | 6 |
+| `qaoa-grid-3-p2-approx` | Single-Fourier | 0.0024 | 101 to 110× | 7 |
+| `qaoa-dense-8-p2-approx` | Single-Fourier | 0.0022 | 56.3 to 106× | 5 |
+| `binary-tree-7-12` | Count-table | 0.142 | 48.1 to 48.6× | 8 to 1 |
+| `qaoa-complete-8-p2-approx` | Single-Fourier | 0.0056 | 28.4 to 29.3× | 12 to 9 |
+| `qaoa-regular-16-p2-approx` | Single-Fourier | 0.079 | 2.80 to 2.89× | 9 |
+| `qaoa-grid-4-p2-approx` | Single-Fourier | 0.081 | 2.77 to 2.84× | 9 |
+| `qaoa-grid-4-p1-approx` | Single-Fourier | 0.193 | 1.46 to 2.82× | 5 |
+| `mqt-big-graphstate-magic-130` | Both forced modes | 1.07 | 0.99 to 2.53× | 3 |
+| `mqt-big-graphstate-magic-64` | Both forced modes | 0.026 | 1.68 to 2.08× | 3 |
+| `binary-tree-2-16` | Default | 0.018 | 1.50 to 1.67× | 2 |
+| `qaoa-regular-16-p1-approx` | Single-Fourier | 0.319 | 0.28 to 1.27× | 5 |
+| `mqt-big-portfolioqaoa-16` | Single-Fourier | 5.93 | 0.63 to 0.79× | 17 |
+| `mqt-big-portfolioqaoa-17` | Single-Fourier | 19.48 | 0.60 to 0.80× | 18 |
+
+Repeating `mqt-big-qaoa-16` gave slowdowns of 104 to 422× at width 6.
+On `binary-tree-7-12`, the same width change in forced single-Fourier
+left every run near 7.1 s. The default mode took 0.97 s in the original
+order and 1.18 to 1.21 s after relabelling, at width 1 throughout.
+The default-mode residual prefix cut-rank on `binary-tree-2-16` rose
+from 3 to 7 for all three seeds. The 115 plain MQT graph states solved
+in every mode and numbering within 3 ms, with identical reported widths.

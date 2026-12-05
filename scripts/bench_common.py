@@ -271,9 +271,9 @@ def refusal_reason(stderr: str) -> str:
     return "other"
 
 
-def run(cmd: list[str], *, stdin: str | None = None, timeout: float | None = None,
-        preexec_fn=None):
-    return subprocess.run(cmd, input=stdin, check=False, capture_output=True, text=True,
+def run(cmd: list[str], *, stdin: str | bytes | None = None, timeout: float | None = None,
+        preexec_fn=None, text: bool = True):
+    return subprocess.run(cmd, input=stdin, check=False, capture_output=True, text=text,
                           timeout=timeout, preexec_fn=preexec_fn)
 
 
