@@ -365,9 +365,15 @@ selected floating-point precision throughout the table operations. For a large
 product the kernel divides the rectangle into square tiles with side equal to
 its smallest dimension. Strassen splits each tile into seven products and
 reuses one scratch buffer across the tiles and GHZ assignments. The existing
-blocked kernel multiplies the leaves.
+blocked kernel multiplies the leaves by default. `-Dblas=enabled` uses
+single-threaded OpenBLAS `cblas_zgemm` for double products whose three
+dimensions are at least 32. The join packs interleaved complex values into
+one buffer, reuses it across GHZ assignments and Strassen leaves, and uses
+the blocked kernel if that buffer does not fit. With an OpenMP build of
+OpenBLAS, the call also sets and restores the caller's OpenMP thread limit.
 
-The default crossover is 128 for double and 64 for long double.
+The default crossover is 128 for double, zero for double in an OpenBLAS
+build, and 64 for long double.
 `--rankwidth-strassen-crossover N` overrides it for one rank-width
 single-Fourier solve. Use zero for cubic or a power of two from 2 to 4096.
 The Meson options `strassen_f64_crossover` and `strassen_long_double_crossover`
@@ -394,9 +400,20 @@ still includes zero.
 Median wall time rose from 94.3 ms to 189.6 ms on that input.
 See the [EPR benchmark](join-benchmarks.md#strassen-crossover).
 
+Each component of a cubic complex dot with inner dimension `k` sums `2k`
+signed real products. In any addition tree, a term goes through at most
+`2k - 1` additions and one product rounding. Fusing a multiply and add
+replaces two roundings with one. `zgemm` uses exact coefficients one and
+zero for the product and incoming output, respectively. Packing is exact.
+The sum of absolute products in either component is bounded by the dot of
+the operand magnitudes. The error fits the cubic allowance of `8 eps` per
+inner index, where `eps` is machine epsilon. Each nonzero rescaled input
+has norm at least one. With at most 22 bits per register, charging one
+minimum normal per real operation also fits that allowance.
+
 For Strassen, let `L` be the actual split depth, `b` the leaf side and `t`
-the number of tiles along the inner dimension. Each scalar term passes through
-at most `D = b + 2 + 6L + (t if t > 1 else 0)` rounded operations. This counts
+the number of tiles along the inner dimension. Each term has a rounding
+budget of `D eps`, where `D = b + 2 + 6L + (t if t > 1 else 0)`. This counts
 the dot product, one input addition per operand and up to four output additions
 per split, and the sum of tiles when needed. Copies are exact.
 
@@ -408,9 +425,11 @@ four norms. The four coefficient matrices have squared Frobenius norms
 `sqrt(56) ||A||_F ||B||_F`, so each split costs at most a factor of eight.
 The same inequality on the tile norms combines the rectangles and GHZ batches.
 
-Writing `eps` for machine epsilon, the relative error along a term is at most
-`2D eps` when `D eps <= 1/2`. Each real and imaginary component of an
+The relative error along a term is at most `2D eps` when `D eps <= 1/2`.
+Each real and imaginary component of an
 unsigned complex product is bounded by the product of the operand magnitudes.
+For a BLAS leaf, at most `2b` rounds at unit roundoff `eps/2` fit within the
+dot product's `b + 2` contribution to `D eps`.
 The code allows `16 eps D 8^L` for their combined contribution. Both products
 use the smaller of the input's sum of absolute components and the square root
 of twice that sum as a Frobenius norm bound. Each stored component has magnitude
@@ -459,6 +478,7 @@ entangled bits at each register. The same prefix covers `p_AB`, `p_AC`,
 For tripartite joins, the `elapsed_ns` column records
 coordinate setup under `coordinates`, normal-form compilation under `compile`,
 basis changes and scaling under `transforms`, and multiplication under `products`.
+`blas_products` counts the complex multiply-adds done by OpenBLAS at that join.
 The `rankwidth.strassen_crossover` event and `rankwidth_strassen_crossover`
 stat report the effective threshold. The `strassen_leaf` event reports the
 leaf side kept at that join. `strassen_bound_limited` reports the forecast

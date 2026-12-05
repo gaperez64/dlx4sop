@@ -377,6 +377,7 @@ def run_tests(sop_solve, tmp, fault_lib):
     check_tripartite_auto_handoff(sop_solve)
     check_strassen_certificates(sop_solve, tmp)
     check_strassen_epr(sop_solve, tmp, fault_lib)
+    check_tripartite_count_table(sop_solve, tmp)
     check_single_join_trace(sop_solve, tmp)
     check_edge_free_certificates(sop_solve)
     check_dense_profile(sop_solve)
@@ -569,6 +570,42 @@ def assert_epr_enclosure(k, edges, unary, re, im, radius):
     assert radius.is_finite() and residual <= radius / 2**k, (re, im, radius, exact_re, exact_im)
 
 
+def check_tripartite_count_table(sop_solve, tmp):
+    k = 14  # The central join multiplies two 128 x 128 matrices.
+    tree = tmp / "epr-count-comparison.rwdec"
+    tree.write_text(build_decomposition(k))
+    lines = build_epr_triangle(k).splitlines()
+    u, v = map(int, lines[-2].split()[1:])
+    cancelled = lines[:]
+    cancelled[3 + u], cancelled[3 + v] = f"u {u} 2", f"u {v} 6"
+
+    def solve(graph, *args):
+        return subprocess.run([sop_solve, "--backend", "rankwidth", *args, "-"],
+                              input="\n".join(graph) + "\n", text=True, capture_output=True,
+                              check=True, timeout=30)
+
+    s = Decimal(1) / Decimal(2).sqrt()
+    for graph in (lines, cancelled):
+        exact = solve(graph, "--solve-mode", "count-table", "--format", "residue-vector").stdout
+        counts = list(map(int, next(line for line in exact.splitlines()
+                                   if line.startswith("counts ")).split()[1:]))
+        a, b, c, d = (counts[i] - counts[i + 4] for i in range(4))
+        exact_re, exact_im = (a + s * (b - d)) / 2**k, (c + s * (b + d)) / 2**k
+        assert (exact_re == exact_im == 0) == (graph is cancelled)
+        args = ("--solve-mode", "single-fourier", "--rankwidth-decomposition", tree,
+                "--rankwidth-single-kernel", "tripartite", "--single-mode-precision", "double",
+                "--rankwidth-strassen-crossover", "0", "--format", "amplitude", "--trace", "csv")
+        result = solve(graph, *args)
+        if os.environ.get("DLX4SOP_TEST_OPENBLAS") == "1":
+            assert f"rankwidth.single_join.blas_products,{4 * k - 2},{128**3},0" in result.stderr
+        assert solve(graph, *args).stdout == result.stdout
+        fields = dict(line.split(": ", 1) for line in result.stdout.splitlines())
+        re, im, radius = (Decimal(fields[key]) for key in
+                          ("amplitude_re", "amplitude_im", "numeric_error_bound"))
+        residual = abs(re - exact_re) + abs(im - exact_im)
+        assert radius.is_finite() and residual <= radius / 2**k, (fields, exact_re, exact_im)
+
+
 def check_strassen_epr(sop_solve, tmp, fault_lib):
     tree = tmp / "epr.rwdec"
     args = [sop_solve, "--backend", "rankwidth", "--solve-mode", "single-fourier",
@@ -618,6 +655,8 @@ def check_strassen_epr(sop_solve, tmp, fault_lib):
     baseline = fields(run(0), 0)
     result = run(128)
     assert "rankwidth.single_join.strassen_leaf,54,64,0\n" in result.stderr
+    if os.environ.get("DLX4SOP_TEST_OPENBLAS") == "1":
+        assert f"rankwidth.single_join.blas_products,54,{7 * 64**3},0" in result.stderr
     assert "rankwidth.strassen_certificate_retry" not in result.stderr
     re, im, radius = fields(result, 128)
     assert radius <= baseline[2] * Decimal("1.0625")

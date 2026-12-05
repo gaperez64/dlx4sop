@@ -24,7 +24,9 @@ option('simd',
        value: 'auto',
        description: 'SIMD kernels to compile in; the best one this CPU supports is selected at run time. "auto" compiles every kernel the compiler can emit for the target')
 
-option('strassen_f64_crossover', type: 'integer', min: 0, max: 4096, value: 128,
-       description: 'First Strassen tile size for double. Zero uses cubic products.')
+option('strassen_f64_crossover', type: 'integer', min: -1, max: 4096, value: -1,
+       description: 'First Strassen tile size for double. Zero uses cubic products. -1 selects the build default.')
 option('strassen_long_double_crossover', type: 'integer', min: 0, max: 4096, value: 64,
        description: 'First Strassen tile size for long double. Zero uses cubic products.')
+option('blas', type: 'feature', value: 'disabled',
+       description: 'Use single-threaded OpenBLAS for double-precision tripartite products')

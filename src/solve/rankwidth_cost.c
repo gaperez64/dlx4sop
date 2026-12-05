@@ -312,12 +312,23 @@ void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
   uint64_t bytes = UINT64_C(32768) + 20U * square;
   size_t leaf = 0, scratch = 0;
   uint64_t product_ns = 0;
+  bool use_blas = false;
   if (profile) {
     const uint64_t products = pow2_saturating(
         profile->p_ab + profile->p_ac + profile->p_bc + profile->g);
     const size_t inner = (size_t)1 << profile->p_ab;
     const size_t side =
         rw_strassen_side((size_t)1 << profile->p_ac, inner, (size_t)1 << profile->p_bc);
+#ifdef HAVE_OPENBLAS
+    if (precision == QSOP_RANKWIDTH_SINGLE_PRECISION_F64 && bytes <= limit) {
+      const size_t blas_bytes = rw_tripartite_blas_workspace((size_t)1 << profile->p_ac, inner,
+                                                           (size_t)1 << profile->p_bc);
+      if (blas_bytes && blas_bytes <= limit - bytes) {
+        bytes += blas_bytes;
+        use_blas = true;
+      }
+    }
+#endif
     product_ns = rw_tripartite_product_ns(side, inner, products, 0, precision);
     /* A rejected product adds a full cubic product. AUTO uses cubic directly. */
     if (force && crossover >= 2 && bytes <= limit) {
@@ -353,6 +364,7 @@ void rw_consider_tripartite(rw_single_join_forecast_t *forecast,
     forecast->selected_ns = ns;
     forecast->selected_workspace_bytes = bytes;
     forecast->strassen_leaf = leaf;
+    forecast->use_blas = use_blas;
     forecast->feasible = feasible;
   }
 }

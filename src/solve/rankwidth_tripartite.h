@@ -27,8 +27,13 @@ typedef struct rw_tripartite {
   size_t ngates;
   size_t strassen_leaf; /* Zero selects cubic. Otherwise split while the tile exceeds this. */
   long double strassen_radius; /* Zero skips the check against the computed output norm. */
+  bool use_blas;
+  uint64_t blas_ops;
 } rw_tripartite_t;
 
+#ifdef HAVE_OPENBLAS
+size_t rw_tripartite_blas_workspace(size_t rows, size_t inner, size_t cols);
+#endif
 size_t rw_strassen_side(size_t rows, size_t inner, size_t cols);
 size_t rw_strassen_workspace(size_t side, size_t inner, size_t leaf, size_t value_size);
 long double rw_strassen_error_factor(size_t side, size_t inner, size_t leaf, long double eps);

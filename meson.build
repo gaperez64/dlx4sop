@@ -10,15 +10,45 @@ inc = include_directories('include')
 cli_inc = include_directories('src/cli')
 m_dep = cc.find_library('m', required: false)
 threads_dep = dependency('threads')
+blas_dep = dependency('openblas', required: get_option('blas'))
+blas_deps = []
+if blas_dep.found()
+  blas_deps = [blas_dep, threads_dep]
+  add_project_arguments('-DHAVE_OPENBLAS', language: 'c')
+  blas_openmp = true
+  if meson.can_run_host_binaries()
+    blas_probe = cc.run('''
+      extern int openblas_get_parallel(void);
+      int main(void) { return openblas_get_parallel(); }
+    ''', dependencies: blas_dep, name: 'OpenBLAS threading model')
+    if not blas_probe.compiled() or blas_probe.returncode() not in [0, 1, 2]
+      error('Cannot determine the OpenBLAS threading model')
+    endif
+    blas_openmp = blas_probe.returncode() == 2
+  endif
+  if blas_openmp
+    blas_omp_dep = dependency('openmp', required: meson.can_run_host_binaries())
+    if blas_omp_dep.found()
+      blas_deps += blas_omp_dep
+      add_project_arguments('-DHAVE_BLAS_OPENMP', language: 'c')
+    endif
+  endif
+endif
 simd_option = get_option('simd')
-foreach name : ['strassen_f64_crossover', 'strassen_long_double_crossover']
-  if get_option(name) not in [0, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
+strassen_f64_crossover = get_option('strassen_f64_crossover')
+if strassen_f64_crossover == -1
+  strassen_f64_crossover = blas_dep.found() ? 0 : 128
+endif
+strassen_long_double_crossover = get_option('strassen_long_double_crossover')
+foreach name, value : {'strassen_f64_crossover': strassen_f64_crossover,
+                       'strassen_long_double_crossover': strassen_long_double_crossover}
+  if value not in [0, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
     error(name + ' must be 0 or a power of two from 2 to 4096')
   endif
 endforeach
 add_project_arguments(
-  '-DRW_STRASSEN_F64_CROSSOVER=' + get_option('strassen_f64_crossover').to_string(),
-  '-DRW_STRASSEN_LONG_DOUBLE_CROSSOVER=' + get_option('strassen_long_double_crossover').to_string(),
+  '-DRW_STRASSEN_F64_CROSSOVER=' + strassen_f64_crossover.to_string(),
+  '-DRW_STRASSEN_LONG_DOUBLE_CROSSOVER=' + strassen_long_double_crossover.to_string(),
   language: 'c',
 )
 
@@ -191,13 +221,14 @@ dlx4sop_core = static_library(
   'dlx4sop_core',
   dlx4sop_core_sources,
   include_directories: inc,
+  dependencies: blas_deps,
 )
 
 dlx4sop_core_dep = declare_dependency(
   include_directories: inc,
   link_with: dlx4sop_core,
   link_whole: simd_link_whole,
-  dependencies: m_dep,
+  dependencies: [m_dep] + blas_deps,
 )
 
 version_h = vcs_tag(
@@ -793,7 +824,8 @@ if python3.found()
       sop_solve.full_path(),
     ] + dispatch_fault,
     depends: [sop_solve] + dispatch_fault,
-    env: ['DLX4SOP_TEST_LDBL_DECIMAL_DIG=' + cc.get_define('LDBL_DECIMAL_DIG', prefix: '#include <float.h>')],
+    env: ['DLX4SOP_TEST_LDBL_DECIMAL_DIG=' + cc.get_define('LDBL_DECIMAL_DIG', prefix: '#include <float.h>'),
+          'DLX4SOP_TEST_OPENBLAS=' + (blas_dep.found() ? '1' : '0')],
     timeout: 120,
   )
   test(

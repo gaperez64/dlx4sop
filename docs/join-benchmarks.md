@@ -194,6 +194,130 @@ sums the product phases completed before the deadline.
 Five alternating repeats of `qaoa-dense-22-p2-exact` with crossovers 0 and
 64 gave median product times of 1.02 and 1.00 ms. Both settings chose cubic.
 
+## OpenBLAS zgemm
+
+GCC 16.2.1 release builds ran on logical CPU 4 of the i7-11850H. The
+native build used AVX-512. OpenBLAS 0.3.29 used its serial SkylakeX kernel.
+The product timer includes packing and unpacking the solver's split real
+and imaginary planes. To run one comparison with OpenBLAS installed:
+
+```sh
+meson setup "$work/blas" --buildtype release -Dblas=enabled
+meson compile -C "$work/blas" -j 4 bench-tripartite sop-solve
+taskset -c 4 timeout 300 "$work/blas/bench-tripartite" double 9 0 5
+taskset -c 4 timeout 300 "$work/blas/bench-tripartite" double 9 512 5
+```
+
+Square product medians in milliseconds. Each setting ran in three processes
+in alternating order. Sides up to 256 used four timed iterations after one
+warm-up, 512 and 1024 used two, and 2048 and 4096 used one cold iteration.
+Native Strassen used leaf 64 where possible and one split on smaller sides.
+BLAS Strassen tried one to three splits with leaves of at least 32.
+
+| Side | Native cubic | Native Strassen | `zgemm` | Fastest BLAS Strassen (leaf) |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.007781 | 0.01030 | 0.005943 | — |
+| 64 | 0.06195 | 0.06876 | 0.03882 | 0.06018 (32) |
+| 128 | 0.5029 | 0.4943 | 0.2831 | 0.3510 (64) |
+| 256 | 5.102 | 3.953 | 2.171 | 2.413 (128) |
+| 512 | 46.80 | 29.98 | 18.45 | 18.00 (256) |
+| 1024 | 386.8 | 227.2 | 145.8 | 142.9 (256) |
+| 2048 | 3391 | 1722 | 1145 | 1113 (1024) |
+| 4096 | 29956 | 12563 | 9008 | 8206 (1024) |
+
+Cubic `zgemm` beat native cubic by 1.31–3.33× and native Strassen by
+1.39–1.82×. With BLAS leaves, the first winning Strassen crossover was
+512. At that size the three runs took 18.00–18.02 ms with one split and
+18.42–18.46 ms with cubic BLAS. At 4096, a leaf of 1024 saved 8.9%.
+
+### End-to-end solves
+
+Each solve ran alone on CPU 4 under `timeout 300` and `ulimit -v 6291456`.
+All runs forced double-precision rank-width single-Fourier and tripartite
+joins. The EPR inputs and fixed trees came from `scripts/bench_twist_join.py`.
+Each EPR setting ran three times in alternating order.
+
+Cells list median wall seconds, product seconds and peak RSS in MiB.
+
+| EPR rank | Native cubic | Native crossover 128 | BLAS cubic | BLAS crossover 128 |
+| ---: | ---: | ---: | ---: | ---: |
+| 18 | 0.091 / 0.057 / 15.3 | 0.083 / 0.049 / 18.3 | 0.065 / 0.028 / 31.8 | 0.064 / 0.027 / 24.8 |
+| 20 | 0.607 / 0.443 / 51.2 | 0.988 / 0.806 / 63.2 | 0.351 / 0.184 / 104.9 | 0.515 / 0.334 / 105.1 |
+| 22 | 5.641 / 3.621 / 195.2 | 10.777 / 6.738 / 243.2 | 3.329 / 1.292 / 394.8 | 6.632 / 2.545 / 395.5 |
+
+At ranks 20 and 22 both builds at crossover 128 retried with cubic. The
+cubic disk widths were 13.2, 331 and 8.31e3 in rank order, with the same
+widths on both builds. At rank 18 the split stayed and gave width 13.8.
+All 36 EPR runs enclosed the exact rank-width count-table amplitude. Each
+setting printed an identical center and radius on all three runs.
+
+Each of the 43 QAOA inputs in `dispatch/dispatch-families` ran once per
+build with `--rankwidth-generate best --max-vars 2048`. Both builds
+completed 37 and hit the same six BEST memory limits. The completed solves
+took 159.84 s native and 183.40 s with BLAS, mostly on dense 22-p2-approx.
+The other 36 took 3.73 s and 3.80 s in total. The two builds printed the same
+amplitude and radius on 35 inputs. The disks overlapped on the other two.
+
+<details>
+<summary>QAOA timings by input</summary>
+
+Each cell lists native crossover 128 followed by BLAS cubic. A dash marks
+a BEST memory limit.
+
+| Input | Wall (s) | Product (ms) |
+| --- | ---: | ---: |
+| `mqt-big-portfolioqaoa-16` | 0.295 / 0.295 | 24.921 / 24.912 |
+| `mqt-big-portfolioqaoa-17` | 0.599 / 0.604 | 54.999 / 55.364 |
+| `mqt-big-qaoa-16` | 0.004 / 0.006 | 0.010 / 0.010 |
+| `qaoa-complete-22-p1-approx` | 2.012 / 2.013 | 156.996 / 148.462 |
+| `qaoa-complete-22-p1-exact` | 0.003 / 0.004 | 0.001 / 0.001 |
+| `qaoa-complete-22-p2-approx` | 0.087 / 0.087 | — |
+| `qaoa-complete-22-p2-exact` | 0.007 / 0.008 | 0.006 / 0.006 |
+| `qaoa-complete-30-p1-approx` | 0.068 / 0.067 | — |
+| `qaoa-complete-30-p1-exact` | 0.002 / 0.003 | 0.001 / 0.001 |
+| `qaoa-complete-30-p2-approx` | 0.368 / 0.372 | — |
+| `qaoa-complete-30-p2-exact` | 0.015 / 0.017 | 0.008 / 0.008 |
+| `qaoa-complete-8-p1-approx` | 0.003 / 0.004 | 0.007 / 0.007 |
+| `qaoa-complete-8-p1-exact` | 0.002 / 0.003 | <0.001 / <0.001 |
+| `qaoa-complete-8-p2-approx` | 0.005 / 0.007 | 0.019 / 0.020 |
+| `qaoa-complete-8-p2-exact` | 0.002 / 0.004 | 0.002 / 0.002 |
+| `qaoa-dense-22-p1-approx` | 0.480 / 0.481 | 0.364 / 0.383 |
+| `qaoa-dense-22-p1-exact` | 0.003 / 0.004 | 0.003 / 0.003 |
+| `qaoa-dense-22-p2-approx` | 156.113 / 179.604 | 9302.272 / 9967.866 |
+| `qaoa-dense-22-p2-exact` | 0.018 / 0.020 | 1.145 / 1.048 |
+| `qaoa-dense-34-p1-approx` | 0.058 / 0.060 | — |
+| `qaoa-dense-34-p1-exact` | 0.008 / 0.010 | 0.080 / 0.157 |
+| `qaoa-dense-34-p2-approx` | 0.179 / 0.181 | — |
+| `qaoa-dense-34-p2-exact` | 0.051 / 0.053 | — |
+| `qaoa-dense-8-p1-approx` | 0.003 / 0.005 | 0.003 / 0.003 |
+| `qaoa-dense-8-p1-exact` | 0.002 / 0.005 | 0.001 / 0.001 |
+| `qaoa-dense-8-p2-approx` | 0.004 / 0.006 | 0.007 / 0.007 |
+| `qaoa-dense-8-p2-exact` | 0.003 / 0.005 | 0.002 / 0.002 |
+| `qaoa-grid-3-p1-approx` | 0.003 / 0.005 | 0.004 / 0.004 |
+| `qaoa-grid-3-p1-exact` | 0.003 / 0.005 | 0.001 / 0.001 |
+| `qaoa-grid-3-p2-approx` | 0.004 / 0.006 | 0.064 / 0.009 |
+| `qaoa-grid-3-p2-exact` | 0.003 / 0.005 | 0.002 / 0.003 |
+| `qaoa-grid-4-p1-approx` | 0.012 / 0.014 | 0.008 / 0.008 |
+| `qaoa-grid-4-p1-exact` | 0.003 / 0.005 | 0.002 / 0.002 |
+| `qaoa-grid-4-p2-approx` | 0.096 / 0.098 | 0.021 / 0.021 |
+| `qaoa-grid-4-p2-exact` | 0.006 / 0.008 | 0.010 / 0.013 |
+| `qaoa-regular-16-p1-approx` | 0.013 / 0.015 | 0.007 / 0.007 |
+| `qaoa-regular-16-p1-exact` | 0.003 / 0.005 | 0.002 / 0.003 |
+| `qaoa-regular-16-p2-approx` | 0.094 / 0.096 | 0.022 / 0.020 |
+| `qaoa-regular-16-p2-exact` | 0.009 / 0.011 | 0.006 / 0.006 |
+| `qaoa-regular-8-p1-approx` | 0.003 / 0.005 | 0.003 / 0.003 |
+| `qaoa-regular-8-p1-exact` | 0.003 / 0.005 | 0.001 / 0.001 |
+| `qaoa-regular-8-p2-approx` | 0.004 / 0.006 | 0.038 / 0.038 |
+| `qaoa-regular-8-p2-exact` | 0.003 / 0.006 | 0.002 / 0.003 |
+
+</details>
+
+Keep OpenBLAS opt-in with `-Dblas=enabled`. It pays off on large double
+products, with a higher memory peak for the interleaved buffers. The BLAS
+build defaults to a double crossover of zero because the square-kernel
+gain from Strassen is small and the EPR retries cost a full extra pass.
+The planner uses the native product timing model for both builds.
+
 ## Exact count-table profile
 
 The measured count-table routes have no dense product large enough for

@@ -6,6 +6,14 @@
 #define SIMD_ARGS
 #endif
 
+#ifdef TRIPARTITE_BLAS
+#define BLAS_PARAMS , double *blas
+#define BLAS_ARGS , blas
+#else
+#define BLAS_PARAMS
+#define BLAS_ARGS
+#endif
+
 #include "rankwidth_strassen.inc"
 
 static void TYPED(tripartite_gate)(rw_tripartite_gate_t gate, size_t n, REAL *restrict re,
@@ -130,6 +138,11 @@ uint64_t TYPED(rw_tripartite_contract)(rw_tripartite_t *plan, REAL *restrict ar,
   if (bytes && !work) {
     return 0;
   }
+#ifdef TRIPARTITE_BLAS
+  const size_t blas_bytes = plan->use_blas ? rw_tripartite_blas_workspace(rows, inner, cols) : 0;
+  double *blas = blas_bytes ? malloc(blas_bytes) : NULL;
+  plan->blas_ops = 0;
+#endif
   if (product_ns) {
     *product_ns = qsop_trace_elapsed_ns(start);
   }
@@ -154,11 +167,20 @@ uint64_t TYPED(rw_tripartite_contract)(rw_tripartite_t *plan, REAL *restrict ar,
         TYPED(strassen_tiles)(rows, inner, cols, side, plan->strassen_leaf,
                               (TYPED(strassen_matrix)){ar + a, ai + a, inner},
                               (TYPED(strassen_matrix)){br + b, bi + b, cols},
-                              (TYPED(strassen_matrix)){cr + c, ci + c, cols}, work SIMD_ARGS);
+                              (TYPED(strassen_matrix)){cr + c, ci + c, cols}, work SIMD_ARGS
+                                  BLAS_ARGS);
       }
       for (size_t n = side; n > plan->strassen_leaf; n /= 2) {
         product_ops = (product_ops / 8) * 7;
       }
+#ifdef TRIPARTITE_BLAS
+    } else if (blas) {
+      for (size_t g = 0; g < batches; g++) {
+        const size_t a = g * rows * inner, b = g * inner * cols, c = g * rows * cols;
+        tripartite_zgemm(rows, inner, cols, ar + a, ai + a, br + b, bi + b, cr + c, ci + c,
+                        blas);
+      }
+#endif
     } else if (cols == 1) {
       TYPED(tripartite_product_column)(batches, rows, inner, ar, ai, br, bi, cr, ci);
     } else {
@@ -173,6 +195,11 @@ uint64_t TYPED(rw_tripartite_contract)(rw_tripartite_t *plan, REAL *restrict ar,
       TYPED(tripartite_product)(batches, rows, inner, cols, ar, ai, br, bi, cr, ci);
 #endif
     }
+#ifdef TRIPARTITE_BLAS
+    if (blas && (!work || plan->strassen_leaf >= TRIPARTITE_BLAS_MIN_SIDE)) {
+      plan->blas_ops += product_ops;
+    }
+#endif
     free(work);
     work = NULL;
     ops += product_ops;
@@ -205,6 +232,9 @@ uint64_t TYPED(rw_tripartite_contract)(rw_tripartite_t *plan, REAL *restrict ar,
     }
     plan->strassen_leaf = 0;
   }
+#ifdef TRIPARTITE_BLAS
+  free(blas);
+#endif
   if (transform_ns) {
     *transform_ns += qsop_trace_elapsed_ns(start);
   }
@@ -213,3 +243,5 @@ uint64_t TYPED(rw_tripartite_contract)(rw_tripartite_t *plan, REAL *restrict ar,
 
 #undef SIMD_ARGS
 #undef SIMD_PARAMS
+#undef BLAS_ARGS
+#undef BLAS_PARAMS

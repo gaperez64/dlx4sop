@@ -348,6 +348,7 @@ typedef struct rw_single_join_forecast {
   uint64_t twist_workspace_bytes;
   uint64_t selected_workspace_bytes;
   size_t strassen_leaf;
+  bool use_blas;
   uint64_t dense_pairs;
   uint64_t twist_ops;
   uint64_t left_entries;

@@ -46,8 +46,14 @@ static void TYPED(strassen_combine)(size_t n, TYPED(strassen_matrix) dst, TYPED(
 
 static void TYPED(strassen_split)(size_t n, size_t leaf, TYPED(strassen_matrix) a,
                                   TYPED(strassen_matrix) b, TYPED(strassen_matrix) c,
-                                  REAL *work SIMD_PARAMS) {
+                                  REAL *work SIMD_PARAMS BLAS_PARAMS) {
   if (n <= leaf) {
+#ifdef TRIPARTITE_BLAS
+    if (blas && n >= TRIPARTITE_BLAS_MIN_SIDE) {
+      tripartite_zgemm(n, n, n, a.re, a.im, b.re, b.im, c.re, c.im, blas);
+      return;
+    }
+#endif
     memset(c.re, 0, 2 * n * n * sizeof(REAL));
 #ifdef TRIPARTITE_SIMD
     simd->tripartite_product_f64(1, n, n, n, a.re, a.im, b.re, b.im, c.re, c.im);
@@ -72,7 +78,7 @@ static void TYPED(strassen_split)(size_t n, size_t leaf, TYPED(strassen_matrix) 
     if (h > leaf) {
       memset(p.re, 0, cells * sizeof(REAL));
     }
-    TYPED(strassen_split)(h, leaf, x, y, p, work + 3 * cells SIMD_ARGS);
+    TYPED(strassen_split)(h, leaf, x, y, p, work + 3 * cells SIMD_ARGS BLAS_ARGS);
     const int first = strassen_terms[m].c, second = strassen_terms[m].dc;
     TYPED(strassen_matrix) out = TYPED(strassen_quad)(c, h, first);
     TYPED(strassen_combine)(h, out, out, p, first);
@@ -85,19 +91,19 @@ static void TYPED(strassen_split)(size_t n, size_t leaf, TYPED(strassen_matrix) 
 
 static void TYPED(strassen_tiles)(size_t rows, size_t inner, size_t cols, size_t n, size_t leaf,
                                   TYPED(strassen_matrix) a, TYPED(strassen_matrix) b,
-                                  TYPED(strassen_matrix) c, REAL *work SIMD_PARAMS) {
+                                  TYPED(strassen_matrix) c, REAL *work SIMD_PARAMS BLAS_PARAMS) {
   for (size_t i = 0; i < rows; i += n) {
     for (size_t j = 0; j < cols; j += n) {
       const TYPED(strassen_matrix) out = TYPED(strassen_at)(c, i, j);
       if (inner == n) {
         TYPED(strassen_split)(n, leaf, TYPED(strassen_at)(a, i, 0), TYPED(strassen_at)(b, 0, j),
-                              out, work SIMD_ARGS);
+                              out, work SIMD_ARGS BLAS_ARGS);
       } else {
         const TYPED(strassen_matrix) p = TYPED(strassen_packed)(work, n);
         for (size_t k = 0; k < inner; k += n) {
           memset(p.re, 0, 2 * n * n * sizeof(REAL));
           TYPED(strassen_split)(n, leaf, TYPED(strassen_at)(a, i, k), TYPED(strassen_at)(b, k, j),
-                                p, work + 2 * n * n SIMD_ARGS);
+                                p, work + 2 * n * n SIMD_ARGS BLAS_ARGS);
           TYPED(strassen_combine)(n, out, out, p, 1);
         }
       }

@@ -887,6 +887,7 @@ static bool select_single_join(
       bool compiled = rw_tripartite_compile(a, b, c, coords->pleft, coords->pright, brows,
                                             &tripartite->form, plan_error);
       tripartite->form.strassen_leaf = forecast->strassen_leaf;
+      tripartite->form.use_blas = forecast->use_blas;
       tripartite->compile_ns = measure ? qsop_trace_elapsed_ns(compile_start) : 0;
       if (!compiled ||
           !register_single_parent(coords, left, right, out, out64, pool, outside, scratch_sig,
@@ -1044,7 +1045,7 @@ static bool solve_tripartite_join(rw_tripartite_join_t *join, const rw_single_sh
     if (ops && stats) {
       qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_vectorized_ops, vectorized_ops);
       qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_scalar_fallback_ops,
-                             ops - vectorized_ops);
+                             ops - vectorized_ops - form->blas_ops);
     }
   } else {
     ops =
@@ -1071,6 +1072,9 @@ static bool solve_tripartite_join(rw_tripartite_join_t *join, const rw_single_sh
   qsop_trace_emit(trace, "rankwidth.single_join.transforms", node_id, a + b + c, transform_ns);
   qsop_trace_emit(trace, "rankwidth.single_join.products", node_id, (uint64_t)1 << join->form.g,
                   product_ns);
+  if (form->blas_ops) {
+    qsop_trace_emit(trace, "rankwidth.single_join.blas_products", node_id, form->blas_ops, 0);
+  }
   if (form->strassen_leaf) {
     *used_strassen = true;
     qsop_trace_emit(trace, "rankwidth.single_join.strassen_leaf", node_id, form->strassen_leaf, 0);

@@ -32,6 +32,9 @@ int main(int argc, char **argv) {
       .dim = {dim + inner_dim, dim + inner_dim, 2 * dim},
       .p_ab = inner_dim, .p_ac = dim, .p_bc = dim, .gamma_re = 1};
   const bool f64 = !strcmp(argv[1], "double");
+#ifdef HAVE_OPENBLAS
+  plan.use_blas = f64;
+#endif
   const size_t elem_size = f64 ? sizeof(double) : sizeof(long double);
   const qsop_simd_vtable_t *simd = qsop_simd_resolve(QSOP_SIMD_KERNEL_AUTO);
   int status = EXIT_FAILURE;
