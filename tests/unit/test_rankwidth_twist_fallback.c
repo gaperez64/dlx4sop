@@ -6,7 +6,7 @@
 #include <string.h>
 
 enum { BASIS_NVARS = 73 };
-enum failure { NONE, BASIS, REACHABILITY, PARENT, TRIPARTITE_PARENT };
+enum failure { NONE, BASIS, REACHABILITY, PARENT, HASHED_PARENT, BEFORE_PARENT, TRIPARTITE_PARENT };
 static enum failure injection;
 static unsigned failures;
 static bool building_lookups;
@@ -14,8 +14,7 @@ static size_t lookup_bytes;
 static size_t reach_bytes;
 static size_t parent_capacity;
 static size_t tripartite_parent_bytes;
-static bool expanding_tripartite_child;
-static unsigned partial_parents;
+static unsigned expansion_allocations;
 
 void *__real_calloc(size_t count, size_t size);
 void *__wrap_calloc(size_t count, size_t size);
@@ -25,15 +24,8 @@ void *__wrap_calloc(size_t count, size_t size) {
     failures++;
     return NULL;
   }
-  if (parent_capacity && count == parent_capacity && size == sizeof(uint32_t)) {
-    partial_parents += parent_capacity > 8; /* The previous half of the table is populated. */
+  if (parent_capacity && count == parent_capacity && size == sizeof(uint64_t)) {
     parent_capacity = 0;
-    failures++;
-    return NULL;
-  }
-  if (expanding_tripartite_child && count == 4096 && size == sizeof(uint64_t)) {
-    /* Node 42 grows the signature pool after reconstructing 122 child rows. */
-    expanding_tripartite_child = false;
     failures++;
     return NULL;
   }
@@ -43,6 +35,11 @@ void *__wrap_calloc(size_t count, size_t size) {
 void *__real_malloc(size_t size);
 void *__wrap_malloc(size_t size);
 void *__wrap_malloc(size_t size) {
+  if (expansion_allocations && size == 512 * sizeof(uint64_t) && --expansion_allocations == 0) {
+    /* Node 42 expands a rank-nine child, allocating witnesses and then signatures. */
+    failures++;
+    return NULL;
+  }
   if (building_lookups) {
     lookup_bytes += size;
   }
@@ -61,23 +58,50 @@ void *__wrap_malloc(size_t size) {
 
 typeof(rw_twist_plan_build) __real_rw_twist_plan_build;
 typeof(rw_twist_plan_build) __wrap_rw_twist_plan_build;
-rw_twist_feasibility_t
-__wrap_rw_twist_plan_build(uint32_t nvars, const uint64_t *adj, const rw_signature_pool_t *pool,
-                           const uint32_t *lsigs, size_t llen, const uint32_t *rsigs, size_t rlen,
-                           const uint64_t *left, const uint64_t *right, const uint64_t *outside,
-                           size_t words, bool want_twist, uint32_t max_dim, rw_twist_plan_t *plan,
-                           qsop_error_t *error) {
+rw_twist_feasibility_t __wrap_rw_twist_plan_build(uint32_t nvars, const uint64_t *adj,
+                                                  rw_signature_view_t lsigs, size_t llen,
+                                                  rw_signature_view_t rsigs, size_t rlen,
+                                                  const uint64_t *left, const uint64_t *right,
+                                                  const uint64_t *outside, size_t words,
+                                                  bool want_twist, uint32_t max_dim,
+                                                  rw_twist_plan_t *plan, qsop_error_t *error) {
   rw_twist_feasibility_t status =
-      __real_rw_twist_plan_build(nvars, adj, pool, lsigs, llen, rsigs, rlen, left, right, outside,
-                                 words, want_twist, max_dim, plan, error);
-  if (injection == REACHABILITY && status == RW_TWIST_FEASIBLE) {
+      __real_rw_twist_plan_build(nvars, adj, lsigs, llen, rsigs, rlen, left, right, outside, words,
+                                 want_twist, max_dim, plan, error);
+  if (status == RW_TWIST_FEASIBLE &&
+      (injection == REACHABILITY || (injection == BEFORE_PARENT && plan->p == 6))) {
     /* Once the plan exists, fail the allocation for its three reachability planes. */
     reach_bytes = ((size_t)3 << plan->p) * sizeof(uint64_t);
   }
-  if (injection == PARENT && status == RW_TWIST_FEASIBLE) {
-    parent_capacity = plan->p > 3 ? (size_t)1 << plan->p : 8U;
+  if ((injection == PARENT || injection == HASHED_PARENT) && failures == 0 &&
+      status == RW_TWIST_FEASIBLE && plan->p == 6) {
+    parent_capacity = words << plan->p;
   }
   return status;
+}
+
+static bool fail_hashed_growth(size_t len, qsop_error_t *error) {
+  if (injection != HASHED_PARENT || failures != 1 || len != 8) {
+    return false;
+  }
+  /* The failed dense reservation led to hashed scatter, which has filled eight rows. */
+  failures++;
+  if (error) {
+    snprintf(error->message, sizeof(error->message), "injected hashed parent growth failure");
+  }
+  return true;
+}
+
+typeof(rw_complex_slots_rehash) __real_rw_complex_slots_rehash;
+typeof(rw_complex_slots_rehash) __wrap_rw_complex_slots_rehash;
+bool __wrap_rw_complex_slots_rehash(rw_complex_table_t *table, qsop_error_t *error) {
+  return !fail_hashed_growth(table->len, error) && __real_rw_complex_slots_rehash(table, error);
+}
+
+typeof(rw_complex64_slots_rehash) __real_rw_complex64_slots_rehash;
+typeof(rw_complex64_slots_rehash) __wrap_rw_complex64_slots_rehash;
+bool __wrap_rw_complex64_slots_rehash(rw_complex64_table_t *table, qsop_error_t *error) {
+  return !fail_hashed_growth(table->len, error) && __real_rw_complex64_slots_rehash(table, error);
 }
 
 typeof(rw_tripartite_compile) __real_rw_tripartite_compile;
@@ -93,11 +117,11 @@ bool __wrap_rw_tripartite_compile(uint32_t a, uint32_t b, uint32_t c, const uint
   return ok;
 }
 
-bool __real_rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error);
-bool __wrap_rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error);
-bool __wrap_rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error) {
+bool __real_rw_join_plan_pair_arrays(rw_join_plan_t *plan, uint32_t max_dim, qsop_error_t *error);
+bool __wrap_rw_join_plan_pair_arrays(rw_join_plan_t *plan, uint32_t max_dim, qsop_error_t *error);
+bool __wrap_rw_join_plan_pair_arrays(rw_join_plan_t *plan, uint32_t max_dim, qsop_error_t *error) {
   building_lookups = true;
-  bool ok = __real_rw_join_plan_pair_arrays(plan, error);
+  bool ok = __real_rw_join_plan_pair_arrays(plan, max_dim, error);
   building_lookups = false;
   return ok;
 }
@@ -105,6 +129,28 @@ bool __wrap_rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error) 
 static void count_event(void *user, const qsop_solve_trace_event_t *event) {
   (void)event;
   (*(unsigned *)user)++;
+}
+
+typedef struct twist_trace {
+  uint32_t node;
+  unsigned events;
+  bool selected;
+  uint64_t kernel;
+} twist_trace_t;
+
+static void record_twist_join(void *user, const qsop_solve_trace_event_t *event) {
+  twist_trace_t *result = user;
+  result->events++;
+  if (event->depth == result->node &&
+      strcmp(event->phase, "rankwidth.single_join.selected_kernel") == 0) {
+    result->selected = true;
+    result->kernel = event->items;
+  }
+}
+
+static bool same_amplitude(qsop_amplitude_t actual, qsop_amplitude_t expected) {
+  return actual.scale_exp2 == expected.scale_exp2 && actual.re == expected.re &&
+         actual.im == expected.im && actual.numeric_error_bound == expected.numeric_error_bound;
 }
 
 static bool check_twist(enum failure failure, bool f64, qsop_error_t *error) {
@@ -136,25 +182,46 @@ static bool check_twist(enum failure failure, bool f64, qsop_error_t *error) {
   bool ok =
       qsop_rankwidth_decomposition_generate(&q, QSOP_RANKWIDTH_GENERATOR_BALANCED, &tree, error) &&
       solve(&q, tree, nvars, 1, &options, &expected, &stats, NULL, error);
-  injection = failure;
   options.kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO;
-  unsigned events = 0;
-  qsop_solve_trace_t trace = {.emit = count_event, .user = &events};
+  uint64_t expected_twist_joins = 0;
+  if (ok && (failure == PARENT || failure == HASHED_PARENT)) {
+    /* Fail the same join before scatter to get the reference for a clean AUTO retry. */
+    injection = failure == HASHED_PARENT ? BEFORE_PARENT : NONE;
+    failures = 0;
+    ok = solve(&q, tree, nvars, 1, &options, &expected, &stats, NULL, error) &&
+         failures == (failure == HASHED_PARENT ? 1U : 0U);
+    expected_twist_joins = stats.rankwidth_twist_join_events;
+  }
+  injection = failure;
   for (int traced = 0; ok && traced < 2; traced++) {
-    failures = partial_parents = 0;
+    twist_trace_t recorded = {.node = tree->nodes[tree->root].left};
+    qsop_solve_trace_t trace = {.emit = record_twist_join, .user = &recorded};
+    failures = 0;
     ok = solve(&q, tree, nvars, 1, &options, &amp, &stats, traced ? &trace : NULL, error) &&
-         failures > 0 && (failure != PARENT || partial_parents > 0) &&
-         stats.rankwidth_twist_join_events == 0 && amp.scale_exp2 == expected.scale_exp2 &&
-         amp.re == expected.re && amp.im == expected.im &&
-         amp.numeric_error_bound == expected.numeric_error_bound && (events > 0) == traced;
+         (failure == HASHED_PARENT ? failures == 2 : failures > 0) &&
+         stats.rankwidth_twist_join_events == expected_twist_joins &&
+         same_amplitude(amp, expected) && (recorded.events > 0) == traced;
+    if (ok && traced && (failure == PARENT || failure == HASHED_PARENT)) {
+      ok = recorded.selected && (recorded.kernel == RW_SINGLE_JOIN_TWIST) == (failure == PARENT);
+    }
   }
   options.kernel = QSOP_RANKWIDTH_SINGLE_KERNEL_TWIST;
-  ok = ok && !solve(&q, tree, nvars, 1, &options, &amp, &stats, NULL, error) &&
-       strstr(error->message, failure == BASIS
-                                  ? "out of memory while allocating dense rankwidth basis"
-                              : failure == REACHABILITY
-                                  ? "out of memory while allocating rankwidth twist join workspace"
-                                  : "out of memory while growing rankwidth");
+  if (ok && failure == PARENT) {
+    injection = NONE;
+    ok = solve(&q, tree, nvars, 1, &options, &expected, &stats, NULL, error);
+    injection = PARENT;
+    failures = 0;
+    ok = ok && solve(&q, tree, nvars, 1, &options, &amp, &stats, NULL, error) && failures == 1 &&
+         same_amplitude(amp, expected);
+  } else if (ok) {
+    const char *message = failure == BASIS          ? "allocating dense rankwidth basis"
+                          : failure == REACHABILITY ? "allocating rankwidth twist join workspace"
+                                                    : "injected hashed parent growth failure";
+    failures = 0;
+    ok = !solve(&q, tree, nvars, 1, &options, &amp, &stats, NULL, error) &&
+         strstr(error->message, message);
+  }
+  parent_capacity = 0;
   injection = NONE;
   qsop_rankwidth_decomposition_free(tree);
   return ok;
@@ -235,13 +302,19 @@ static bool check_tripartite_parent(bool f64, qsop_error_t *error) {
   return ok;
 }
 
+typedef struct expansion_failure {
+  unsigned allocation;
+  bool selected;
+} expansion_failure_t;
+
 static void arm_expansion_failure(void *user, const qsop_solve_trace_event_t *event) {
+  expansion_failure_t *fault = user;
   if (event->depth == 42 && strcmp(event->phase, "rankwidth.single_join.g") == 0) {
-    expanding_tripartite_child = true;
+    expansion_allocations = fault->allocation;
   } else if (event->depth == 42 &&
              strcmp(event->phase, "rankwidth.single_join.selected_kernel") == 0) {
-    expanding_tripartite_child = false;
-    *(bool *)user = true;
+    expansion_allocations = 0;
+    fault->selected = true;
   }
 }
 
@@ -267,15 +340,23 @@ static bool check_tripartite_expansion(const char *qsop_path, const char *tree_p
     typeof(qsop_solve_rankwidth_single_mode_options) *solve =
         f64 ? qsop_solve_rankwidth_single_mode_f64_options
             : qsop_solve_rankwidth_single_mode_options;
-    qsop_amplitude_t amp;
+    qsop_amplitude_t expected, amp;
     qsop_solve_stats_t stats;
-    bool selected = false;
-    qsop_solve_trace_t trace = {.emit = arm_expansion_failure, .user = &selected};
-    failures = 0;
-    ok = !solve(q, tree, q->nvars, 1, &options, &amp, &stats, &trace, error) && failures == 1 &&
-         !selected &&
-         strstr(error->message, "out of memory while growing rankwidth signature pool");
-    expanding_tripartite_child = false;
+    ok = solve(q, tree, q->nvars, 1, &options, &expected, &stats, NULL, error);
+    for (unsigned allocation = 1; ok && allocation <= 2; allocation++) {
+      expansion_failure_t fault = {.allocation = allocation};
+      qsop_solve_trace_t trace = {.emit = arm_expansion_failure, .user = &fault};
+      failures = 0;
+      const bool solved = solve(q, tree, q->nvars, 1, &options, &amp, &stats, &trace, error);
+      ok = failures == 1 &&
+           (allocation == 1 ? !solved && !fault.selected &&
+                                  strstr(error->message,
+                                         "out of memory while expanding rankwidth tripartite table")
+                            : solved && fault.selected && amp.scale_exp2 == expected.scale_exp2 &&
+                                  amp.re == expected.re && amp.im == expected.im &&
+                                  amp.numeric_error_bound == expected.numeric_error_bound);
+      expansion_allocations = 0;
+    }
   }
   qsop_rankwidth_decomposition_free(tree);
   qsop_free(q);
@@ -298,7 +379,7 @@ int main(int argc, char **argv) {
       fprintf(stderr, "tripartite parent fallback failed (f64 %d): %s\n", f64, error.message);
       return 1;
     }
-    for (enum failure failure = BASIS; failure <= PARENT; failure++) {
+    for (enum failure failure = BASIS; failure <= HASHED_PARENT; failure++) {
       if (!check_twist(failure, f64 != 0, &error)) {
         fprintf(stderr, "twist fallback failed (injection %d, f64 %d, %u failures): %s\n", failure,
                 f64, failures, error.message);

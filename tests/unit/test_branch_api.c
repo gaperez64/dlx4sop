@@ -1,10 +1,13 @@
+#include "../../src/core/qsop_internal.h"
 #include "dlx4sop/qsop.h"
 #include "dlx4sop/qsop_solve.h"
+#include "dlx4sop/qsop_stats.h"
 
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Defined further down; forward-declared so the memory-gate test (placed near the other
  * single-mode gate tests) can build a clique and solve it. */
@@ -662,6 +665,125 @@ static int test_cutset_differential(void) {
   return 0;
 }
 
+typedef struct retry_trace {
+  const qsop_work_budget_t *budget;
+  bool rankwidth_planned;
+  bool width_probed;
+  uint32_t built_components;
+  uint32_t combined_components;
+  uint64_t left_after_first_component;
+} retry_trace_t;
+
+static void record_retry_work(void *user, const qsop_solve_trace_event_t *event) {
+  retry_trace_t *trace = user;
+  if (strcmp(event->phase, "branch.rankwidth_probe") == 0) {
+    trace->rankwidth_planned = true;
+  }
+  if (strcmp(event->phase, "branch.root_width_probe") == 0 ||
+      strcmp(event->phase, "branch.width_probe") == 0 ||
+      strcmp(event->phase, "branch.treewidth_order_probe") == 0) {
+    trace->width_probed = true;
+  }
+  if (event->depth == 0) {
+    if (strcmp(event->phase, "branch.component_build") == 0) {
+      trace->built_components++;
+    }
+    if (strcmp(event->phase, "branch.convolution") == 0) {
+      trace->combined_components++;
+      if (trace->combined_components == 1) {
+        trace->left_after_first_component = trace->budget->left;
+      }
+    }
+  }
+}
+
+static bool expect_retry_refusal(const qsop_instance_t *qsop, uint64_t root_min_fill_dp_work,
+                                 qsop_work_budget_t *budget, retry_trace_t *record,
+                                 qsop_error_t *error) {
+  const uint64_t limit = budget->left;
+  record->budget = budget;
+  qsop_solve_trace_t trace = {.emit = record_retry_work, .user = record};
+  const qsop_branch_solve_options_t options = {.mode = QSOP_SOLVE_MODE_COUNT_TABLE,
+                                               .rw_source = QSOP_BRANCH_RW_SOURCE_AUTO,
+                                               .trace = &trace};
+  qsop_result_t *result = NULL;
+  const bool solved = qsop_solve_branch_bounded(qsop, 32, &options, &result, NULL,
+                                                root_min_fill_dp_work, budget, error);
+  const bool refused = !solved && result == NULL && budget->exhausted;
+  qsop_result_free(result);
+  /* The rejected step is never debited. A subtraction that wrapped would exceed the limit. */
+  return refused && budget->left < limit;
+}
+
+static int test_exact_retry_work_budget(void) {
+  enum { star_vars = 320, clique_vars = 201, clique_edges = 400 };
+  uint64_t unary[star_vars] = {0};
+  uint32_t u[clique_edges], v[clique_edges];
+  for (uint32_t i = 0; i < star_vars - 1; i++) {
+    u[i] = 0;
+    v[i] = i + 1U;
+  }
+  unary[1] = 128;
+  unary[3] = 1;
+  qsop_instance_t qsop = {.r = 256,
+                          .nvars = star_vars,
+                          .norm_h = 2 * star_vars,
+                          .nedges = star_vars - 1,
+                          .edge_u = u,
+                          .edge_v = v,
+                          .unary = unary};
+  qsop_work_budget_t budget = {.left = 2000000};
+  retry_trace_t trace = {0};
+  qsop_error_t error = {0};
+  qsop_stats_t floating_stats;
+  if (!qsop_compute_stats(&qsop, &floating_stats, &error) ||
+      !floating_stats.width_diagnostics_available ||
+      !expect_retry_refusal(&qsop, floating_stats.min_fill_dp_work, &budget, &trace, &error) ||
+      trace.width_probed || trace.rankwidth_planned ||
+      strstr(error.message, "rankwidth planning") == NULL) {
+    fprintf(stderr, "FAIL exact retry star preflight: %s\n", error.message);
+    return 1;
+  }
+
+  uint32_t edge = 0;
+  for (uint32_t first = 1; first < clique_vars; first += 5) {
+    for (uint32_t i = first; i < first + 5; i++) {
+      for (uint32_t j = i + 1; j < first + 5; j++) {
+        u[edge] = i;
+        v[edge++] = j;
+      }
+    }
+  }
+  unary[0] = 4;
+  unary[1] = unary[3] = 0;
+  qsop.r = 8;
+  qsop.nvars = clique_vars;
+  qsop.norm_h = 2 * clique_vars;
+  qsop.nedges = edge;
+  budget = (qsop_work_budget_t){.left = 2000000};
+  trace = (retry_trace_t){0};
+  error = (qsop_error_t){0};
+  if (!expect_retry_refusal(&qsop, 0, &budget, &trace, &error) || trace.combined_components == 0 ||
+      trace.combined_components >= 41) {
+    fprintf(stderr, "FAIL exact retry component budget after %" PRIu32 " components: %s\n",
+            trace.combined_components, error.message);
+    return 1;
+  }
+
+  /* The first convolution is followed directly by the next component's debit. */
+  const uint64_t component_charge = 4U * qsop.r * qsop.r + 128U * (qsop.nvars + qsop.nedges);
+  budget = (qsop_work_budget_t){.left = 2000000 - trace.left_after_first_component +
+                                        component_charge - 1U};
+  trace = (retry_trace_t){0};
+  error = (qsop_error_t){0};
+  if (!expect_retry_refusal(&qsop, 0, &budget, &trace, &error) || trace.built_components != 1 ||
+      trace.combined_components != 1 || budget.left != component_charge - 1U) {
+    fprintf(stderr, "FAIL exact retry started work on a component it could not afford\n");
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
   int failures = 0;
   failures += test_null_options();
@@ -679,6 +801,7 @@ int main(void) {
   failures += test_rankwidth_preprobe_policy();
   failures += test_materialized_cutset();
   failures += test_cutset_differential();
+  failures += test_exact_retry_work_budget();
   if (failures > 0) {
     fprintf(stderr, "\n%d test(s) FAILED\n", failures);
     return 1;

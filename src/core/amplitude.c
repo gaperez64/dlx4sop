@@ -86,3 +86,14 @@ bool qsop_amplitude_normalized(const qsop_amplitude_t *amp, uint64_t norm_h, lon
   *out_im = im;
   return true;
 }
+
+bool qsop_amplitude_certificate_excludes_zero(const qsop_amplitude_t *amp, uint64_t norm_h) {
+  long double re, im;
+  if (!qsop_amplitude_normalized(amp, norm_h, &re, &im) || (amp->re && !isnormal(re)) ||
+      (amp->im && !isnormal(im))) {
+    return false;
+  }
+  const long double norm = ldexpl(hypotl(amp->re, amp->im), amp->scale_exp2);
+  /* Leave room for rounding the norm and for the CLI's normalization and printing. */
+  return qsop_disk_excludes_zero(norm, amp->numeric_error_bound);
+}

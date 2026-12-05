@@ -216,6 +216,16 @@ static bool test_best_strassen_retry_score(void) {
   return retry_charged && cubic_only;
 }
 
+static bool test_certificate_norm(void) {
+  qsop_amplitude_t amplitude = {.re = 3, .im = 4, .numeric_error_bound = 6};
+  if (qsop_amplitude_certificate_excludes_zero(&amplitude, 0)) {
+    fprintf(stderr, "the Euclidean error disk contains zero\n");
+    return false;
+  }
+  amplitude.numeric_error_bound = 4;
+  return qsop_amplitude_certificate_excludes_zero(&amplitude, 0);
+}
+
 static bool test_dispatch_work_budget(void) {
   enum { n = 7, edges = 10 };
   uint32_t u[edges] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 5};
@@ -545,10 +555,122 @@ static bool test_best_keeps_incumbent_on_optional_failure(bool fail_profile) {
 }
 #endif
 
+static bool test_count_phase_wrap(void) {
+  uint64_t unary[4] = {0};
+  uint32_t u = 0, v = 1;
+  qsop_instance_t graph = {.r = 6,
+                           .nvars = 4,
+                           .unary = unary,
+                           .constant = UINT64_MAX,
+                           .nedges = 1,
+                           .edge_u = &u,
+                           .edge_v = &v};
+  const uint64_t expected[6] = {4, 0, 0, 12, 0, 0};
+  const qsop_rankwidth_generator_t generators[] = {QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP,
+                                                   QSOP_RANKWIDTH_GENERATOR_BALANCED};
+  for (size_t i = 0; i < sizeof(generators) / sizeof(*generators); i++) {
+    qsop_rankwidth_decomposition_t *tree = NULL;
+    qsop_error_t error = {0};
+    uint64_t counts[18];
+    bool ok =
+        qsop_rankwidth_decomposition_generate(&graph, generators[i], &tree, &error) &&
+        qsop_solve_rankwidth_count_table_mod_stats(&graph, tree, 101, counts, NULL, NULL, &error) &&
+        memcmp(counts, expected, sizeof(expected)) == 0;
+    if (generators[i] == QSOP_RANKWIDTH_GENERATOR_BALANCED) {
+      const uint64_t hashed_expected[18] = {[6] = 4, [15] = 12};
+      graph.r = 18;
+      ok = ok &&
+           qsop_solve_rankwidth_count_table_mod_stats(&graph, tree, 101, counts, NULL, NULL,
+                                                      &error) &&
+           memcmp(counts, hashed_expected, sizeof(counts)) == 0;
+    }
+    qsop_rankwidth_decomposition_free(tree);
+    if (!ok) {
+      fprintf(stderr, "expected the modular count table to wrap the phase shift: %s\n",
+              error.message);
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool test_count_score_graph(void) {
+  uint64_t unary[4] = {0};
+  uint32_t u[] = {0, 1}, v[] = {1, 3};
+  qsop_instance_t graph = {
+      .r = 8, .nvars = 4, .unary = unary, .nedges = 1, .edge_u = u, .edge_v = v};
+  qsop_rankwidth_decomposition_t *tree = NULL;
+  qsop_error_t error = {0};
+  qsop_solve_stats_t stats;
+  qsop_result_t *result = NULL;
+  uint32_t width = 0;
+  bool ok = qsop_rankwidth_decomposition_generate(&graph, QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP, &tree,
+                                                  &error) &&
+            qsop_rankwidth_decomposition_width(&graph, tree, &width, &error) && width == 1;
+  /* Reuse the decomposition and the instance storage with a different graph. */
+  v[0] = 2;
+  graph.nedges = 2;
+  ok = ok && qsop_solve_rankwidth_mode_trace_stats(
+                 &graph, tree, 4, QSOP_RANKWIDTH_SOLVE_COUNT_TABLE, &result, &stats, NULL, &error);
+  const uint64_t expected[8] = {10, 0, 0, 0, 6, 0, 0, 0};
+  ok = ok && stats.decomposition_width == 2 && stats.rankwidth_cutrank_width == 2 &&
+       memcmp(result->counts, expected, sizeof(expected)) == 0;
+  graph.r = 6;
+  uint64_t entries = 0;
+  ok = ok && qsop_rankwidth_decomposition_forecast(&graph, tree, &entries, NULL, &error) &&
+       entries == 24;
+  if (!ok) {
+    fprintf(stderr, "expected the reused decomposition to report the new graph's width: %s\n",
+            error.message);
+  }
+  qsop_result_free(result);
+  qsop_rankwidth_decomposition_free(tree);
+  return ok;
+}
+
+static bool test_count_score_collisions(void) {
+  const uint32_t edges[][2][2] = {
+      {{0, 4}, {2, 511}},
+      {{1, 4}, {433, 511}},
+      {{0, 510}, {0, 511}},
+      {{1, 510}, {435, 511}},
+  };
+  const uint32_t widths[] = {2, 1, 1, 2};
+  for (size_t pair = 0; pair < 4; pair += 2) {
+    uint32_t u[2] = {0}, v[2] = {0};
+    const qsop_instance_t graph = {.r = 8, .nvars = 512, .nedges = 2, .edge_u = u, .edge_v = v};
+    qsop_rankwidth_decomposition_t *tree = NULL;
+    qsop_error_t error = {0};
+    bool ok = qsop_rankwidth_decomposition_generate(&graph, QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP,
+                                                    &tree, &error);
+    for (size_t i = pair; ok && i < pair + 2; i++) {
+      for (size_t e = 0; e < 2; e++) {
+        u[e] = edges[i][e][0];
+        v[e] = edges[i][e][1];
+      }
+      uint32_t width;
+      uint64_t cells;
+      ok = qsop_rankwidth_decomposition_forecast(&graph, tree, &cells, NULL, &error) &&
+           cells == (UINT64_C(8) << widths[i]) &&
+           qsop_rankwidth_decomposition_width(&graph, tree, &width, &error) && width == widths[i];
+    }
+    qsop_rankwidth_decomposition_free(tree);
+    if (!ok) {
+      fprintf(stderr, "expected reused tree to score the current edges: %s\n", error.message);
+      return false;
+    }
+  }
+  return true;
+}
+
 int main(void) {
+  if (!test_count_phase_wrap() || !test_count_score_graph() || !test_count_score_collisions()) {
+    return 1;
+  }
   if (!test_sparse_fill_exhaustion() || !test_best_work_budget() || !test_dispatch_work_budget() ||
       !test_exact_work_budget() || !test_oum_separator_work_budget() ||
-      !test_dh_simple_adjacency() || !test_best_strassen_retry_score()) {
+      !test_dh_simple_adjacency() || !test_best_strassen_retry_score() ||
+      !test_certificate_norm()) {
     return 1;
   }
 #ifdef TEST_WRAP_ALLOC

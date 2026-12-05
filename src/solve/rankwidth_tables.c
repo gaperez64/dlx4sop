@@ -673,39 +673,36 @@ bool rw_reserve_complex_table(rw_complex_table_t *table, size_t needed, size_t w
     return false;
   }
 
-  uint32_t *signatures = calloc(new_cap, sizeof(*signatures));
+  uint32_t *signatures = table->signature_bits ? NULL : malloc(new_cap * sizeof(*signatures));
   uint64_t *assignments = calloc(new_cap * words, sizeof(*assignments));
-  uint32_t *assignment_weights = calloc(new_cap, sizeof(*assignment_weights));
   /* malloc, not calloc: complex_table_signature_index is the sole insertion point for new
    * entries and already sets table->re[index]/im[index] = 0.0L explicitly right after growing
    * the table, so zero-initializing the whole (growing) buffer here is redundant work. */
   long double *re = malloc(new_cap * sizeof(*re));
   long double *im = malloc(new_cap * sizeof(*im));
-  if (signatures == NULL || assignments == NULL || assignment_weights == NULL || re == NULL ||
+  if ((!table->signature_bits && signatures == NULL) || assignments == NULL || re == NULL ||
       im == NULL) {
     free(signatures);
     free(assignments);
-    free(assignment_weights);
     free(re);
     free(im);
     qsop_set_error(error, "out of memory while growing rankwidth single-mode table");
     return false;
   }
   if (table->len != 0) {
-    memcpy(signatures, table->signatures, table->len * sizeof(*signatures));
+    if (signatures) {
+      memcpy(signatures, table->signatures, table->len * sizeof(*signatures));
+    }
     memcpy(assignments, table->assignments, table->len * words * sizeof(*assignments));
-    memcpy(assignment_weights, table->assignment_weights, table->len * sizeof(*assignment_weights));
     memcpy(re, table->re, table->len * sizeof(*re));
     memcpy(im, table->im, table->len * sizeof(*im));
   }
   free(table->signatures);
   free(table->assignments);
-  free(table->assignment_weights);
   free(table->re);
   free(table->im);
   table->signatures = signatures;
   table->assignments = assignments;
-  table->assignment_weights = assignment_weights;
   table->re = re;
   table->im = im;
   table->cap = new_cap;
@@ -715,9 +712,9 @@ void rw_complex_table_free(rw_complex_table_t *table) {
   if (table == NULL) {
     return;
   }
+  free(table->signature_bits);
   free(table->signatures);
   free(table->assignments);
-  free(table->assignment_weights);
   free(table->re);
   free(table->im);
   free(table->signature_slots);
@@ -746,36 +743,33 @@ bool rw_reserve_complex64_table(rw_complex64_table_t *table, size_t needed, size
     return false;
   }
 
-  uint32_t *signatures = calloc(new_cap, sizeof(*signatures));
+  uint32_t *signatures = table->signature_bits ? NULL : malloc(new_cap * sizeof(*signatures));
   uint64_t *assignments = calloc(new_cap * words, sizeof(*assignments));
-  uint32_t *assignment_weights = calloc(new_cap, sizeof(*assignment_weights));
   double *re = malloc(new_cap * sizeof(*re));
   double *im = malloc(new_cap * sizeof(*im));
-  if (signatures == NULL || assignments == NULL || assignment_weights == NULL || re == NULL ||
+  if ((!table->signature_bits && signatures == NULL) || assignments == NULL || re == NULL ||
       im == NULL) {
     free(signatures);
     free(assignments);
-    free(assignment_weights);
     free(re);
     free(im);
     qsop_set_error(error, "out of memory while growing rankwidth double single-mode table");
     return false;
   }
   if (table->len != 0) {
-    memcpy(signatures, table->signatures, table->len * sizeof(*signatures));
+    if (signatures) {
+      memcpy(signatures, table->signatures, table->len * sizeof(*signatures));
+    }
     memcpy(assignments, table->assignments, table->len * words * sizeof(*assignments));
-    memcpy(assignment_weights, table->assignment_weights, table->len * sizeof(*assignment_weights));
     memcpy(re, table->re, table->len * sizeof(*re));
     memcpy(im, table->im, table->len * sizeof(*im));
   }
   free(table->signatures);
   free(table->assignments);
-  free(table->assignment_weights);
   free(table->re);
   free(table->im);
   table->signatures = signatures;
   table->assignments = assignments;
-  table->assignment_weights = assignment_weights;
   table->re = re;
   table->im = im;
   table->cap = new_cap;
@@ -785,9 +779,9 @@ void rw_complex64_table_free(rw_complex64_table_t *table) {
   if (table == NULL) {
     return;
   }
+  free(table->signature_bits);
   free(table->signatures);
   free(table->assignments);
-  free(table->assignment_weights);
   free(table->re);
   free(table->im);
   free(table->signature_slots);
@@ -819,6 +813,46 @@ bool rw_bitset_first_set_limited(const uint64_t *bits, size_t words, uint32_t nb
   }
   return false;
 }
+bool rw_coordinate_basis_reserve(rw_coordinate_basis_t *basis, size_t words) {
+  if (basis->rank < basis->cap) {
+    return true;
+  }
+  if (basis->rank >= RW_COUNT_MAX_RANK ||
+      words > SIZE_MAX / (basis->rank + 1U) / sizeof(uint64_t)) {
+    return false;
+  }
+  uint64_t *bits = realloc(basis->bits, (basis->rank + 1U) * words * sizeof(*bits));
+  if (bits == NULL) {
+    return false;
+  }
+  basis->bits = bits;
+  basis->cap++;
+  return true;
+}
+
+/* Keep coordinates in the original independent rows. The echelon rows carry lifts
+ * back to those generators. */
+bool rw_coordinate_basis_add(rw_coordinate_basis_t *basis, uint32_t *lifts, size_t words,
+                             uint64_t *row, uint32_t *coord) {
+  uint32_t reduced = rw_coordinate_basis_reduce(basis, NULL, words, row);
+  *coord = 0;
+  for (; reduced != 0; reduced &= reduced - 1U) {
+    *coord ^= lifts[rw_ctz_u64(reduced)];
+  }
+  uint32_t pivot;
+  if (rw_bitset_first_set_limited(row, words, UINT32_MAX, &pivot)) {
+    if (!rw_coordinate_basis_reserve(basis, words)) {
+      return false;
+    }
+    const uint32_t unit = UINT32_C(1) << basis->rank;
+    basis->pivots[basis->rank] = pivot;
+    lifts[basis->rank] = *coord ^ unit;
+    qsop_bitset_copy(qsop_bitset_row(basis->bits, words, basis->rank++), row, words);
+    *coord = unit;
+  }
+  return true;
+}
+
 bool rw_dense_basis_init(rw_dense_basis_t *basis, uint32_t nbits, size_t words,
                          qsop_error_t *error) {
   const size_t w = words == 0 ? 1U : words;

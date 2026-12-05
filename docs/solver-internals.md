@@ -80,6 +80,64 @@ Width and count-vector preflights may choose single-Fourier first. The solver
 also retries safe count-path refusals in single-Fourier mode.
 `--format residue-vector` always requests the exact count-table path.
 
+In the default mode, a floating error disk that includes zero can trigger an
+exact count through the same dispatcher. A retry gets 2,000,000 work units
+plus one quarter of the floating solve's estimated work, rounded down.
+The estimate adds 32 units per variable and edge (plus 32), 256 per search
+node, 16 per DP table entry or join operation, and four per nanosecond of
+predicted rank-width solve cost. These are the same work units used by
+rank-width BEST, calibrated at four units per nanosecond. The elapsed
+times have no effect on the budget.
+
+The dispatcher charges graph scans, component builds, CRT work, and
+conversion before they run. A retry uses ordered cache keys and skips
+permutation-based canonicalization. Before probing a rank decomposition,
+the dispatcher charges the equivalent of at least
+`24 × nvars² × ceil(nvars / 64)` predicted nanoseconds before building any
+order for that probe. At a connected root, the count cost comparison can
+reuse the floating min-fill work estimate and refuse before computing an
+elimination order. The generator and scorer charge their steps to the same
+budget. Each count kernel is charged using its forecast.
+
+With `--branch-rw-source both`, the optional native probe gets half of
+the work left after reserving the primary kernel's forecast. If the optional
+probe runs out of work, the dispatcher charges what it spent and keeps the
+primary decomposition. Other charges that exceed the remaining allowance
+stop the retry.
+
+The count-vector guard rejects moduli of `2^28` and above. The retry caps its
+workspace forecast at 8 MiB, including graph scratch, live count tables, join
+scratch, count vectors, and CRT storage. A route without a usable forecast is
+refused. The normal count limit from `--max-vars` still applies. The retry is
+also skipped for nonzero values of these limits, which apply to floating solves:
+
+- `--rankwidth-memory-budget-mib` and `--rankwidth-memory-budget-bytes`
+- `--branch-single-delegate-max-memory-mib` and `--branch-single-cache-budget-mib`
+- `--branch-single-delegate-max-width` and `--branch-single-max-fallback-vars`
+- `--branch-single-delegate-max-dp-work` and `--branch-single-cutset-delegate-max-dp-work`
+- `--branch-single-max-search-nodes` and `--branch-single-max-conditioning-nodes`
+
+`--branch-single-max-stagnant-levels`, `--branch-single-cutset-depth`, and
+the lookahead and reprobe options apply to floating cutset conditioning.
+`--no-exact-fallback`, an explicit `--solve-mode`, or an explicit
+`--single-mode-precision` disables the retry.
+
+The solver keeps the original floating answer and radius after a refusal,
+failure, or uncertified conversion. It reuses any refusal from the initial
+count attempt. A result already known to be exactly zero needs no retry.
+The count result replaces the floating answer if its converted disk excludes
+zero or the counts prove exact zero. To check for exact cancellation, the
+solver uses the occupied phase buckets to reduce the order before trying
+cyclotomic arithmetic. A proved zero has zero radius and zero probability.
+
+`--format stats` and `--stats-jsonl` report the retry status in `exact_fallback`,
+the raw radius in `exact_fallback_floating_radius`, and both times in
+nanoseconds from a monotonic clock. `exact_fallback_work_charged` and
+`exact_fallback_work_budget` report the work spent and its limit. The retry
+time is zero when auto reuses a prior refusal.
+`--trace csv` records the times in `auto.floating_uncertified` and
+`auto.exact_fallback_*` rows. Both rows have `items=0`.
+
 For each connected residual, dispatch proceeds as follows:
 
 1. Apply enabled exact reductions and consult the residual cache.
@@ -322,8 +380,19 @@ and constant phases against a Taylor expansion after exact modular reduction.
 A join accounts for rounding in the Hadamard gates, each matrix dot product,
 and the final scalar. It also propagates each child's error through multiplication
 by the other child. The solver rescales the bound with the table and reports it
-in units of the unnormalized Fourier sum. The CLI includes the rounding needed
-to normalize and print the amplitude.
+in units of the unnormalized Fourier sum. This radius bounds Euclidean error.
+Several kernels derive it by bounding the sum of absolute component errors,
+which also bounds the Euclidean error. The CLI and the Strassen retry test
+whether the Euclidean magnitude exceeds the radius, with a margin for rounding.
+The CLI adds the rounding needed to normalize and print the amplitude.
+This test can trigger a whole-tree cubic retry even in explicit
+single-Fourier mode. For the modified EPR k=18 input, the Strassen pass
+gives a normalized radius of 75.327 around a center of magnitude 53.277.
+The old test used 75.345, the sum of the component magnitudes, and accepted
+the Strassen result. The cubic retry reduces the radius to 73.880, which
+still includes zero.
+Median wall time rose from 94.3 ms to 189.6 ms on that input.
+See the [EPR benchmark](join-benchmarks.md#strassen-crossover).
 
 For Strassen, let `L` be the actual split depth, `b` the leaf side and `t`
 the number of tiles along the inner dimension. Each scalar term passes through

@@ -413,11 +413,9 @@ static bool projection_map_alloc(size_t assignments, uint32_t superset_arity,
   return true;
 }
 
-static bool convolve_counts_to(uint64_t *restrict dst, const uint64_t *restrict left,
-                               const uint64_t *restrict right, const tw_context_t *ctx,
-                               qsop_error_t *error) {
-  const uint32_t r = ctx->r;
-  const uint64_t modulus = ctx->count_modulus;
+bool qsop_treewidth_convolve_counts(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
+                                    const uint64_t *restrict left, const uint64_t *restrict right,
+                                    qsop_error_t *error) {
   if (modulus != 0) {
     /* Modular counting: reduction is loop-invariant in `modulus`. */
     for (uint32_t a = 0; a < r; a++) {
@@ -441,7 +439,7 @@ static bool convolve_counts_to(uint64_t *restrict dst, const uint64_t *restrict 
     return true;
   }
   /* Exact counting: use the hardware overflow flag instead of a per-element division;
-     fall back to tw_count_* only on the rare overflow to reuse its error message. */
+     fall back to qsop_count_* only on the rare overflow to reuse its error message. */
   for (uint32_t a = 0; a < r; a++) {
     const uint64_t la = left[a];
     if (la == 0) {
@@ -462,13 +460,64 @@ static bool convolve_counts_to(uint64_t *restrict dst, const uint64_t *restrict 
           __builtin_add_overflow(dst[residue], product, &sum)) {
         /* Genuine overflow: defer to the checked helpers for the canonical error. */
         uint64_t checked = 0;
-        if (!tw_count_mul(ctx, la, rb, &checked, error) ||
-            !tw_count_add(ctx, &dst[residue], checked, error)) {
+        if (!qsop_count_mul(la, rb, &checked, error) ||
+            !qsop_count_add(&dst[residue], checked, error)) {
           return false;
         }
       } else {
         dst[residue] = sum;
       }
+    }
+  }
+  return true;
+}
+
+typedef struct tw_monomial {
+  uint32_t shift;
+  uint64_t scale;
+} tw_monomial_t;
+
+static bool find_monomial_rows(const tw_factor_t *factor, uint32_t r, tw_monomial_t *rows) {
+  for (size_t assignment = 0; assignment < factor->assignments; assignment++) {
+    const uint64_t *counts = factor_counts(factor, r, assignment);
+    rows[assignment] = (tw_monomial_t){0};
+    for (uint32_t residue = 0; residue < r; residue++) {
+      if (counts[residue] != 0) {
+        if (rows[assignment].scale != 0) {
+          return false;
+        }
+        rows[assignment] = (tw_monomial_t){.shift = residue, .scale = counts[residue]};
+      }
+    }
+  }
+  return true;
+}
+
+/* Write the product to a fresh, zeroed destination row disjoint from the source. */
+bool qsop_treewidth_multiply_monomial(uint32_t r, uint64_t modulus, uint64_t *restrict dst,
+                                      const uint64_t *restrict left, uint32_t shift, uint64_t scale,
+                                      qsop_error_t *error) {
+  if (scale == 0 || modulus == 1) {
+    return true;
+  }
+
+  const uint32_t split = r - shift;
+  for (uint32_t a = 0; a < r; a++) {
+    const uint64_t count = left[a];
+    if (count == 0) {
+      continue;
+    }
+    /* Modular rows are already reduced for moduli greater than one. */
+    uint64_t product = count;
+    if (scale != 1) {
+      if (modulus != 0) {
+        product = qsop_mod_mul_u64(count, scale, modulus);
+      } else if (__builtin_mul_overflow(count, scale, &product)) {
+        return qsop_count_mul(count, scale, &product, error);
+      }
+    }
+    if (product != 0) {
+      dst[a < split ? a + shift : a - split] = product;
     }
   }
   return true;
@@ -545,13 +594,26 @@ static bool factor_multiply(const tw_factor_t *left, const tw_factor_t *right,
     return false;
   }
 
+  /* Scan small unary and edge factors once, before projection repeats their rows. */
+  tw_monomial_t monomials[4];
+  const bool rotate = ctx->r <= 8 && right->assignments <= sizeof(monomials) / sizeof(*monomials) &&
+                      find_monomial_rows(right, ctx->r, monomials);
   for (size_t assignment = 0; assignment < out->assignments; assignment++) {
     const size_t left_assignment = left_map[assignment];
     const size_t right_assignment = right_map[assignment];
     uint64_t *dst = factor_counts(out, ctx->r, assignment);
     const uint64_t *left_counts = factor_counts(left, ctx->r, left_assignment);
-    const uint64_t *right_counts = factor_counts(right, ctx->r, right_assignment);
-    if (!convolve_counts_to(dst, left_counts, right_counts, ctx, error)) {
+    bool multiplied;
+    if (rotate) {
+      const tw_monomial_t row = monomials[right_assignment];
+      multiplied = qsop_treewidth_multiply_monomial(ctx->r, ctx->count_modulus, dst, left_counts,
+                                                    row.shift, row.scale, error);
+    } else {
+      multiplied =
+          qsop_treewidth_convolve_counts(ctx->r, ctx->count_modulus, dst, left_counts,
+                                         factor_counts(right, ctx->r, right_assignment), error);
+    }
+    if (!multiplied) {
       factor_free(out);
       free(left_positions);
       free(right_positions);
@@ -1146,16 +1208,6 @@ static void factor_complex_list_free(tw_factor_complex_list_t *list) {
   }
   free(list->items);
   *list = (tw_factor_complex_list_t){0};
-}
-
-static bool make_treewidth_order(const qsop_instance_t *qsop, qsop_treewidth_order_t order_policy,
-                                 uint32_t *order, uint32_t *width_out, uint64_t *dp_work_out,
-                                 qsop_error_t *error) {
-  /* Delegates to the shared sparse min-fill core (byte-identical selection to the old dense
-   * bitset loop, per the qsop_treewidth_order_t tie-break). */
-  return qsop_min_fill_eliminate(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
-                                 order_policy, UINT32_MAX, order, width_out, NULL, dp_work_out,
-                                 NULL, error);
 }
 
 /* Gated by every public entry point above to qsop->r <= UINT32_MAX before reaching this
@@ -2900,11 +2952,12 @@ static bool solve_treewidth_crt(const qsop_instance_t *qsop, uint32_t max_bag_va
 static bool solve_treewidth_precomputed_crt(const qsop_instance_t *qsop, uint32_t max_bag_vars,
                                             const uint32_t *order, uint32_t order_width,
                                             qsop_result_t **out, qsop_solve_stats_t *stats,
-                                            qsop_solve_trace_t *trace, qsop_error_t *error) {
+                                            qsop_solve_trace_t *trace, qsop_work_budget_t *budget,
+                                            qsop_error_t *error) {
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *primes = NULL;
   size_t nprimes = 0;
-  if (!qsop_crt_find_primes_for_nvars(qsop->nvars, &primes, &nprimes, error)) {
+  if (!qsop_crt_find_primes_bounded(qsop->nvars, &primes, &nprimes, budget, error)) {
     return false;
   }
   if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
@@ -2950,6 +3003,13 @@ static bool solve_treewidth_precomputed_crt(const qsop_instance_t *qsop, uint32_
     }
   }
 
+  if (!qsop_charge_crt_reconstruction(budget, r32, nprimes)) {
+    free(primes);
+    free(all_counts);
+    free(residues);
+    qsop_result_free(result);
+    return false;
+  }
   for (uint32_t residue = 0; residue < r32; residue++) {
     for (size_t p = 0; p < nprimes; p++) {
       residues[p] = all_counts[p * (size_t)r32 + residue];
@@ -2992,9 +3052,10 @@ bool qsop_solve_treewidth_mode_trace_stats(const qsop_instance_t *qsop, uint32_t
       qsop, max_bag_vars, QSOP_TREEWIDTH_ORDER_MIN_FILL, mode, out, stats, trace, error);
 }
 
-bool qsop_treewidth_order_alloc(const qsop_instance_t *qsop, qsop_treewidth_order_t order_policy,
-                                uint32_t **order_out, uint32_t *width_out, uint64_t *dp_work_out,
-                                qsop_error_t *error) {
+bool qsop_treewidth_order_alloc_bounded(const qsop_instance_t *qsop,
+                                        qsop_treewidth_order_t order_policy, uint32_t **order_out,
+                                        uint32_t *width_out, uint64_t *dp_work_out,
+                                        qsop_work_budget_t *budget, qsop_error_t *error) {
   if (qsop == NULL || order_out == NULL || width_out == NULL) {
     qsop_set_error(error, "internal error: null treewidth order argument");
     return false;
@@ -3002,14 +3063,21 @@ bool qsop_treewidth_order_alloc(const qsop_instance_t *qsop, qsop_treewidth_orde
   *order_out = NULL;
   *width_out = 0;
 
-  uint32_t *order = calloc(qsop->nvars == 0 ? 1U : qsop->nvars, sizeof(*order));
+  const uint32_t slots = qsop->nvars == 0 ? 1U : qsop->nvars;
+  if (!qsop_charge_work(budget, slots)) {
+    return false;
+  }
+  uint32_t *order = calloc(slots, sizeof(*order));
   if (order == NULL) {
     qsop_set_error(error, "out of memory while allocating treewidth order");
     return false;
   }
 
   uint32_t width = 0;
-  if (!make_treewidth_order(qsop, order_policy, order, &width, dp_work_out, error)) {
+  if (!qsop_min_fill_eliminate_bounded(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
+                                       order_policy, UINT32_MAX, order, &width, NULL, dp_work_out,
+                                       NULL, budget, error) ||
+      (budget != NULL && budget->exhausted)) {
     free(order);
     return false;
   }
@@ -3017,6 +3085,13 @@ bool qsop_treewidth_order_alloc(const qsop_instance_t *qsop, qsop_treewidth_orde
   *order_out = order;
   *width_out = width;
   return true;
+}
+
+bool qsop_treewidth_order_alloc(const qsop_instance_t *qsop, qsop_treewidth_order_t order_policy,
+                                uint32_t **order_out, uint32_t *width_out, uint64_t *dp_work_out,
+                                qsop_error_t *error) {
+  return qsop_treewidth_order_alloc_bounded(qsop, order_policy, order_out, width_out, dp_work_out,
+                                            NULL, error);
 }
 
 bool qsop_solve_treewidth_precomputed_order_trace_stats(
@@ -3032,6 +3107,14 @@ bool qsop_solve_treewidth_precomputed_order_mode_trace_stats(
     const qsop_instance_t *qsop, uint32_t max_bag_vars, const uint32_t *order, uint32_t order_width,
     qsop_solve_mode_t mode, qsop_result_t **out, qsop_solve_stats_t *stats,
     qsop_solve_trace_t *trace, qsop_error_t *error) {
+  return qsop_solve_treewidth_precomputed_order_bounded(qsop, max_bag_vars, order, order_width,
+                                                        mode, out, stats, trace, NULL, error);
+}
+
+bool qsop_solve_treewidth_precomputed_order_bounded(
+    const qsop_instance_t *qsop, uint32_t max_bag_vars, const uint32_t *order, uint32_t order_width,
+    qsop_solve_mode_t mode, qsop_result_t **out, qsop_solve_stats_t *stats,
+    qsop_solve_trace_t *trace, qsop_work_budget_t *budget, qsop_error_t *error) {
   if (out == NULL) {
     qsop_set_error(error, "internal error: null result pointer");
     return false;
@@ -3050,7 +3133,7 @@ bool qsop_solve_treewidth_precomputed_order_mode_trace_stats(
   }
   if (qsop->nvars >= 64U && mode == QSOP_SOLVE_MODE_COUNT_TABLE) {
     return solve_treewidth_precomputed_crt(qsop, max_bag_vars, order, order_width, out, stats,
-                                           trace, error);
+                                           trace, budget, error);
   }
   if (mode == QSOP_SOLVE_MODE_FOURIER) {
     return solve_treewidth_fourier_once(qsop, max_bag_vars, order, order_width, out, stats, trace,

@@ -21,6 +21,10 @@ import tempfile
 
 from cli_version import assert_version_output
 
+# Collect the temporary inputs the helpers never delete; the directory is removed at exit.
+_TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
+tempfile.tempdir = _TEMP_INPUTS.name
+
 
 def run(cmd, **kwargs):
     return subprocess.run(

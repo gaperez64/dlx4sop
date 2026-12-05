@@ -470,7 +470,6 @@ bool rw_decomposition_single_score_bounded(const qsop_instance_t *qsop,
   *out = score;
 
 cache:
-  decomposition->score_cached = true;
   decomposition->cached_cutrank_width = out->cutrank_width;
   decomposition->cached_table_forecast = out->table_forecast;
   decomposition->cached_join_pair_forecast = out->join_pair_forecast;
@@ -560,6 +559,8 @@ bool rw_decomposition_legacy_score(const qsop_instance_t *qsop,
   }
 
   rw_decomposition_score_t score = {0};
+  bool left_deep = true;
+  uint64_t linear_rows = 1U;
   bool ok = true;
   for (uint32_t i = 0; i < decomposition->postorder_len; i++) {
     if (!qsop_charge_work(budget, 1U + 2U * decomposition->words)) {
@@ -593,6 +594,8 @@ bool rw_decomposition_legacy_score(const qsop_instance_t *qsop,
       const uint64_t pair_count =
           qsop_saturating_mul_u64(signature_counts[node->left], signature_counts[node->right]);
       score.join_pair_forecast = qsop_saturating_add_u64(score.join_pair_forecast, pair_count);
+      left_deep &= decomposition->nodes[node->right].kind == RW_NODE_LEAF;
+      qsop_add_saturating_u64(&linear_rows, signature_counts[node->left]);
       signatures = min_u64(pair_count, signature_cap);
     }
     signature_counts[node_id] = signatures;
@@ -607,6 +610,7 @@ bool rw_decomposition_legacy_score(const qsop_instance_t *qsop,
   free(right);
   free(signature_counts);
   if (ok) {
+    score.linear_count_rows = left_deep ? linear_rows : 0U;
     *out = score;
   }
   return ok;
@@ -628,12 +632,6 @@ bool qsop_rankwidth_decomposition_width(const qsop_instance_t *qsop,
     return false;
   }
   *cutrank_width_out = score.cutrank_width;
-  if (!decomposition->score_cached || qsop->nedges == 0) {
-    decomposition->cached_table_forecast = score.table_forecast;
-    decomposition->cached_join_pair_forecast = score.join_pair_forecast;
-  }
-  decomposition->score_cached = true;
-  decomposition->cached_cutrank_width = score.cutrank_width;
   return true;
 }
 
@@ -651,10 +649,7 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
     return false;
   }
   rw_decomposition_score_t score = {0};
-  if (decomposition->score_cached) {
-    score.table_forecast = decomposition->cached_table_forecast;
-    score.join_pair_forecast = decomposition->cached_join_pair_forecast;
-  } else if (!rw_decomposition_legacy_score(qsop, decomposition, NULL, &score, NULL, error)) {
+  if (!rw_decomposition_legacy_score(qsop, decomposition, NULL, &score, NULL, error)) {
     return false;
   }
   if (max_table_entries_out != NULL) {
@@ -667,8 +662,9 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
 }
 bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
                                          const qsop_rankwidth_decomposition_t *decomposition,
-                                         qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                         qsop_error_t *error) {
+                                         const rw_decomposition_score_t *structural_score,
+                                         bool single_mode, qsop_solve_stats_t *stats,
+                                         qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (stats == NULL && trace == NULL) {
     return true;
   }
@@ -676,7 +672,14 @@ bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
   const uint64_t start = qsop_trace_begin(trace);
 
   rw_decomposition_score_t score = {0};
-  if (decomposition->score_cached) {
+  const bool use_single_score = single_mode && decomposition->single_score_cached;
+  if (structural_score != NULL) {
+    if (structural_score->table_forecast == 0U) {
+      qsop_trace_emit(trace, "rankwidth.width_probe_unavailable", 0, 0, 0);
+      return true;
+    }
+    score = *structural_score;
+  } else if (use_single_score) {
     score.cutrank_width = decomposition->cached_cutrank_width;
     score.table_forecast = decomposition->cached_table_forecast;
     score.join_pair_forecast = decomposition->cached_join_pair_forecast;
@@ -695,7 +698,7 @@ bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
     rw_dense_fourier_forecast(qsop, decomposition, score.cutrank_width,
                               &stats->rankwidth_dense_table_forecast,
                               &stats->rankwidth_dense_even_join_forecast);
-    if (decomposition->single_score_cached) {
+    if (use_single_score) {
       stats->rankwidth_predicted_solve_ns = decomposition->cached_single_predicted_ns;
       stats->rankwidth_predicted_peak_bytes = decomposition->cached_single_peak_bytes;
       stats->rankwidth_predicted_pairwise_join_events = decomposition->cached_single_pairwise_joins;
@@ -717,7 +720,7 @@ bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
                     stats->rankwidth_dense_table_forecast, 0);
     qsop_trace_emit(trace, "rankwidth.dense_even_join_forecast", 0,
                     stats->rankwidth_dense_even_join_forecast, 0);
-    if (decomposition->single_score_cached) {
+    if (use_single_score) {
       qsop_trace_emit(trace, "rankwidth.single_predicted_ns", 0,
                       decomposition->cached_single_predicted_ns, 0);
       qsop_trace_emit(trace, "rankwidth.single_predicted_peak_bytes", 0,

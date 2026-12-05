@@ -8,6 +8,7 @@
  * an `rw_` prefix added (if it didn't already carry one) where a definition moved to a
  * different translation unit than its callers. */
 
+#include "../core/qsop_internal.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/simd.h"
@@ -72,10 +73,7 @@ struct qsop_rankwidth_decomposition {
   uint64_t *node_vars;
   uint32_t *postorder;
   uint32_t postorder_len;
-  /* Cached score populated by qsop_rankwidth_decomposition_width.
-   * When score_cached is true, rankwidth_record_decomposition_diagnostics
-   * skips recomputing decomposition_score and uses these values directly. */
-  bool score_cached;
+  /* Exact decomposition dumps also use the cached width. */
   uint32_t cached_cutrank_width;
   uint64_t cached_table_forecast;
   uint64_t cached_join_pair_forecast;
@@ -97,6 +95,39 @@ struct qsop_rankwidth_decomposition {
   uint64_t planner_budget_ns;
   uint64_t planner_budget_exhaustions;
 };
+enum { RW_COUNT_MAX_RANK = 26, RW_COUNT_TREE_MAX_RESIDUES = 16 };
+#define RW_COORDINATE_DENSE_BYTES (UINT64_C(1) << 30U)
+typedef struct rw_coordinate_basis {
+  uint64_t *bits;
+  uint32_t *positions;                      /* inverse solve order, if built */
+  uint32_t pivots[RW_SIGNATURE_INDEX_BITS]; /* order positions for the linear DP */
+  uint32_t rank;
+  uint32_t cap;
+} rw_coordinate_basis_t;
+
+static inline uint32_t rw_coordinate_basis_reduce(const rw_coordinate_basis_t *basis,
+                                                  const uint32_t *order, size_t words,
+                                                  uint64_t *row) {
+  uint32_t coord = 0;
+  for (uint32_t i = 0; i < basis->rank; i++) {
+    const uint32_t pivot = order == NULL ? basis->pivots[i] : order[basis->pivots[i]];
+    if (qsop_bitset_get(row, pivot)) {
+      qsop_bitset_xor(row, qsop_bitset_const_row(basis->bits, words, i), words);
+      coord |= UINT32_C(1) << i;
+    }
+  }
+  return coord;
+}
+
+bool rw_coordinate_basis_reserve(rw_coordinate_basis_t *basis, size_t words);
+bool rw_coordinate_basis_add(rw_coordinate_basis_t *basis, uint32_t *lifts, size_t words,
+                             uint64_t *row, uint32_t *coord);
+
+typedef struct rw_count_tree_table {
+  uint64_t *counts;
+  uint32_t rank;
+  uint32_t generators[RW_COUNT_MAX_RANK];
+} rw_count_tree_table_t;
 typedef struct rw_entry {
   uint32_t signature;
   uint32_t residue;
@@ -162,13 +193,13 @@ typedef struct rw_complex_bound {
   long double norm, error;
 } rw_complex_bound_t;
 /* In both precisions len and cap describe the value planes. Full tables store metadata
- * per row. In tripartite tables (NULL assignment_weights), metadata holds the zero
+ * per row. In tripartite tables, compact metadata holds the zero
  * signature and witness followed by the generators in bit order. */
 typedef struct rw_complex_table {
   rw_complex_bound_t bound;
+  uint64_t *signature_bits; /* local rows, or NULL for pool ids */
   uint32_t *signatures;
   uint64_t *assignments;
-  uint32_t *assignment_weights;
   long double *re;
   long double *im;
   uint32_t *signature_slots;
@@ -176,12 +207,13 @@ typedef struct rw_complex_table {
   size_t cap;
   size_t signature_slots_mask;
   bool sparse;
+  bool compact_metadata;
 } rw_complex_table_t;
 typedef struct rw_complex64_table {
   rw_complex_bound_t bound;
+  uint64_t *signature_bits; /* local rows, or NULL for pool ids */
   uint32_t *signatures;
   uint64_t *assignments;
-  uint32_t *assignment_weights;
   double *re;
   double *im;
   uint32_t *signature_slots;
@@ -189,6 +221,7 @@ typedef struct rw_complex64_table {
   size_t cap;
   size_t signature_slots_mask;
   bool sparse;
+  bool compact_metadata;
 } rw_complex64_table_t;
 typedef struct rw_dense_basis {
   uint64_t *pivot_rows;
@@ -219,8 +252,8 @@ typedef struct rw_twist_plan {
  * as coordinates. Other tables store the coordinate of each row in lcoord/rcoord.
  * P and Q map the child coordinates to the parent, and B represents crossing parity.
  * A pair kernel precomputes lproj/rproj and mfold to reduce each pair to an XOR and
- * a parity, and interns each parent coordinate once. Above the dense cap it uses
- * extrinsic signatures; complete-table profiles still use the generator maps. */
+ * a parity. The floating dense path takes ownership of sig_memo as a row index.
+ * The hashed path memoizes the interned signature when the lookups fit. */
 typedef struct rw_join_plan {
   bool active;
   uint32_t ldim;
@@ -258,10 +291,33 @@ typedef struct rw_signature_pool {
   size_t words;
   rw_sig_ht_t ht; /* hash table index; only populated when len > RW_SIG_HT_THRESHOLD */
 } rw_signature_pool_t;
+const uint64_t *rw_signature_bits(const rw_signature_pool_t *pool, uint32_t signature);
+
+typedef struct rw_signature_view {
+  const rw_signature_pool_t *pool;
+  const uint32_t *ids;
+  const uint64_t *bits;
+} rw_signature_view_t;
+
+static inline const uint64_t *rw_signature_view_bits(rw_signature_view_t view, size_t row) {
+  return view.bits ? view.bits + row * view.pool->words
+                   : rw_signature_bits(view.pool, view.ids[row]);
+}
+
+static inline void rw_join_parent_bits(rw_signature_view_t left, size_t i,
+                                       rw_signature_view_t right, size_t j, const uint64_t *outside,
+                                       size_t words, uint64_t *bits) {
+  const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
+  qsop_bitset_copy(bits, rw_signature_view_bits(left, i), words);
+  qsop_bitset_xor_simd(bits, rw_signature_view_bits(right, j), words, simd);
+  qsop_bitset_and_simd(bits, outside, words, simd);
+}
+
 typedef struct rw_decomposition_score {
   uint32_t cutrank_width;
   uint64_t table_forecast;
   uint64_t join_pair_forecast;
+  uint64_t linear_count_rows;
   bool single_feasible;
   uint64_t single_predicted_ns;
   uint64_t single_peak_bytes;
@@ -342,12 +398,13 @@ static inline uint32_t rw_ctz_u64(uint64_t value) {
 #endif
 }
 
-typedef struct qsop_work_budget qsop_work_budget_t;
-
-enum { RW_WORK_PER_NS = 4U };
+bool rw_decomposition_generate_bounded(const qsop_instance_t *qsop,
+                                       qsop_rankwidth_generator_t generator, const uint32_t *order,
+                                       qsop_work_budget_t *budget,
+                                       qsop_rankwidth_decomposition_t **out, qsop_error_t *error);
 
 static inline uint64_t rw_estimated_ns_for_work(uint64_t work) {
-  return work / RW_WORK_PER_NS + (work % RW_WORK_PER_NS != 0U);
+  return work / QSOP_WORK_PER_NS + (work % QSOP_WORK_PER_NS != 0U);
 }
 
 uint64_t *rw_adjacency_bitsets(const qsop_instance_t *qsop, size_t words, qsop_error_t *error);
@@ -421,7 +478,19 @@ bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d
                   qsop_error_t *error);
 typedef struct {
   uint64_t left_ns, candidates, scored, estimated_ns, exhaustions;
+  const qsop_rankwidth_solve_options_t *count_options;
 } rw_best_plan_t;
+
+bool rw_decomposition_generate_count_best(const qsop_instance_t *qsop,
+                                          const qsop_rankwidth_solve_options_t *solve_options,
+                                          qsop_solve_trace_t *trace,
+                                          qsop_rankwidth_decomposition_t **out,
+                                          rw_decomposition_score_t *score, qsop_error_t *error);
+uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *policy, uint64_t tables,
+                                      uint64_t joins, uint64_t signatures, uint64_t probe_ns);
+bool rw_linear_count_structure(const qsop_instance_t *qsop,
+                               const qsop_rankwidth_decomposition_t *decomposition,
+                               rw_decomposition_score_t *score, qsop_work_budget_t *budget);
 
 typedef struct {
   qsop_rankwidth_generator_t generator;
@@ -560,6 +629,13 @@ bool rw_dense_reference_value_count(uint32_t dim, uint32_t slots_per_signature, 
 bool rw_extract_left_deep_order(const qsop_rankwidth_decomposition_t *decomposition,
                                 uint32_t *order);
 
+void rw_pair_linear_order(const uint64_t *adj, const uint32_t *order, uint32_t nvars,
+                          uint32_t *paired);
+
+void rw_decomposition_try_paired_order(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_options_t *options,
+                                       qsop_rankwidth_decomposition_t **tree);
+
 void rw_fill_all_vars(uint64_t *bits, uint32_t nvars, size_t words);
 
 uint64_t *rw_fourier_assignment(const rw_fourier_table_t *table, size_t index, size_t words);
@@ -575,31 +651,41 @@ bool rw_join_plan_build(uint32_t nvars, const rw_signature_pool_t *pool, const u
                         const uint64_t *right_assignments, size_t rlen, const uint64_t *outside,
                         size_t words, rw_join_plan_t *plan, qsop_error_t *error);
 
-bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *lsigs,
-                             const uint64_t *lassign, size_t llen, bool left_compact,
-                             const uint32_t *rsigs, size_t rlen, bool right_compact,
-                             const uint64_t *outside, rw_join_plan_t *plan);
+bool rw_single_join_geometry(rw_signature_view_t left, const uint64_t *lassign, size_t llen,
+                             bool left_compact, rw_signature_view_t right, size_t rlen,
+                             bool right_compact, const uint64_t *outside, rw_join_plan_t *plan);
 
-bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error);
+bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, uint32_t max_dim, qsop_error_t *error);
 
 void rw_join_plan_free(rw_join_plan_t *plan);
 
-bool rw_join_plan_parent_witness(const rw_join_plan_t *plan, rw_signature_pool_t *pool,
-                                 uint64_t coord, const uint32_t *lsigs, const uint64_t *lassign,
-                                 const uint32_t *rsigs, const uint64_t *rassign,
+void rw_join_plan_parent_witness(const rw_join_plan_t *plan, uint64_t coord,
+                                 rw_signature_view_t left, const uint64_t *lassign,
+                                 rw_signature_view_t right, const uint64_t *rassign,
                                  const uint64_t *outside, size_t words, uint64_t *sig_bits,
-                                 uint64_t *assignment, uint32_t *signature, qsop_error_t *error);
+                                 uint64_t *assignment);
 
-bool rw_join_plan_parent_signature(rw_join_plan_t *plan, rw_signature_pool_t *pool,
-                                   uint64_t parent_coord, uint32_t left_signature,
-                                   uint32_t right_signature, const uint64_t *outside,
-                                   uint64_t *scratch_sig, size_t words, uint32_t *out,
-                                   qsop_error_t *error);
+bool rw_join_parent_signature(rw_signature_pool_t *pool, uint32_t *memo, rw_signature_view_t left,
+                              size_t i, rw_signature_view_t right, size_t j,
+                              const uint64_t *outside, size_t words, uint64_t *scratch,
+                              uint32_t *out, qsop_error_t *error);
 
 bool rw_record_decomposition_diagnostics(const qsop_instance_t *qsop,
                                          const qsop_rankwidth_decomposition_t *decomposition,
-                                         qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                                         qsop_error_t *error);
+                                         const rw_decomposition_score_t *structural_score,
+                                         bool single_mode, qsop_solve_stats_t *stats,
+                                         qsop_solve_trace_t *trace, qsop_error_t *error);
+bool rw_solve_with_decomposition_score(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_t *decomposition,
+                                       uint32_t max_vars, qsop_rankwidth_solve_mode_t mode,
+                                       const qsop_rankwidth_solve_options_t *options,
+                                       const rw_decomposition_score_t *score, qsop_result_t **out,
+                                       qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                                       qsop_error_t *error);
+bool rw_solve_count_mod_with_decomposition_score(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    const rw_decomposition_score_t *score, uint64_t count_modulus, uint64_t *counts,
+    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace, qsop_error_t *error);
 
 bool rw_refuse_large_modulus(const qsop_instance_t *qsop, qsop_error_t *error);
 
@@ -622,7 +708,6 @@ bool rw_reserve_join_map(rw_join_map_t *map, size_t needed, qsop_error_t *error)
 
 bool rw_reserve_reps(rw_table_t *table, size_t needed, size_t words, qsop_error_t *error);
 
-const uint64_t *rw_signature_bits(const rw_signature_pool_t *pool, uint32_t signature);
 
 void rw_signature_pool_free(rw_signature_pool_t *pool);
 
@@ -710,9 +795,8 @@ void rw_table_free(rw_table_t *table);
 void rw_table_sort(rw_table_t *table);
 
 rw_twist_feasibility_t
-rw_twist_plan_build(uint32_t nvars, const uint64_t *adj, const rw_signature_pool_t *pool,
-                    const uint32_t *left_signatures, size_t left_len,
-                    const uint32_t *right_signatures, size_t right_len, const uint64_t *left_vars,
+rw_twist_plan_build(uint32_t nvars, const uint64_t *adj, rw_signature_view_t left, size_t left_len,
+                    rw_signature_view_t right, size_t right_len, const uint64_t *left_vars,
                     const uint64_t *right_vars, const uint64_t *outside, size_t words,
                     bool want_twist, uint32_t max_dim, rw_twist_plan_t *plan, qsop_error_t *error);
 

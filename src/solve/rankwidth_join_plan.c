@@ -106,21 +106,22 @@ void rw_join_plan_free(rw_join_plan_t *plan) {
   free(plan->sig_memo);
   *plan = (rw_join_plan_t){0};
 }
-static bool generator_geometry(const rw_signature_pool_t *pool, const uint32_t *lsigs,
-                               const uint64_t *lassign, const uint32_t *rsigs,
-                               const uint64_t *outside, uint32_t gen[2][RW_SIGNATURE_INDEX_BITS],
-                               rw_join_plan_t *plan) {
+static bool generator_geometry(rw_signature_view_t left, const uint64_t *lassign,
+                               rw_signature_view_t right, const uint64_t *outside,
+                               uint32_t gen[2][RW_SIGNATURE_INDEX_BITS], rw_join_plan_t *plan) {
   const uint32_t a = plan->ldim, b = plan->rdim;
+  const size_t words = left.pool->words;
   const uint64_t *rows[2 * RW_SIGNATURE_INDEX_BITS];
   for (uint32_t i = 0; i < a + b; i++) {
-    rows[i] = rw_signature_bits(pool, i < a ? lsigs[gen[0][i]] : rsigs[gen[1][i - a]]);
+    rows[i] = i < a ? rw_signature_view_bits(left, gen[0][i])
+                    : rw_signature_view_bits(right, gen[1][i - a]);
   }
 
   /* Sample independent exterior columns. Restriction to those bits is injective
    * on the projected row space, so the second elimination needs only word XORs. */
   uint64_t pivots[2 * RW_SIGNATURE_INDEX_BITS] = {0}, projected[2 * RW_SIGNATURE_INDEX_BITS] = {0};
   uint32_t c = 0;
-  for (size_t w = 0; w < pool->words; w++) {
+  for (size_t w = 0; w < words; w++) {
     uint64_t bits = 0;
     for (uint32_t i = 0; i < a + b; i++) {
       bits |= rows[i][w];
@@ -149,37 +150,31 @@ static bool generator_geometry(const rw_signature_pool_t *pool, const uint32_t *
     }
   }
 
-  memset(pivots, 0, sizeof(pivots));
-  uint64_t coords[RW_SIGNATURE_INDEX_BITS] = {0};
+  rw_coordinate_basis_t basis = {.bits = pivots, .cap = RW_SIGNATURE_INDEX_BITS};
+  uint32_t lifts[RW_SIGNATURE_INDEX_BITS];
   for (uint32_t i = 0; i < a + b; i++) {
-    uint64_t row = projected[i], coord = 0;
-    while (row) {
-      const uint32_t bit = rw_ctz_u64(row);
-      if (!pivots[bit]) {
-        const uint64_t unit = UINT64_C(1) << plan->pdim;
-        pivots[bit] = row;
-        coords[bit] = coord ^ unit;
-        coord = unit;
-        plan->parent_gen[plan->pdim++] = i < a ? gen[0][i] : plan->llen + gen[1][i - a];
-        break;
-      }
-      row ^= pivots[bit];
-      coord ^= coords[bit];
+    const uint32_t before = basis.rank;
+    uint32_t coord;
+    if (!rw_coordinate_basis_add(&basis, lifts, 1U, &projected[i], &coord)) {
+      return false;
+    }
+    if (basis.rank != before) {
+      plan->parent_gen[before] = i < a ? gen[0][i] : plan->llen + gen[1][i - a];
     }
     if (i < a) {
       plan->pleft[i] = coord;
-      const uint64_t *witness = qsop_bitset_const_row(lassign, pool->words, gen[0][i]);
+      const uint64_t *witness = qsop_bitset_const_row(lassign, words, gen[0][i]);
       for (uint32_t j = 0; j < b; j++) {
-        plan->brow[i] |=
-            (uint64_t)(qsop_bitset_popcount_intersection_simd(witness, rows[a + j], pool->words,
-                                                              rankwidth_bitset_simd()) &
-                       1U)
-            << j;
+        plan->brow[i] |= (uint64_t)(qsop_bitset_popcount_intersection_simd(
+                                        witness, rows[a + j], words, rankwidth_bitset_simd()) &
+                                    1U)
+                         << j;
       }
     } else {
       plan->pright[i - a] = coord;
     }
   }
+  plan->pdim = basis.rank;
   assert(c == plan->pdim);
   plan->active = true;
   return true;
@@ -192,10 +187,9 @@ static bool generator_geometry(const rw_signature_pool_t *pool, const uint32_t *
  * binary again. Twist and tripartite emit the values in binary order directly.
  * The independent signatures and witnesses are at rows 1 << i, or at i + 1
  * when a tripartite table stores only the generators after the zero row. */
-bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *lsigs,
-                             const uint64_t *lassign, size_t llen, bool left_compact,
-                             const uint32_t *rsigs, size_t rlen, bool right_compact,
-                             const uint64_t *outside, rw_join_plan_t *plan) {
+bool rw_single_join_geometry(rw_signature_view_t left, const uint64_t *lassign, size_t llen,
+                             bool left_compact, rw_signature_view_t right, size_t rlen,
+                             bool right_compact, const uint64_t *outside, rw_join_plan_t *plan) {
   *plan = (rw_join_plan_t){.llen = llen, .rlen = rlen};
   if (!llen || !rlen || (llen & (llen - 1)) || (rlen & (rlen - 1))) {
     return false;
@@ -210,16 +204,15 @@ bool rw_single_join_geometry(const rw_signature_pool_t *pool, const uint32_t *ls
     gen[0][i] = left_compact ? i + 1U : UINT32_C(1) << i;
     gen[1][i] = right_compact ? i + 1U : UINT32_C(1) << i;
   }
-  return generator_geometry(pool, lsigs, lassign, rsigs, outside, gen, plan);
+  return generator_geometry(left, lassign, right, outside, gen, plan);
 }
 
 /* Materialize the pair-loop lookups only when that kernel is selected. */
-bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, qsop_error_t *error) {
+bool rw_join_plan_pair_arrays(rw_join_plan_t *plan, uint32_t max_dim, qsop_error_t *error) {
   if (!plan->active || plan->sig_memo) {
     return true;
   }
-  if (plan->ldim > RW_DENSE_REFERENCE_MAX_DIM || plan->rdim > RW_DENSE_REFERENCE_MAX_DIM ||
-      plan->pdim > RW_DENSE_REFERENCE_MAX_DIM) {
+  if (plan->ldim > max_dim || plan->rdim > max_dim || plan->pdim > max_dim) {
     plan->active = false;
     return true;
   }
@@ -302,8 +295,9 @@ bool rw_join_plan_build(uint32_t nvars, const rw_signature_pool_t *pool, const u
     }
     rw_dense_basis_free(&basis);
   }
-  generator_geometry(pool, left_sigs, left_assignments, right_sigs, outside, gen, plan);
-  ok = rw_join_plan_pair_arrays(plan, error);
+  generator_geometry((rw_signature_view_t){.pool = pool, .ids = left_sigs}, left_assignments,
+                     (rw_signature_view_t){.pool = pool, .ids = right_sigs}, outside, gen, plan);
+  ok = rw_join_plan_pair_arrays(plan, RW_DENSE_REFERENCE_MAX_DIM, error);
 
 cleanup:
   rw_dense_basis_free(&basis);
@@ -313,60 +307,46 @@ cleanup:
   }
   return ok;
 }
-bool rw_join_plan_parent_witness(const rw_join_plan_t *plan, rw_signature_pool_t *pool,
-                                 uint64_t coord, const uint32_t *lsigs, const uint64_t *lassign,
-                                 const uint32_t *rsigs, const uint64_t *rassign,
+void rw_join_plan_parent_witness(const rw_join_plan_t *plan, uint64_t coord,
+                                 rw_signature_view_t left, const uint64_t *lassign,
+                                 rw_signature_view_t right, const uint64_t *rassign,
                                  const uint64_t *outside, size_t words, uint64_t *sig_bits,
-                                 uint64_t *assignment, uint32_t *signature, qsop_error_t *error) {
+                                 uint64_t *assignment) {
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
   qsop_bitset_zero(sig_bits, words);
   qsop_bitset_zero(assignment, words);
   while (coord != 0U) {
     const size_t gen = plan->parent_gen[rw_ctz_u64(coord)];
-    const bool left = gen < plan->llen;
-    const uint32_t row = (uint32_t)(left ? gen : gen - plan->llen);
-    const uint32_t sig = left ? lsigs[row] : rsigs[row];
-    qsop_bitset_xor_simd(sig_bits, rw_signature_bits(pool, sig), words, simd);
-    qsop_bitset_xor_simd(assignment, qsop_bitset_const_row(left ? lassign : rassign, words, row),
-                         words, simd);
+    const bool from_left = gen < plan->llen;
+    const uint32_t row = (uint32_t)(from_left ? gen : gen - plan->llen);
+    qsop_bitset_xor_simd(sig_bits, rw_signature_view_bits(from_left ? left : right, row), words,
+                         simd);
+    qsop_bitset_xor_simd(
+        assignment, qsop_bitset_const_row(from_left ? lassign : rassign, words, row), words, simd);
     coord &= coord - 1U;
   }
   qsop_bitset_and_simd(sig_bits, outside, words, simd);
-  return rw_signature_pool_intern(pool, sig_bits, signature, error);
 }
 
-bool rw_join_plan_parent_signature(rw_join_plan_t *plan, rw_signature_pool_t *pool,
-                                   uint64_t parent_coord, uint32_t left_signature,
-                                   uint32_t right_signature, const uint64_t *outside,
-                                   uint64_t *scratch_sig, size_t words, uint32_t *out,
-                                   qsop_error_t *error) {
-  uint32_t signature = plan->sig_memo[parent_coord];
-  if (signature == UINT32_MAX) {
-    /* First occurrence of this parent coordinate: intern the full-width bits exactly as the
-     * extrinsic path would, so pool ids (and everything downstream) match it bit for bit. */
-    const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
-    qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, left_signature), words);
-    qsop_bitset_xor_simd(scratch_sig, rw_signature_bits(pool, right_signature), words, simd);
-    qsop_bitset_and_simd(scratch_sig, outside, words, simd);
-    if (!rw_signature_pool_intern(pool, scratch_sig, &signature, error)) {
-      return false;
-    }
-    plan->sig_memo[parent_coord] = signature;
-  }
+bool rw_join_parent_signature(rw_signature_pool_t *pool, uint32_t *memo, rw_signature_view_t left,
+                              size_t i, rw_signature_view_t right, size_t j,
+                              const uint64_t *outside, size_t words, uint64_t *scratch,
+                              uint32_t *out, qsop_error_t *error) {
+  if (memo && *memo != UINT32_MAX) {
 #ifndef NDEBUG
-  {
-    /* Differential oracle: the memoized id must equal a fresh extrinsic computation. */
-    const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
-    uint32_t check = 0;
-    qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, left_signature), words);
-    qsop_bitset_xor_simd(scratch_sig, rw_signature_bits(pool, right_signature), words, simd);
-    qsop_bitset_and_simd(scratch_sig, outside, words, simd);
-    if (!rw_signature_pool_intern(pool, scratch_sig, &check, error)) {
-      return false;
-    }
-    assert(check == signature);
-  }
+    /* Check the coordinate against the full extrinsic signature. */
+    rw_join_parent_bits(left, i, right, j, outside, words, scratch);
+    assert(qsop_bitset_equal(scratch, rw_signature_bits(pool, *memo), words));
 #endif
-  *out = signature;
+    *out = *memo;
+    return true;
+  }
+  rw_join_parent_bits(left, i, right, j, outside, words, scratch);
+  if (!rw_signature_pool_intern(pool, scratch, out, error)) {
+    return false;
+  }
+  if (memo) {
+    *memo = *out;
+  }
   return true;
 }

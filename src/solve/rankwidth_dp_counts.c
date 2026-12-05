@@ -406,16 +406,210 @@ static bool linear_table_add(uint64_t *dst, uint64_t value, uint64_t modulus, qs
   }
   return qsop_count_add(dst, value, error);
 }
-static uint64_t linear_table_nonzero_entries(const rw_linear_table_t *table, uint32_t r) {
+static uint64_t count_nonzero_entries(const uint64_t *counts, size_t rows, uint32_t r) {
   uint64_t count = 0;
-  for (size_t i = 0; i < table->len; i++) {
-    const uint64_t *row = &table->counts[i * (size_t)r];
+  for (size_t i = 0; i < rows; i++) {
+    const uint64_t *row = &counts[i * (size_t)r];
     for (uint32_t residue = 0; residue < r; residue++) {
       count += row[residue] != 0;
     }
   }
   return count;
 }
+
+/* Incoming parity is the dot product with the old coordinates. The zero branch
+ * projects and inserts a zero bit if the basis grows. The one branch then XORs
+ * select in the new coordinates. */
+typedef struct rw_linear_step {
+  uint32_t incoming;
+  uint32_t projected_mask;
+  uint32_t low_mask;
+  uint32_t insert;
+  uint32_t select;
+} rw_linear_step_t;
+
+static uint32_t linear_basis_pivot(const rw_coordinate_basis_t *basis, const uint32_t *order,
+                                   uint32_t nvars, size_t words, uint32_t pos,
+                                   const uint64_t *row) {
+  if (basis->positions == NULL) {
+    if (!qsop_bitset_empty(row, words)) {
+      for (uint32_t candidate = nvars - 1U; candidate > pos; candidate--) {
+        if (qsop_bitset_get(row, order[candidate])) {
+          return candidate;
+        }
+      }
+    }
+    return pos;
+  }
+  uint32_t pivot = pos;
+  for (size_t w = 0; w < words; w++) {
+    for (uint64_t bits = row[w]; bits != 0; bits &= bits - 1U) {
+      const uint32_t candidate = basis->positions[w * 64U + rw_ctz_u64(bits)];
+      if (candidate > pivot) {
+        pivot = candidate;
+      }
+    }
+  }
+  return pivot;
+}
+
+/* Pivot on the last nonzero column in solve order. When that column leaves the
+ * suffix, its basis vector projects to zero, so projection just drops a bit. */
+static bool linear_basis_step(rw_coordinate_basis_t *basis, const uint64_t *adj,
+                              const uint32_t *order, uint32_t nvars, size_t words, uint32_t pos,
+                              const uint64_t *suffix, uint64_t *row, rw_linear_step_t *step) {
+  const uint32_t v = order[pos];
+  *step = (rw_linear_step_t){.low_mask = UINT32_MAX};
+  for (uint32_t i = 0; i < basis->rank; i++) {
+    uint64_t *vector = qsop_bitset_row(basis->bits, words, i);
+    step->incoming |= (uint32_t)qsop_bitset_get(vector, v) << i;
+    qsop_bitset_clear(vector, v);
+  }
+  if (basis->rank != 0 && basis->pivots[basis->rank - 1U] == pos) {
+    basis->rank--;
+  }
+  step->projected_mask = (UINT32_C(1) << basis->rank) - 1U;
+
+  const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
+  for (size_t w = 0; w < words; w++) {
+    row[w] = neighbors[w] & suffix[w];
+  }
+  step->select = rw_coordinate_basis_reduce(basis, order, words, row);
+  const uint32_t pivot = linear_basis_pivot(basis, order, nvars, words, pos, row);
+  if (pivot == pos) {
+    return true;
+  }
+  if (!rw_coordinate_basis_reserve(basis, words)) {
+    return false;
+  }
+
+  /* The reduced neighbor row supplies one new coordinate. Insert it at
+   * its pivot position, shifting the higher coordinate bits up by one. */
+  uint32_t i = basis->rank;
+  while (i != 0 && basis->pivots[i - 1U] < pivot) {
+    basis->pivots[i] = basis->pivots[i - 1U];
+    qsop_bitset_copy(qsop_bitset_row(basis->bits, words, i),
+                     qsop_bitset_const_row(basis->bits, words, i - 1U), words);
+    i--;
+  }
+  basis->pivots[i] = pivot;
+  qsop_bitset_copy(qsop_bitset_row(basis->bits, words, i), row, words);
+  basis->rank++;
+  step->insert = 1U;
+  step->low_mask = (UINT32_C(1) << i) - 1U;
+  step->select = (step->select & step->low_mask) | ((step->select & ~step->low_mask) << 1U) |
+                 (UINT32_C(1) << i);
+  return true;
+}
+
+static bool linear_dense_prepare(rw_coordinate_basis_t *basis, const uint64_t *adj,
+                                 const uint32_t *order, uint32_t nvars, uint32_t r, size_t words,
+                                 uint64_t *suffix, uint64_t *row, rw_linear_table_t *current,
+                                 rw_linear_table_t *next, bool *over_budget,
+                                 rw_decomposition_score_t *score, qsop_work_budget_t *budget) {
+  /* Each cut reaches every row of its span, even if some modular counts cancel.
+   * The two buffer capacities therefore fit inside the old count buffers. */
+  const uint64_t row_budget = RW_COORDINATE_DENSE_BYTES / sizeof(*row) / r;
+  size_t caps[2] = {1U, 0U};
+  uint32_t insertions = 0;
+  *over_budget = false;
+  basis->rank = 0;
+  rw_fill_all_vars(suffix, nvars, words);
+  for (uint32_t pos = 0; pos < nvars; pos++) {
+    if (score != NULL) {
+      if (!qsop_charge_work(budget, (3U + basis->rank) * words + 1U)) {
+        return false;
+      }
+      const uint64_t rows = UINT64_C(1) << basis->rank;
+      score->linear_count_rows += rows;
+      if (pos != 0) {
+        const uint64_t *neighbors = qsop_bitset_const_row(adj, words, order[pos]);
+        score->join_pair_forecast += rows * (qsop_bitset_empty(neighbors, words) ? 1U : 2U);
+      }
+    }
+    qsop_bitset_clear(suffix, order[pos]);
+    rw_linear_step_t step;
+    if (!linear_basis_step(basis, adj, order, nvars, words, pos, suffix, row, &step)) {
+      return false;
+    }
+    const size_t rows = (size_t)1U << basis->rank;
+    size_t *cap = &caps[(pos + 1U) % 2U];
+    if (rows > *cap) {
+      *cap = rows;
+    }
+    if ((uint64_t)caps[0] + caps[1] > row_budget) {
+      *over_budget = true;
+      return false;
+    }
+    /* Each insertion produces a signature missing from every earlier cut:
+     * otherwise its projection would already belong to this cut's basis.
+     * After 32 insertions plus the zero signature, the old pool would have
+     * 64 rows, enough to cover the inverse order and the basis. */
+    if (words > 1U && step.insert != 0 && ++insertions == 32U) {
+      basis->positions = calloc(nvars, sizeof(*basis->positions));
+      if (basis->positions == NULL) {
+        return false;
+      }
+      for (uint32_t i = 0; i < nvars; i++) {
+        basis->positions[order[i]] = i;
+      }
+    }
+  }
+  assert(basis->rank == 0);
+  if (score != NULL) {
+    const uint64_t max_rows = caps[0] > caps[1] ? caps[0] : caps[1];
+    score->cutrank_width = rw_ctz_u64(max_rows);
+    score->table_forecast = max_rows * r;
+    return true;
+  }
+  current->counts = calloc(caps[0] * r, sizeof(*row));
+  next->counts = calloc(caps[1] * r, sizeof(*row));
+  if (current->counts == NULL || next->counts == NULL) {
+    linear_table_free(current);
+    linear_table_free(next);
+    return false;
+  }
+  current->len = 1U;
+  return true;
+}
+
+bool rw_linear_count_structure(const qsop_instance_t *qsop,
+                               const qsop_rankwidth_decomposition_t *decomposition,
+                               rw_decomposition_score_t *score, qsop_work_budget_t *budget) {
+  const size_t words = decomposition->words;
+  uint32_t *order = calloc(qsop->nvars, sizeof(*order));
+  if (order == NULL || !rw_extract_left_deep_order(decomposition, order)) {
+    free(order);
+    return false;
+  }
+  uint64_t *adj = rw_adjacency_bitsets_bounded(qsop, words, budget, NULL);
+  uint64_t *scratch = calloc(2U * words, sizeof(*scratch));
+  rw_coordinate_basis_t basis = {0};
+  rw_decomposition_score_t linear = {0};
+  bool over_budget;
+  const bool ok =
+      adj != NULL && scratch != NULL &&
+      linear_dense_prepare(&basis, adj, order, qsop->nvars, (uint32_t)qsop->r, words, scratch,
+                           scratch + words, NULL, NULL, &over_budget, &linear, budget);
+  free(basis.bits);
+  free(basis.positions);
+  free(scratch);
+  free(adj);
+  free(order);
+  if (ok) {
+    *score = linear;
+  }
+  return ok;
+}
+
+static bool count_parity(uint32_t bits) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_parity(bits) != 0;
+#else
+  return (qsop_popcount_u64(bits) & 1U) != 0;
+#endif
+}
+
 static void rw_transition_csr_free(rw_transition_csr_t *csr) {
   if (csr == NULL) {
     return;
@@ -513,23 +707,44 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   rw_signature_pool_t pool = {0};
   rw_linear_table_t current = {0};
   rw_linear_table_t next = {0};
+  rw_coordinate_basis_t basis = {0};
   uint64_t *suffix = calloc(w, sizeof(*suffix));
   uint64_t *zero_bits = calloc(w, sizeof(*zero_bits));
   uint64_t *one_bits = calloc(w, sizeof(*one_bits));
   bool ok = false;
-  if (suffix == NULL || zero_bits == NULL || one_bits == NULL ||
-      !rw_signature_pool_init(&pool, words, error)) {
+  if (suffix == NULL || zero_bits == NULL || one_bits == NULL) {
     qsop_set_error(error, "out of memory while allocating rankwidth linear DP state");
     goto cleanup;
   }
 
-  uint32_t zero_signature = 0;
-  size_t zero_row = 0;
-  if (!rw_signature_pool_intern(&pool, zero_bits, &zero_signature, error) ||
-      !linear_table_signature_index(&current, zero_signature, r, &zero_row, error)) {
-    goto cleanup;
+  const uint64_t start = qsop_trace_begin(trace);
+  bool over_budget;
+  bool dense = linear_dense_prepare(&basis, adj, order, qsop->nvars, r, words, suffix, zero_bits,
+                                    &current, &next, &over_budget, NULL, NULL);
+  uint32_t paired_order[64];
+  if (over_budget && words == 1U) {
+    rw_pair_linear_order(adj, order, qsop->nvars, paired_order);
+    dense = linear_dense_prepare(&basis, adj, paired_order, qsop->nvars, r, words, suffix,
+                                 zero_bits, &current, &next, &over_budget, NULL, NULL);
+    if (dense) {
+      order = paired_order;
+    }
   }
-  current.counts[zero_row * (size_t)r] = count_modulus == 0 ? 1U : 1U % count_modulus;
+  if (!dense) {
+    free(basis.bits);
+    basis.bits = NULL;
+    free(basis.positions);
+    basis.positions = NULL;
+    qsop_bitset_zero(zero_bits, words);
+    uint32_t zero_signature = 0;
+    size_t zero_row = 0;
+    if (!rw_signature_pool_init(&pool, words, error) ||
+        !rw_signature_pool_intern(&pool, zero_bits, &zero_signature, error) ||
+        !linear_table_signature_index(&current, zero_signature, r, &zero_row, error)) {
+      goto cleanup;
+    }
+  }
+  current.counts[0] = count_modulus == 0 ? 1U : 1U % count_modulus;
 
   rw_fill_all_vars(suffix, qsop->nvars, words);
   uint64_t table_entries = 0;
@@ -538,41 +753,57 @@ static bool solve_rankwidth_linear_count_table_mod_once(
   uint64_t max_signature_entries = 0;
   uint64_t value_transitions = 0;
   uint64_t signature_transitions = 0;
-  const uint64_t start = qsop_trace_begin(trace);
 
   for (uint32_t pos = 0; pos < qsop->nvars; pos++) {
     const uint32_t v = order[pos];
     qsop_bitset_clear(suffix, v);
-    linear_table_clear(&next, r);
-
-    for (size_t row = 0; row < current.len; row++) {
-      const uint32_t signature = current.signatures[row];
-      const uint64_t *sig_bits = rw_signature_bits(&pool, signature);
-      const bool incoming_odd = qsop_bitset_get(sig_bits, v);
-
-      qsop_bitset_copy(zero_bits, sig_bits, words);
-      qsop_bitset_and(zero_bits, suffix, words);
-
-      qsop_bitset_copy(one_bits, zero_bits, words);
-      const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
-      for (size_t word = 0; word < words; word++) {
-        one_bits[word] ^= neighbors[word] & suffix[word];
+    rw_linear_step_t step = {0};
+    if (dense) {
+      if (!linear_basis_step(&basis, adj, order, qsop->nvars, words, pos, suffix, zero_bits,
+                             &step)) {
+        qsop_set_error(error, "internal error: rankwidth linear basis exceeds planned rank");
+        goto cleanup;
       }
+      next.len = (size_t)1U << basis.rank;
+      memset(next.counts, 0, next.len * r * sizeof(*next.counts));
+    } else {
+      linear_table_clear(&next, r);
+    }
 
-      uint32_t zero_sig = 0;
-      uint32_t one_sig = 0;
+    const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
+    const uint32_t unary = (uint32_t)(qsop->unary[v] % r);
+    const uint32_t odd_shift = (uint32_t)(((uint64_t)unary + sign) % r);
+    for (size_t row = 0; row < current.len; row++) {
       size_t zero_idx = 0;
       size_t one_idx = 0;
-      if (!rw_signature_pool_intern(&pool, zero_bits, &zero_sig, error) ||
-          !rw_signature_pool_intern(&pool, one_bits, &one_sig, error) ||
-          !linear_table_signature_index(&next, zero_sig, r, &zero_idx, error) ||
-          !linear_table_signature_index(&next, one_sig, r, &one_idx, error)) {
-        goto cleanup;
+      bool incoming_odd;
+      if (dense) {
+        const uint32_t projected = (uint32_t)row & step.projected_mask;
+        zero_idx = (projected & step.low_mask) | ((projected & ~step.low_mask) << step.insert);
+        one_idx = zero_idx ^ step.select;
+        incoming_odd = count_parity((uint32_t)row & step.incoming);
+      } else {
+        const uint64_t *sig_bits = rw_signature_bits(&pool, current.signatures[row]);
+        incoming_odd = qsop_bitset_get(sig_bits, v);
+        qsop_bitset_copy(zero_bits, sig_bits, words);
+        qsop_bitset_and(zero_bits, suffix, words);
+        qsop_bitset_copy(one_bits, zero_bits, words);
+        for (size_t word = 0; word < words; word++) {
+          one_bits[word] ^= neighbors[word] & suffix[word];
+        }
+
+        uint32_t zero_sig = 0;
+        uint32_t one_sig = 0;
+        if (!rw_signature_pool_intern(&pool, zero_bits, &zero_sig, error) ||
+            !rw_signature_pool_intern(&pool, one_bits, &one_sig, error) ||
+            !linear_table_signature_index(&next, zero_sig, r, &zero_idx, error) ||
+            !linear_table_signature_index(&next, one_sig, r, &one_idx, error)) {
+          goto cleanup;
+        }
       }
       signature_transitions += 2U;
 
-      const uint32_t select_shift =
-          (uint32_t)(((uint64_t)(qsop->unary[v] % r) + (incoming_odd ? (uint64_t)sign : 0U)) % r);
+      const uint32_t select_shift = incoming_odd ? odd_shift : unary;
       const uint64_t *src = &current.counts[row * (size_t)r];
       uint64_t *zero_dst = &next.counts[zero_idx * (size_t)r];
       uint64_t *one_dst = &next.counts[one_idx * (size_t)r];
@@ -599,7 +830,7 @@ static bool solve_rankwidth_linear_count_table_mod_once(
     current = next;
     next = tmp;
 
-    const uint64_t step_entries = linear_table_nonzero_entries(&current, r);
+    const uint64_t step_entries = count_nonzero_entries(current.counts, current.len, r);
     table_entries = qsop_saturating_add_u64(table_entries, step_entries);
     signature_entries = qsop_saturating_add_u64(signature_entries, current.len);
     if (step_entries > max_table_entries) {
@@ -612,8 +843,7 @@ static bool solve_rankwidth_linear_count_table_mod_once(
 
   qsop_counts_clear(r, counts);
   for (size_t row = 0; row < current.len; row++) {
-    const uint64_t *sig_bits = rw_signature_bits(&pool, current.signatures[row]);
-    if (!qsop_bitset_empty(sig_bits, words)) {
+    if (!dense && !qsop_bitset_empty(rw_signature_bits(&pool, current.signatures[row]), words)) {
       continue;
     }
     const uint64_t *src = &current.counts[row * (size_t)r];
@@ -641,15 +871,14 @@ static bool solve_rankwidth_linear_count_table_mod_once(
     stats->join_signature_pairs = signature_transitions;
     stats->rankwidth_linear_transition_events = value_transitions;
     stats->rankwidth_table_assignment_bytes = 0;
-    stats->decomposition_width = rw_decomposition_width(decomposition, adj, stats, error);
-    if (stats->decomposition_width == UINT32_MAX) {
-      goto cleanup;
-    }
+    stats->decomposition_width = stats->rankwidth_cutrank_width;
   }
 
   ok = true;
 
 cleanup:
+  free(basis.bits);
+  free(basis.positions);
   free(suffix);
   free(zero_bits);
   free(one_bits);
@@ -658,10 +887,228 @@ cleanup:
   rw_signature_pool_free(&pool);
   return ok;
 }
-static bool solve_rankwidth_linear_count_table_crt(
-    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
-    const uint64_t *adj, const uint32_t *order, qsop_result_t **out, qsop_solve_stats_t *stats,
-    qsop_solve_trace_t *trace, qsop_error_t *error) {
+/* A child's generator vertices still span its signatures after restricting to
+ * the parent's exterior. Retain the independent vertices as representatives. */
+static bool count_tree_geometry(const uint64_t *adj, const uint64_t *inside, size_t words,
+                                const rw_count_tree_table_t *left,
+                                const rw_count_tree_table_t *right, rw_count_tree_table_t *out,
+                                rw_coordinate_basis_t *basis, uint64_t *row, rw_join_plan_t *plan) {
+  uint32_t lifts[RW_COUNT_MAX_RANK];
+  basis->rank = 0;
+  for (uint32_t i = 0; i < left->rank + right->rank; i++) {
+    const uint32_t v = i < left->rank ? left->generators[i] : right->generators[i - left->rank];
+    const uint64_t *neighbors = qsop_bitset_const_row(adj, words, v);
+    for (size_t w = 0; w < words; w++) {
+      row[w] = neighbors[w] & ~inside[w];
+    }
+    const uint32_t before = basis->rank;
+    uint32_t coord;
+    if (!rw_coordinate_basis_add(basis, lifts, words, row, &coord)) {
+      return false;
+    }
+    if (basis->rank != before) {
+      out->generators[before] = v;
+    }
+    if (i < left->rank) {
+      plan->pleft[i] = coord;
+      for (uint32_t j = 0; j < right->rank; j++) {
+        plan->brow[i] |= (uint64_t)qsop_bitset_get(neighbors, right->generators[j]) << j;
+      }
+    } else {
+      plan->pright[i - left->rank] = coord;
+    }
+  }
+  out->rank = basis->rank;
+  return true;
+}
+
+static uint64_t count_tree_join(const rw_count_tree_table_t *left,
+                                const rw_count_tree_table_t *right, rw_count_tree_table_t *out,
+                                const rw_join_plan_t *plan, uint32_t r, uint64_t modulus) {
+  uint64_t pairs = 0;
+  uint64_t lcoord = 0, crossing = 0;
+  const uint32_t lrows = UINT32_C(1) << left->rank;
+  const uint32_t rrows = UINT32_C(1) << right->rank;
+  /* Gray order updates the projection and crossing mask with one XOR per bit flip. */
+  for (uint32_t i = 0; i < lrows; i++) {
+    if (i != 0) {
+      const uint32_t flip = rw_ctz_u64(i);
+      lcoord ^= plan->pleft[flip];
+      crossing ^= plan->brow[flip];
+    }
+    const uint64_t *lc = left->counts + (size_t)(i ^ (i >> 1U)) * r;
+    uint64_t pcoord = lcoord;
+    for (uint32_t j = 0; j < rrows; j++) {
+      if (j != 0) {
+        pcoord ^= plan->pright[rw_ctz_u64(j)];
+      }
+      const uint32_t ri = j ^ (j >> 1U);
+      const uint64_t *rc = right->counts + (size_t)ri * r;
+      uint64_t *dst = out->counts + pcoord * r;
+      uint32_t shift = count_parity(ri & (uint32_t)crossing) ? r / 2U : 0U;
+      for (uint32_t a = 0; a < r; a++) {
+        if (lc[a] != 0) {
+          uint32_t residue = shift;
+          for (uint32_t b = 0; b < r; b++) {
+            if (rc[b] != 0) {
+              /* Exact mode has fewer than 64 variables, so every partial count fits. */
+              if (modulus == 0) {
+                dst[residue] += lc[a] * rc[b];
+              } else {
+                const uint64_t product = lc[a] == 1U   ? rc[b]
+                                         : rc[b] == 1U ? lc[a]
+                                                       : qsop_mod_mul_u64(lc[a], rc[b], modulus);
+                dst[residue] = qsop_mod_add_u64(dst[residue], product, modulus);
+              }
+              pairs++;
+            }
+            if (++residue == r) {
+              residue = 0;
+            }
+          }
+        }
+        if (++shift == r) {
+          shift = 0;
+        }
+      }
+    }
+  }
+  return pairs;
+}
+
+static bool count_tree_mod_once(const qsop_instance_t *qsop,
+                                const qsop_rankwidth_decomposition_t *decomposition,
+                                const uint64_t *adj, uint64_t modulus, uint64_t *counts,
+                                qsop_solve_stats_t *stats, qsop_solve_trace_t *trace) {
+  const size_t words = decomposition->words;
+  const uint32_t r = (uint32_t)qsop->r;
+  if (r > RW_COUNT_TREE_MAX_RESIDUES) {
+    return false;
+  }
+  const uint64_t limit = RW_COORDINATE_DENSE_BYTES;
+  uint64_t live = (uint64_t)decomposition->nnodes * sizeof(rw_count_tree_table_t) +
+                  (RW_COUNT_MAX_RANK + 1U) * words * sizeof(uint64_t);
+  if (live > limit) {
+    return false;
+  }
+  const uint64_t start = qsop_trace_begin(trace);
+  rw_count_tree_table_t *tables = calloc(decomposition->nnodes, sizeof(*tables));
+  uint64_t *row = malloc(words * sizeof(*row));
+  rw_coordinate_basis_t basis = {0};
+  uint64_t pairs = 0, signature_pairs = 0, entries = 0, signatures = 0, max_entries = 0, joins = 0;
+  uint32_t width = 0;
+  bool ok = false;
+  if (tables == NULL || row == NULL) {
+    goto cleanup;
+  }
+  for (uint32_t i = 0; i < decomposition->postorder_len; i++) {
+    const uint32_t node_id = decomposition->postorder[i];
+    const rw_node_t *node = &decomposition->nodes[node_id];
+    rw_count_tree_table_t *table = &tables[node_id];
+    rw_join_plan_t plan = {0};
+    if (node->kind == RW_NODE_LEAF) {
+      table->rank = !qsop_bitset_empty(qsop_bitset_const_row(adj, words, node->var), words);
+      table->generators[0] = node->var;
+    } else {
+      if (!count_tree_geometry(adj, node_vars_const(decomposition, node_id), words,
+                               &tables[node->left], &tables[node->right], table, &basis, row,
+                               &plan)) {
+        goto cleanup;
+      }
+      qsop_add_saturating_u64(&signature_pairs,
+                              UINT64_C(1) << (tables[node->left].rank + tables[node->right].rank));
+    }
+    if (table->rank > width) {
+      width = table->rank;
+    }
+    const uint64_t rows = UINT64_C(1) << table->rank;
+    const uint64_t cells = rows * r;
+    const uint64_t bytes = cells * sizeof(*row);
+    if (bytes > limit - live) {
+      goto cleanup;
+    }
+    live += bytes;
+    table->counts = calloc((size_t)cells, sizeof(*table->counts));
+    if (table->counts == NULL) {
+      goto cleanup;
+    }
+    if (node->kind == RW_NODE_LEAF) {
+      const uint64_t one = modulus == 0 ? 1U : 1U % modulus;
+      table->counts[0] = one;
+      uint64_t *selected = &table->counts[(size_t)table->rank * r + qsop->unary[node->var] % r];
+      *selected = modulus == 0 ? *selected + one : qsop_mod_add_u64(*selected, one, modulus);
+    } else {
+      rw_count_tree_table_t *left = &tables[node->left], *right = &tables[node->right];
+      qsop_add_saturating_u64(&pairs, count_tree_join(left, right, table, &plan, r, modulus));
+      joins++;
+      live -= ((UINT64_C(1) << left->rank) + (UINT64_C(1) << right->rank)) * r * sizeof(*row);
+      free(left->counts);
+      free(right->counts);
+      left->counts = right->counts = NULL;
+    }
+    if (stats != NULL) {
+      const uint64_t len = count_nonzero_entries(table->counts, (size_t)rows, r);
+      qsop_add_saturating_u64(&entries, len);
+      qsop_add_saturating_u64(&signatures, rows);
+      if (len > max_entries) {
+        max_entries = len;
+      }
+    }
+  }
+
+  const uint64_t *root = tables[decomposition->root].counts;
+  const uint64_t constant = qsop->constant % r;
+  for (uint32_t a = 0; a < r; a++) {
+    counts[(a + constant) % r] = root[a];
+  }
+  qsop_trace_emit_elapsed(trace, "rankwidth.dense_count_tree", 0, pairs, start);
+  if (stats != NULL) {
+    stats->table_entries = entries;
+    stats->max_table_entries = max_entries;
+    stats->signature_entries = signatures;
+    stats->max_signature_entries = UINT64_C(1) << width;
+    stats->join_pairs = pairs;
+    stats->join_signature_pairs = signature_pairs;
+    stats->rankwidth_dense_join_events = joins;
+    stats->decomposition_width = width;
+  }
+  ok = true;
+
+cleanup:
+  if (ok) {
+    free(tables[decomposition->root].counts);
+  } else if (tables != NULL) {
+    for (uint32_t i = 0; i < decomposition->nnodes; i++) {
+      free(tables[i].counts);
+    }
+  }
+  free(tables);
+  free(row);
+  free(basis.bits);
+  return ok;
+}
+
+static bool solve_count_coordinate_pass(const qsop_instance_t *qsop,
+                                        const qsop_rankwidth_decomposition_t *decomposition,
+                                        const uint64_t *adj, const uint32_t *order,
+                                        uint64_t modulus, uint64_t *counts,
+                                        qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                                        qsop_error_t *error) {
+  if (qsop->nedges == 0) {
+    return rw_solve_no_edges_count_table_mod_once(qsop, modulus, counts, stats, trace, error);
+  }
+  if (order != NULL) {
+    return solve_rankwidth_linear_count_table_mod_once(qsop, decomposition, adj, order, modulus,
+                                                       counts, stats, trace, error);
+  }
+  return count_tree_mod_once(qsop, decomposition, adj, modulus, counts, stats, trace);
+}
+
+static bool solve_count_coordinate_crt(const qsop_instance_t *qsop,
+                                       const qsop_rankwidth_decomposition_t *decomposition,
+                                       const uint64_t *adj, const uint32_t *order,
+                                       qsop_result_t **out, qsop_solve_stats_t *stats,
+                                       qsop_solve_trace_t *trace, qsop_error_t *error) {
   const uint32_t r32 = (uint32_t)qsop->r;
   uint64_t *primes = NULL;
   uint64_t *all_counts = NULL;
@@ -695,9 +1142,9 @@ static bool solve_rankwidth_linear_count_table_crt(
   for (size_t p = 0; p < nprimes; p++) {
     qsop_solve_stats_t *stats_for_prime = p == 0 ? stats : NULL;
     qsop_solve_trace_t *trace_for_prime = p == 0 ? trace : NULL;
-    if (!solve_rankwidth_linear_count_table_mod_once(qsop, decomposition, adj, order, primes[p],
-                                                     &all_counts[p * (size_t)r32], stats_for_prime,
-                                                     trace_for_prime, error)) {
+    uint64_t *counts = &all_counts[p * (size_t)r32];
+    if (!solve_count_coordinate_pass(qsop, decomposition, adj, order, primes[p], counts,
+                                     stats_for_prime, trace_for_prime, error)) {
       ok = false;
       break;
     }
@@ -727,26 +1174,25 @@ cleanup:
   qsop_result_free(result);
   return ok;
 }
-static bool solve_rankwidth_linear_count_table(const qsop_instance_t *qsop,
-                                               const qsop_rankwidth_decomposition_t *decomposition,
-                                               const uint64_t *adj, const uint32_t *order,
-                                               qsop_result_t **out, qsop_solve_stats_t *stats,
-                                               qsop_solve_trace_t *trace, qsop_error_t *error) {
+static bool solve_count_coordinates(const qsop_instance_t *qsop,
+                                    const qsop_rankwidth_decomposition_t *decomposition,
+                                    const uint64_t *adj, const uint32_t *order, qsop_result_t **out,
+                                    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+                                    qsop_error_t *error) {
   if (qsop->nvars >= 64U) {
-    return solve_rankwidth_linear_count_table_crt(qsop, decomposition, adj, order, out, stats,
-                                                  trace, error);
+    return solve_count_coordinate_crt(qsop, decomposition, adj, order, out, stats, trace, error);
   }
 
   qsop_result_t *result = calloc(1, sizeof(*result));
   if (result == NULL || !qsop_counts_alloc((uint32_t)qsop->r, &result->counts, error)) {
     qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth linear result");
+    qsop_set_error(error, "out of memory while allocating rankwidth count result");
     return false;
   }
   result->r = (uint32_t)qsop->r;
   result->norm_h = qsop->norm_h;
-  if (!solve_rankwidth_linear_count_table_mod_once(qsop, decomposition, adj, order, 0,
-                                                   result->counts, stats, trace, error)) {
+  if (!solve_count_coordinate_pass(qsop, decomposition, adj, order, 0, result->counts, stats, trace,
+                                   error)) {
     qsop_result_free(result);
     return false;
   }
@@ -764,29 +1210,24 @@ bool rw_compute_join_transition_sign(uint32_t nvars, const uint64_t *adj, rw_sig
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
   const uint32_t sign = r / 2U;
   uint32_t parity;
-  uint32_t parent_sig = 0;
+  uint32_t *memo = NULL;
   if (plan != NULL && plan->active) {
-    /* Coordinate fast path (audit step 2): O(1) word ops per pair; the full-width intern runs
-     * only once per distinct parent coordinate.  Debug builds cross-check against the cached
-     * half-product, which itself asserts against the original adjacency sweep. */
+    /* The coordinate memo interns each distinct signature once. */
     parity = rw_join_plan_parity(plan, plan_i, plan_j);
     assert(parity == cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep,
                                          right_weight, rw_signature_bits(pool, right_signature),
                                          words, simd));
-    if (!rw_join_plan_parent_signature(plan, pool, rw_join_plan_parent_coord(plan, plan_i, plan_j),
-                                       left_signature, right_signature, outside, scratch_sig,
-                                       words, &parent_sig, error)) {
-      return false;
-    }
+    memo = &plan->sig_memo[rw_join_plan_parent_coord(plan, plan_i, plan_j)];
   } else {
     parity = cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep, right_weight,
                                  rw_signature_bits(pool, right_signature), words, simd);
-    qsop_bitset_copy(scratch_sig, rw_signature_bits(pool, left_signature), words);
-    qsop_bitset_xor_simd(scratch_sig, rw_signature_bits(pool, right_signature), words, simd);
-    qsop_bitset_and_simd(scratch_sig, outside, words, simd);
-    if (!rw_signature_pool_intern(pool, scratch_sig, &parent_sig, error)) {
-      return false;
-    }
+  }
+  const rw_signature_view_t left = {.pool = pool, .ids = &left_signature};
+  const rw_signature_view_t right = {.pool = pool, .ids = &right_signature};
+  uint32_t parent_sig;
+  if (!rw_join_parent_signature(pool, memo, left, 0, right, 0, outside, words, scratch_sig,
+                                &parent_sig, error)) {
+    return false;
   }
   *out = (rw_transition_eval_t){
       .valid = true,
@@ -1866,6 +2307,9 @@ bool rw_solve_count_table_mod_once(const qsop_instance_t *qsop,
     return ok;
   }
   free(linear_order);
+  if (count_tree_mod_once(qsop, decomposition, adj, modulus, counts, stats, trace)) {
+    return true;
+  }
 
   rw_table_t *tables =
       calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes, sizeof(*tables));
@@ -1933,11 +2377,12 @@ bool rw_solve_count_table_mod_once(const qsop_instance_t *qsop,
   }
 
   const rw_table_t *root = &tables[decomposition->root];
+  const uint64_t constant = qsop->constant % qsop->r;
   for (size_t i = 0; i < root->len; i++) {
     if (root->entries[i].signature != 0) {
       continue;
     }
-    const uint32_t residue = (uint32_t)((root->entries[i].residue + qsop->constant) % qsop->r);
+    const uint32_t residue = (uint32_t)((root->entries[i].residue + constant) % qsop->r);
     counts[residue] = qsop_mod_add_u64(counts[residue], root->entries[i].count, modulus);
   }
 
@@ -2032,11 +2477,12 @@ static bool solve_sign_edge_crt_build_maps(const qsop_instance_t *qsop,
     }
   }
   const rw_table_t *root = &tables[decomposition->root];
+  const uint64_t constant = qsop->constant % qsop->r;
   for (size_t i = 0; i < root->len; i++) {
     if (root->entries[i].signature != 0) {
       continue;
     }
-    const uint32_t residue = (uint32_t)((root->entries[i].residue + qsop->constant) % qsop->r);
+    const uint32_t residue = (uint32_t)((root->entries[i].residue + constant) % qsop->r);
     counts[residue] = qsop_mod_add_u64(counts[residue], root->entries[i].count, modulus);
   }
   if (stats != NULL) {
@@ -2115,11 +2561,12 @@ static bool solve_sign_edge_crt_use_maps(const qsop_instance_t *qsop,
    * the root join realizes exactly one representative and it lands at index 0, keeping the
    * signature == 0 extraction valid under index keys. */
   const rw_table_t *root = &tables[decomposition->root];
+  const uint64_t constant = qsop->constant % qsop->r;
   for (size_t i = 0; i < root->len; i++) {
     if (root->entries[i].signature != 0) {
       continue;
     }
-    const uint32_t residue = (uint32_t)((root->entries[i].residue + qsop->constant) % qsop->r);
+    const uint32_t residue = (uint32_t)((root->entries[i].residue + constant) % qsop->r);
     counts[residue] = qsop_mod_add_u64(counts[residue], root->entries[i].count, modulus);
   }
   for (uint32_t t = 0; t < nnodes; t++) {
@@ -2196,47 +2643,25 @@ static bool solve_rankwidth_count_table_crt(const qsop_instance_t *qsop,
     ok = solve_sign_edge_crt_use_maps(qsop, decomposition, adj, primes[p],
                                       &all_counts[p * (size_t)r32], maps, error);
   }
-  if (!ok) {
-    for (uint32_t t = 0; t < nnodes; t++) {
-      rw_join_map_free(&maps[t]);
-    }
-    free(maps);
-    free(scratch);
-    rw_signature_pool_free(&pool);
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    return false;
-  }
-  for (uint32_t residue = 0; residue < r32; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)r32 + residue];
-    }
-    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error)) {
-      for (uint32_t t = 0; t < nnodes; t++) {
-        rw_join_map_free(&maps[t]);
-      }
-      free(maps);
-      free(scratch);
-      rw_signature_pool_free(&pool);
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
-    }
-  }
   for (uint32_t t = 0; t < nnodes; t++) {
     rw_join_map_free(&maps[t]);
   }
   free(maps);
   free(scratch);
-  rw_signature_pool_free(&pool);
+  for (uint32_t residue = 0; ok && residue < r32; residue++) {
+    for (size_t p = 0; p < nprimes; p++) {
+      residues[p] = all_counts[p * (size_t)r32 + residue];
+    }
+    ok = qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
+                                      error);
+  }
   free(primes);
   free(all_counts);
   free(residues);
+  if (!ok) {
+    qsop_result_free(result);
+    return false;
+  }
   *out = result;
   return true;
 }
@@ -2341,105 +2766,12 @@ bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_
   free(next);
   return true;
 }
-static bool solve_rankwidth_no_edges_count_table_crt(const qsop_instance_t *qsop,
-                                                     qsop_result_t **out, qsop_solve_stats_t *stats,
-                                                     qsop_solve_trace_t *trace,
-                                                     qsop_error_t *error) {
-  const uint32_t r32 = (uint32_t)qsop->r;
-  uint64_t *primes = NULL;
-  size_t nprimes = 0;
-  if (!qsop_crt_find_primes_for_nvars(qsop->nvars, &primes, &nprimes, error)) {
-    return false;
-  }
-  if (nprimes > SIZE_MAX / (r32 == 0 ? 1U : (size_t)r32) / sizeof(uint64_t)) {
-    free(primes);
-    qsop_set_error(error, "rankwidth no-edge CRT count table is too large");
-    return false;
-  }
-
-  uint64_t *all_counts = calloc(nprimes * (size_t)r32, sizeof(*all_counts));
-  uint64_t *residues = calloc(nprimes == 0 ? 1U : nprimes, sizeof(*residues));
-  qsop_result_t *result = calloc(1, sizeof(*result));
-  if (all_counts == NULL || residues == NULL || result == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth no-edge CRT state");
-    return false;
-  }
-  result->r = r32;
-  result->norm_h = qsop->norm_h;
-  result->count_strings = calloc(r32, sizeof(*result->count_strings));
-  if (result->count_strings == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth no-edge CRT result strings");
-    return false;
-  }
-
-  bool ok = true;
-  for (size_t p = 0; p < nprimes; p++) {
-    qsop_solve_stats_t *stats_for_prime = p == 0 ? stats : NULL;
-    qsop_solve_trace_t *trace_for_prime = p == 0 ? trace : NULL;
-    if (!rw_solve_no_edges_count_table_mod_once(qsop, primes[p], &all_counts[p * (size_t)r32],
-                                                stats_for_prime, trace_for_prime, error)) {
-      ok = false;
-      break;
-    }
-  }
-  if (!ok) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    return false;
-  }
-
-  for (uint32_t residue = 0; residue < r32; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)r32 + residue];
-    }
-    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error)) {
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
-    }
-  }
-
-  free(primes);
-  free(all_counts);
-  free(residues);
-  *out = result;
-  return true;
-}
 bool rw_solve_no_edges_count_table(const qsop_instance_t *qsop, qsop_result_t **out,
                                    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
                                    qsop_error_t *error) {
-  if (qsop->nvars >= 64U) {
-    return solve_rankwidth_no_edges_count_table_crt(qsop, out, stats, trace, error);
-  }
-
-  qsop_result_t *result = calloc(1, sizeof(*result));
-  if (result == NULL || !qsop_counts_alloc((uint32_t)qsop->r, &result->counts, error)) {
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating rankwidth no-edge result");
-    return false;
-  }
-  result->r = (uint32_t)qsop->r;
-  result->norm_h = qsop->norm_h;
-  if (!rw_solve_no_edges_count_table_mod_once(qsop, 0, result->counts, stats, trace, error)) {
-    qsop_result_free(result);
-    return false;
-  }
-  *out = result;
-  return true;
+  return solve_count_coordinates(qsop, NULL, NULL, NULL, out, stats, trace, error);
 }
+
 bool rw_solve_count_table(const qsop_instance_t *qsop,
                           const qsop_rankwidth_decomposition_t *decomposition, const uint64_t *adj,
                           qsop_rankwidth_join_strategy_t join_strategy,
@@ -2460,12 +2792,25 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
       return false;
     }
     if (rw_extract_left_deep_order(decomposition, linear_order)) {
-      const bool ok = solve_rankwidth_linear_count_table(qsop, decomposition, adj, linear_order,
-                                                         out, stats, trace, error);
+      const bool ok =
+          solve_count_coordinates(qsop, decomposition, adj, linear_order, out, stats, trace, error);
       free(linear_order);
       return ok;
     }
     free(linear_order);
+    if (materialize_join_max_pairs == 0 && qsop->r <= RW_COUNT_TREE_MAX_RESIDUES) {
+      qsop_solve_stats_t dense_stats;
+      if (stats != NULL) {
+        dense_stats = *stats;
+      }
+      if (solve_count_coordinates(qsop, decomposition, adj, NULL, out,
+                                  stats != NULL ? &dense_stats : NULL, trace, NULL)) {
+        if (stats != NULL) {
+          *stats = dense_stats;
+        }
+        return true;
+      }
+    }
   }
   if (qsop->nvars >= 64U) {
     return solve_rankwidth_count_table_crt(qsop, decomposition, adj, out, stats, trace, error);
@@ -2645,11 +2990,12 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
   free(outside);
 
   const rw_table_t *root = &tables[decomposition->root];
+  const uint64_t constant = qsop->constant % qsop->r;
   for (size_t i = 0; i < root->len; i++) {
     if (root->entries[i].signature != 0) {
       continue;
     }
-    const uint32_t residue = (uint32_t)((root->entries[i].residue + qsop->constant) % qsop->r);
+    const uint32_t residue = (uint32_t)((root->entries[i].residue + constant) % qsop->r);
     if (!qsop_count_add(&result->counts[residue], root->entries[i].count, error)) {
       for (uint32_t t = 0; t < decomposition->nnodes; t++) {
         rw_table_free(&tables[t]);

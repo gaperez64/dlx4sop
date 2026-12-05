@@ -475,7 +475,8 @@ if cc.has_link_argument('-Wl,--wrap=calloc')
     dependencies: dlx4sop_core_dep,
     link_args: ['-Wl,--wrap=calloc', '-Wl,--wrap=malloc',
                 '-Wl,--wrap=rw_join_plan_pair_arrays', '-Wl,--wrap=rw_twist_plan_build',
-                '-Wl,--wrap=rw_tripartite_compile'],
+                '-Wl,--wrap=rw_tripartite_compile', '-Wl,--wrap=rw_complex_slots_rehash',
+                '-Wl,--wrap=rw_complex64_slots_rehash'],
   ), args: files('tests/golden/solve_tripartite_auto.qsop',
                  'tests/golden/solve_tripartite_auto.rwdec'), suite: 'unit')
 endif
@@ -496,6 +497,18 @@ test(
 
 python3 = find_program('python3', required: false)
 if python3.found()
+  rankwidth_linear = executable(
+    'test-rankwidth-linear',
+    'tests/unit/test_rankwidth_linear.c',
+    dependencies: dlx4sop_core_dep,
+  )
+  dispatch_fault = []
+  if host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+    if cc.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
+      dispatch_fault = [shared_module('rankwidth-dispatch-fault', 'tests/rankwidth_dispatch_fault.c',
+                                     include_directories: include_directories('include', 'src/solve'))]
+    endif
+  endif
   test(
     'sop-check golden',
     python3,
@@ -565,9 +578,9 @@ if python3.found()
     args: [
       files('tests/test_rankwidth_table.py'),
       sop_solve.full_path(),
-      meson.current_source_dir(),
-    ],
-    depends: sop_solve,
+      rankwidth_linear,
+    ] + dispatch_fault,
+    depends: [sop_solve, rankwidth_linear] + dispatch_fault,
     timeout: 60,
   )
   test(
@@ -772,13 +785,6 @@ if python3.found()
     depends: sop_solve,
     timeout: 60,
   )
-  dispatch_fault = []
-  if host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
-    if cc.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
-      dispatch_fault = [shared_module('rankwidth-dispatch-fault', 'tests/rankwidth_dispatch_fault.c',
-                                     include_directories: include_directories('include', 'src/solve'))]
-    endif
-  endif
   test(
     'rankwidth join strategy smoke',
     python3,

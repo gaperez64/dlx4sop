@@ -147,20 +147,22 @@ void qsop_stats_dispose(qsop_stats_t *stats) {
 }
 
 static bool compute_width_diagnostics_with_order(const qsop_instance_t *qsop, qsop_stats_t *stats,
-                                                 uint32_t *order, qsop_error_t *error) {
+                                                 uint32_t *order, qsop_work_budget_t *budget,
+                                                 qsop_error_t *error) {
   /* Exact prefix cut rank via the incremental GF(2) core (was a dense O(nvars^4/64) rebuild per
    * cut). */
-  if (!qsop_prefix_cut_rank(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
-                            &stats->prefix_cut_rank, error)) {
+  if (!qsop_prefix_cut_rank_bounded(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
+                                    &stats->prefix_cut_rank, budget, error)) {
     return false;
   }
   /* Min-fill width/fill/order via the shared sparse core. The elimination order is only captured
    * for the small (<=63-var) case, matching the historical contract. */
   uint32_t *order_out = qsop->nvars <= 63U ? order : NULL;
-  if (!qsop_min_fill_eliminate(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
-                               QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, order_out,
-                               &stats->min_fill_width, &stats->min_fill_edges,
-                               &stats->min_fill_dp_work, NULL, error)) {
+  if (!qsop_min_fill_eliminate_bounded(qsop->nvars, qsop->edge_u, qsop->edge_v, qsop->nedges,
+                                       QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, order_out,
+                                       &stats->min_fill_width, &stats->min_fill_edges,
+                                       &stats->min_fill_dp_work, NULL, budget, error) ||
+      (budget != NULL && budget->exhausted)) {
     return false;
   }
   stats->width_diagnostics_available = true;
@@ -356,7 +358,8 @@ static bool compute_exact_widths(const qsop_instance_t *qsop, const qsop_stats_o
 }
 
 static bool compute_stats_internal(const qsop_instance_t *qsop, const qsop_stats_options_t *options,
-                                   qsop_stats_t *stats, uint32_t *order, qsop_error_t *error) {
+                                   qsop_stats_t *stats, uint32_t *order, qsop_work_budget_t *budget,
+                                   qsop_error_t *error) {
   if (qsop == NULL || stats == NULL) {
     qsop_set_error(error, "internal error: null stats argument");
     return false;
@@ -439,7 +442,7 @@ static bool compute_stats_internal(const qsop_instance_t *qsop, const qsop_stats
   free(colind);
   free(visited);
   free(queue);
-  if (!compute_width_diagnostics_with_order(qsop, stats, order, error)) {
+  if (!compute_width_diagnostics_with_order(qsop, stats, order, budget, error)) {
     return false;
   }
   if (!compute_exact_widths(qsop, options, stats, error)) {
@@ -451,16 +454,23 @@ static bool compute_stats_internal(const qsop_instance_t *qsop, const qsop_stats
 bool qsop_compute_stats_with_options(const qsop_instance_t *qsop,
                                      const qsop_stats_options_t *options, qsop_stats_t *stats,
                                      qsop_error_t *error) {
-  return compute_stats_internal(qsop, options, stats, NULL, error);
+  return compute_stats_internal(qsop, options, stats, NULL, NULL, error);
 }
 
 bool qsop_compute_stats(const qsop_instance_t *qsop, qsop_stats_t *stats, qsop_error_t *error) {
-  return compute_stats_internal(qsop, NULL, stats, NULL, error);
+  return compute_stats_internal(qsop, NULL, stats, NULL, NULL, error);
 }
 
 bool qsop_compute_stats_with_order(const qsop_instance_t *qsop, qsop_stats_t *stats,
                                    uint32_t *order, qsop_error_t *error) {
-  return compute_stats_internal(qsop, NULL, stats, order, error);
+  return compute_stats_internal(qsop, NULL, stats, order, NULL, error);
+}
+
+bool qsop_compute_stats_with_order_bounded(const qsop_instance_t *qsop, qsop_stats_t *stats,
+                                           uint32_t *order, qsop_work_budget_t *budget,
+                                           qsop_error_t *error) {
+  return qsop_charge_work(budget, 32ULL * ((uint64_t)qsop->nvars + qsop->nedges)) &&
+         compute_stats_internal(qsop, NULL, stats, order, budget, error);
 }
 
 bool qsop_stats_write_text(FILE *file, const qsop_stats_t *stats, qsop_error_t *error) {
