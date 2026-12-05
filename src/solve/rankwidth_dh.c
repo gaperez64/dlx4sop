@@ -341,7 +341,7 @@ bool rw_build_dh(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *de
   bool ok = false;
   if (graph.vertices == NULL || graph.arcs == NULL || graph.buckets == NULL ||
       graph.marked == NULL || graph.pending == NULL || steps == NULL || leaf_link == NULL) {
-    qsop_set_error(error, "out of memory while building dh rankwidth decomposition");
+    qsop_delegate_refuse(error, "out of memory while building dh rankwidth decomposition");
     goto done;
   }
   build_adjacency(&graph, qsop);

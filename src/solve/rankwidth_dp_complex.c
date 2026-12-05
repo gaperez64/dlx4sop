@@ -4,10 +4,10 @@
  * Part of the rankwidth.c file split (pure movement, no logic changes) -- see
  * rankwidth_internal.h for the shared types and cross-TU declarations. */
 #include "../core/qsop_internal.h"
+#include "cost.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/simd.h"
-#include "rankwidth_internal.h"
 #include "rankwidth_tripartite.h"
 #include "trace.h"
 
@@ -560,7 +560,7 @@ static bool rw_twist_workspace_init(rw_twist_workspace_t *ws, const rw_twist_pla
       ws->pair_right == NULL || ws->occ_left == NULL || ws->occ_right == NULL ||
       ws->left_coords == NULL || ws->right_coords == NULL || ws->basis_scratch == NULL ||
       ws->masked == NULL || ws->planes == NULL || ws->reach_work == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth twist join workspace");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth twist join workspace");
     rw_twist_workspace_free(ws);
     return false;
   }
@@ -692,7 +692,7 @@ static bool register_single_parent(const rw_join_plan_t *coords, const rw_single
   const size_t generators = coords->pdim + 1U;
   const size_t value_size = out64 ? sizeof(double) : sizeof(long double);
   if (words && generators > SIZE_MAX / words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth tripartite assignment basis is too large");
+    qsop_rankwidth_refuse(error, "rankwidth tripartite assignment basis is too large");
     return false;
   }
   uint64_t *assignments = malloc(generators * words * sizeof(*assignments));
@@ -715,7 +715,7 @@ static bool register_single_parent(const rw_join_plan_t *coords, const rw_single
       ok = bits || rw_signature_pool_intern(pool, sig, signatures + i, error);
     }
   } else {
-    qsop_set_error(error, "out of memory while allocating rankwidth tripartite table");
+    qsop_rankwidth_refuse(error, "out of memory while allocating rankwidth tripartite table");
   }
   if (!ok) {
     free(bits);
@@ -753,7 +753,7 @@ static bool expand_single_shore(const rw_single_shore_t *shore, rw_signature_poo
     return true;
   }
   if (words && shore->len > SIZE_MAX / words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth single-mode assignment table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth single-mode assignment table is too large");
     return false;
   }
   const rw_signature_view_t source = shore_signatures(shore, pool);
@@ -761,7 +761,7 @@ static bool expand_single_shore(const rw_single_shore_t *shore, rw_signature_poo
   uint64_t *bits = source.bits ? malloc(shore->len * words * sizeof(*bits)) : NULL;
   uint32_t *signatures = bits ? NULL : malloc(shore->len * sizeof(*signatures));
   if ((!bits && !signatures) || !assignments) {
-    qsop_set_error(error, "out of memory while expanding rankwidth tripartite table");
+    qsop_rankwidth_refuse(error, "out of memory while expanding rankwidth tripartite table");
     goto failed;
   }
   if (bits) {
@@ -854,7 +854,7 @@ static bool select_single_join(
   }
   uint64_t workspace;
   if (!rw_single_workspace_limit(memory_budget_bytes, live_bytes, &workspace)) {
-    qsop_set_error(error, "rankwidth single-mode live tables exceed the memory budget");
+    qsop_rankwidth_refuse(error, "rankwidth single-mode live tables exceed the memory budget");
     return false;
   }
   dense_rows->workspace = workspace;
@@ -914,7 +914,7 @@ static bool select_single_join(
     }
   }
   if (!forecast->feasible) {
-    qsop_set_error(error, "rankwidth single-mode join policy is infeasible under its limits");
+    qsop_delegate_refuse(error, "rankwidth single-mode join policy is infeasible under its limits");
     return false;
   }
   if (forecast->selected != RW_SINGLE_JOIN_TRIPARTITE &&
@@ -934,7 +934,7 @@ static bool select_single_join(
   if (index_right) {
     dense_rows->right_indices = malloc(right_nonzero * sizeof(*dense_rows->right_indices));
     if (!dense_rows->right_indices) {
-      qsop_set_error(error, "out of memory while indexing nonzero rankwidth rows");
+      qsop_delegate_refuse(error, "out of memory while indexing nonzero rankwidth rows");
       return false;
     }
     dense_rows->right_count = nonzero_rows(right, out64 != NULL, dense_rows->right_indices);
@@ -955,7 +955,7 @@ static bool select_single_join(
     rw_twist_plan_free(twist_plan);
     if (!rw_single_kernel_is_auto(kernel)) {
       if (status == RW_TWIST_TOO_LARGE) {
-        qsop_set_error(error, "rankwidth twist single-mode join exceeds its dimension cap");
+        qsop_rankwidth_refuse(error, "rankwidth twist single-mode join exceeds its dimension cap");
       }
       return false;
     }
@@ -1052,7 +1052,7 @@ static bool solve_tripartite_join(rw_tripartite_join_t *join, const rw_single_sh
                                  out->im, timed ? &transform_ns : NULL, timed ? &product_ns : NULL);
   }
   if (!ops) {
-    qsop_set_error(error, "out of memory while allocating rankwidth Strassen scratch");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth Strassen scratch");
     return false;
   }
   (out64 ? &out64->bound : &out->bound)->error =
@@ -1335,7 +1335,7 @@ static bool solve_join_complex_twist(rw_twist_workspace_t *ws, rw_signature_pool
                                      uint64_t *scratch_sig, uint64_t *parent_assignment,
                                      size_t words, qsop_error_t *error) {
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth twist single-mode table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth twist single-mode table is too large");
     return false;
   }
   const rw_single_pair_t pair = {
@@ -1464,7 +1464,7 @@ static bool solve_join_complex64_twist(
     const uint64_t *outside, const uint64_t *right_vars, const rw_twist_plan_t *plan,
     uint64_t *scratch_sig, uint64_t *parent_assignment, size_t words, qsop_error_t *error) {
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth twist single-mode table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth twist single-mode table is too large");
     return false;
   }
   const rw_single_pair_t pair = {
@@ -1595,7 +1595,7 @@ static bool rw_complex_transition_csr_build(rw_signature_pool_t *pool,
                                             size_t words, rw_complex_transition_csr_t *csr,
                                             rw_join_plan_t *plan, qsop_error_t *error) {
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth single-mode materialized join table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth single-mode materialized join table is too large");
     return false;
   }
   const rw_single_pair_t pair = {
@@ -1609,7 +1609,8 @@ static bool rw_complex_transition_csr_build(rw_signature_pool_t *pool,
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
   uint32_t *counts = calloc(left->len == 0 ? 1U : left->len, sizeof(*counts));
   if (counts == NULL) {
-    qsop_set_error(error, "out of memory while building rankwidth single-mode transition counts");
+    qsop_delegate_refuse(error,
+                         "out of memory while building rankwidth single-mode transition counts");
     return false;
   }
 
@@ -1641,7 +1642,8 @@ static bool rw_complex_transition_csr_build(rw_signature_pool_t *pool,
       total++;
       if (total > UINT32_MAX) {
         free(counts);
-        qsop_set_error(error, "rankwidth single-mode materialized join has too many transitions");
+        qsop_delegate_refuse(error,
+                             "rankwidth single-mode materialized join has too many transitions");
         return false;
       }
     }
@@ -1653,7 +1655,7 @@ static bool rw_complex_transition_csr_build(rw_signature_pool_t *pool,
     free(counts);
     free(offsets);
     free(items);
-    qsop_set_error(error, "out of memory while building rankwidth single-mode transitions");
+    qsop_delegate_refuse(error, "out of memory while building rankwidth single-mode transitions");
     return false;
   }
   offsets[0] = 0;
@@ -1729,7 +1731,8 @@ static bool rw_complex64_transition_csr_build(rw_signature_pool_t *pool,
                                               size_t words, rw_complex_transition_csr_t *csr,
                                               rw_join_plan_t *plan, qsop_error_t *error) {
   if (left->len > UINT32_MAX || right->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth double single-mode materialized join table is too large");
+    qsop_rankwidth_refuse(error,
+                          "rankwidth double single-mode materialized join table is too large");
     return false;
   }
   const rw_single_pair_t pair = {
@@ -1743,8 +1746,8 @@ static bool rw_complex64_transition_csr_build(rw_signature_pool_t *pool,
   const qsop_simd_vtable_t *simd = rankwidth_bitset_simd();
   uint32_t *counts = calloc(left->len == 0 ? 1U : left->len, sizeof(*counts));
   if (counts == NULL) {
-    qsop_set_error(error,
-                   "out of memory while building rankwidth double single-mode transition counts");
+    qsop_delegate_refuse(
+        error, "out of memory while building rankwidth double single-mode transition counts");
     return false;
   }
 
@@ -1776,8 +1779,8 @@ static bool rw_complex64_transition_csr_build(rw_signature_pool_t *pool,
       total++;
       if (total > UINT32_MAX) {
         free(counts);
-        qsop_set_error(error,
-                       "rankwidth double single-mode materialized join has too many transitions");
+        qsop_delegate_refuse(
+            error, "rankwidth double single-mode materialized join has too many transitions");
         return false;
       }
     }
@@ -1789,7 +1792,8 @@ static bool rw_complex64_transition_csr_build(rw_signature_pool_t *pool,
     free(counts);
     free(offsets);
     free(items);
-    qsop_set_error(error, "out of memory while building rankwidth double single-mode transitions");
+    qsop_delegate_refuse(error,
+                         "out of memory while building rankwidth double single-mode transitions");
     return false;
   }
   offsets[0] = 0;
@@ -1807,7 +1811,8 @@ static bool rw_complex64_transition_csr_build(rw_signature_pool_t *pool,
     free(counts);
     free(offsets);
     free(items);
-    qsop_set_error(error, "out of memory while building rankwidth double single-mode transitions");
+    qsop_delegate_refuse(error,
+                         "out of memory while building rankwidth double single-mode transitions");
     return false;
   }
   memcpy(counts, offsets, left->len * sizeof(*counts));
@@ -2035,7 +2040,7 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
   rw_complex_table_t *tables =
       calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes, sizeof(*tables));
   if (tables == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth single-mode solve state");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth single-mode solve state");
     return false;
   }
 
@@ -2050,7 +2055,7 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
   if (scratch == NULL) {
     free(tables);
     rw_signature_pool_free(&pool);
-    qsop_set_error(error, "out of memory while allocating rankwidth single-mode scratch");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth single-mode scratch");
     return false;
   }
   uint64_t *outside = scratch;
@@ -2088,7 +2093,7 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
       const size_t left_len = tables[node->left].len;
       const size_t right_len = tables[node->right].len;
       if (left_len > 0 && right_len > UINT64_MAX / left_len) {
-        qsop_set_error(error, "rankwidth single-mode join is too large");
+        qsop_rankwidth_refuse(error, "rankwidth single-mode join is too large");
         ok = false;
       } else {
         rw_twist_plan_t twist_plan = {0};
@@ -2317,8 +2322,8 @@ bool rw_solve_single_mode_once_f64(
   rw_complex64_table_t *tables =
       calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes, sizeof(*tables));
   if (tables == NULL) {
-    qsop_set_error(error,
-                   "out of memory while allocating rankwidth double single-mode solve state");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating rankwidth double single-mode solve state");
     return false;
   }
 
@@ -2333,7 +2338,8 @@ bool rw_solve_single_mode_once_f64(
   if (scratch == NULL) {
     free(tables);
     rw_signature_pool_free(&pool);
-    qsop_set_error(error, "out of memory while allocating rankwidth double single-mode scratch");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating rankwidth double single-mode scratch");
     return false;
   }
   uint64_t *outside = scratch;
@@ -2372,7 +2378,7 @@ bool rw_solve_single_mode_once_f64(
       const size_t left_len = tables[node->left].len;
       const size_t right_len = tables[node->right].len;
       if (left_len > 0 && right_len > UINT64_MAX / left_len) {
-        qsop_set_error(error, "rankwidth double single-mode join is too large");
+        qsop_rankwidth_refuse(error, "rankwidth double single-mode join is too large");
         ok = false;
       } else {
         rw_twist_plan_t twist_plan = {0};

@@ -115,7 +115,7 @@ static bool compute_magic_diagnostics(const qsop_instance_t *qsop,
   const size_t capacity = (size_t)qsop->nvars + 1U;
   qsop_magic_mode_class_t *classes = calloc(capacity, sizeof(*classes));
   if (classes == NULL) {
-    qsop_set_error(error, "out of memory while computing magic-mode diagnostics");
+    qsop_delegate_refuse(error, "out of memory while computing magic-mode diagnostics");
     return false;
   }
   for (uint64_t mode = 0; mode < qsop->r; mode++) {
@@ -284,7 +284,7 @@ static bool exact_rankwidth_masks(uint32_t nvars, const uint64_t *adj, uint32_t 
   if (cutrank == NULL || dp == NULL) {
     free(cutrank);
     free(dp);
-    qsop_set_error(error, "out of memory while computing exact rankwidth");
+    qsop_delegate_refuse(error, "out of memory while computing exact rankwidth");
     return false;
   }
 
@@ -392,7 +392,7 @@ static bool compute_stats_internal(const qsop_instance_t *qsop, const qsop_stats
     free(colind);
     free(visited);
     free(queue);
-    qsop_set_error(error, "out of memory while computing stats");
+    qsop_delegate_refuse(error, "out of memory while computing stats");
     return false;
   }
 

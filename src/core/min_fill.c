@@ -6,20 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void min_fill_set_error(qsop_error_t *error, const char *message) {
-  if (error == NULL) {
-    return;
-  }
-  error->path = NULL;
-  error->line = 0;
-  error->column = 0;
-  size_t i = 0;
-  for (; message[i] != '\0' && i + 1U < sizeof(error->message); i++) {
-    error->message[i] = message[i];
-  }
-  error->message[i] = '\0';
-}
-
 typedef struct adjlist {
   uint32_t *data;
   uint32_t len;
@@ -254,7 +240,7 @@ static bool gf2_basis_add(gf2_basis_t *b, uint64_t *row, qsop_error_t *error) {
       b->pivot = np;
     }
     if (nr == NULL || np == NULL) {
-      min_fill_set_error(error, "out of memory while computing prefix cut rank");
+      qsop_delegate_refuse(error, "out of memory while computing prefix cut rank");
       return false;
     }
     b->cap = ncap;
@@ -597,7 +583,7 @@ bool qsop_min_fill_eliminate_bounded(uint32_t nvars, const uint32_t *edge_u, con
 
 cleanup:
   if (!ok) {
-    min_fill_set_error(error, "out of memory while computing min-fill order");
+    qsop_delegate_refuse(error, "out of memory while computing min-fill order");
   }
 
   if (adj != NULL) {

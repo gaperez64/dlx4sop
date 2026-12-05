@@ -34,7 +34,6 @@
 #define RW_TWIST_AUTO_MAX_BYTES UINT64_C(536870912)
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_NUM UINT64_C(11)
 #define RW_SINGLE_AUTO_MIN_SPEEDUP_DEN UINT64_C(10)
-#define RW_BEST_OPTIONAL_BUDGET_CAP_NS UINT64_C(5000000000)
 #define RW_EXACT_DEFAULT_MAX_VARS 16U
 #define RW_EXACT_MAX_VARS 20U
 #define RW_SINGLE_KERNEL_LEGACY_AUTO                                                               \
@@ -64,6 +63,19 @@ typedef struct rw_node {
   uint32_t left;
   uint32_t right;
 } rw_node_t;
+typedef struct rw_decomposition_score {
+  uint32_t cutrank_width;
+  uint64_t table_forecast;
+  uint64_t join_pair_forecast;
+  uint64_t linear_count_rows;
+  bool single_feasible;
+  uint64_t single_predicted_ns;
+  uint64_t single_peak_bytes;
+  uint64_t single_pairwise_joins;
+  uint64_t single_twist_joins;
+  uint64_t single_tripartite_joins;
+} rw_decomposition_score_t;
+
 struct qsop_rankwidth_decomposition {
   uint32_t nvars;
   uint32_t nnodes;
@@ -74,22 +86,14 @@ struct qsop_rankwidth_decomposition {
   uint32_t *postorder;
   uint32_t postorder_len;
   /* Exact decomposition dumps also use the cached width. */
-  uint32_t cached_cutrank_width;
-  uint64_t cached_table_forecast;
-  uint64_t cached_join_pair_forecast;
+  rw_decomposition_score_t cached_score;
   bool single_score_cached;
-  bool cached_single_feasible;
   qsop_rankwidth_single_kernel_t cached_single_kernel;
   qsop_rankwidth_single_precision_t cached_single_precision;
   size_t cached_single_strassen_crossover;
   bool cached_single_even_target_mode;
   uint64_t cached_single_memory_budget_bytes;
-  uint64_t cached_single_predicted_ns;
   uint64_t cached_single_predicted_join_ns;
-  uint64_t cached_single_peak_bytes;
-  uint64_t cached_single_pairwise_joins;
-  uint64_t cached_single_twist_joins;
-  uint64_t cached_single_tripartite_joins;
   uint64_t planner_candidates;
   uint64_t planner_estimated_ns;
   uint64_t planner_budget_ns;
@@ -313,19 +317,6 @@ static inline void rw_join_parent_bits(rw_signature_view_t left, size_t i,
   qsop_bitset_and_simd(bits, outside, words, simd);
 }
 
-typedef struct rw_decomposition_score {
-  uint32_t cutrank_width;
-  uint64_t table_forecast;
-  uint64_t join_pair_forecast;
-  uint64_t linear_count_rows;
-  bool single_feasible;
-  uint64_t single_predicted_ns;
-  uint64_t single_peak_bytes;
-  uint64_t single_pairwise_joins;
-  uint64_t single_twist_joins;
-  uint64_t single_tripartite_joins;
-} rw_decomposition_score_t;
-
 typedef enum rw_single_join_kind {
   RW_SINGLE_JOIN_STREAMING,
   RW_SINGLE_JOIN_MATERIALIZED,
@@ -487,8 +478,6 @@ bool rw_decomposition_generate_count_best(const qsop_instance_t *qsop,
                                           qsop_solve_trace_t *trace,
                                           qsop_rankwidth_decomposition_t **out,
                                           rw_decomposition_score_t *score, qsop_error_t *error);
-uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *policy, uint64_t tables,
-                                      uint64_t joins, uint64_t signatures, uint64_t probe_ns);
 bool rw_linear_count_structure(const qsop_instance_t *qsop,
                                const qsop_rankwidth_decomposition_t *decomposition,
                                rw_decomposition_score_t *score, qsop_work_budget_t *budget);
@@ -524,10 +513,10 @@ void rw_decomposition_best_bounded(const qsop_instance_t *qsop,
                                    rw_best_plan_t *plan, qsop_rankwidth_decomposition_t **out,
                                    rw_decomposition_score_t *out_score);
 
-bool rw_decomposition_legacy_score(const qsop_instance_t *qsop,
-                                   const qsop_rankwidth_decomposition_t *decomposition,
-                                   const uint64_t *adj, rw_decomposition_score_t *out,
-                                   qsop_work_budget_t *budget, qsop_error_t *error);
+bool rw_decomposition_count_structure(const qsop_instance_t *qsop,
+                                      const qsop_rankwidth_decomposition_t *decomposition,
+                                      const uint64_t *adj, rw_decomposition_score_t *out,
+                                      qsop_work_budget_t *budget, qsop_error_t *error);
 bool rw_decomposition_single_score(const qsop_instance_t *qsop,
                                    qsop_rankwidth_decomposition_t *decomposition,
                                    const qsop_rankwidth_decomposition_options_t *options,
@@ -576,11 +565,14 @@ rw_tripartite_profile_t rw_tripartite_profile(uint32_t a, uint32_t b, uint32_t c
 bool rw_structural_tripartite_profile(const uint64_t *adj, uint32_t nvars, size_t words,
                                       const uint64_t *shores[3], const uint32_t ranks[3], bool even,
                                       rw_tripartite_profile_t *profile, qsop_error_t *error);
+bool rw_structural_tripartite_profile_bounded(const uint64_t *adj, uint32_t nvars, size_t words,
+                                              const uint64_t *shores[3], const uint32_t ranks[3],
+                                              bool even, rw_tripartite_profile_t *profile,
+                                              qsop_work_budget_t *budget, qsop_error_t *error);
 
 bool rw_linear_section_build(const qsop_instance_t *qsop,
-                             const qsop_rankwidth_decomposition_t *decomposition,
-                             uint32_t node, const uint64_t *adj, rw_linear_section_t *out,
-                             qsop_error_t *error);
+                             const qsop_rankwidth_decomposition_t *decomposition, uint32_t node,
+                             const uint64_t *adj, rw_linear_section_t *out, qsop_error_t *error);
 void rw_linear_section_free(rw_linear_section_t *section);
 bool rw_linear_section_coord(const rw_linear_section_t *section, const uint64_t *signature,
                              uint64_t *coord, qsop_error_t *error);

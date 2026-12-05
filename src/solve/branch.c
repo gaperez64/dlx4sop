@@ -1,13 +1,13 @@
 #include "../core/qsop_internal.h"
 #include "branch_shadow.h"
 #include "component_key.h"
+#include "cost.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/qsop_stats.h"
 #include "dlx4sop/residual.h"
 #include "dlx4sop/residue.h"
 #include "qpf_magic.h"
-#include "rankwidth_internal.h"
 #include "trace.h"
 
 #include <assert.h>
@@ -23,29 +23,7 @@
 /* ---------------------------------------------------------------------------
  * Private policy defaults (kept out of the public header).
  * --------------------------------------------------------------------------- */
-#define BRANCH_POLICY_DEFAULT_RW_FIXED_OVERHEAD_NS 20000UL
-#define BRANCH_POLICY_DEFAULT_TW_FIXED_OVERHEAD_NS 10000UL
-#define BRANCH_POLICY_DEFAULT_C_RW_TABLE 80UL
-#define BRANCH_POLICY_DEFAULT_C_RW_JOIN 40UL
-#define BRANCH_POLICY_DEFAULT_C_RW_SIG 2000UL
-/* ns per treewidth DP table entry *touched*, summed over every elimination step (see
- * qsop_stats_t.min_fill_dp_work). The unit changed with the unified model: it used to price the
- * peak table, 2^(width+1), with a separate per-nvars join term on top. Calibrated against the
- * fixtures whose right answer is known -- a 32-var path and a 6x6 grid must stay on treewidth,
- * K12,12 / K16,16 / K20,20 must go to rankwidth, and qwalk-noancilla_9 / grover-v-chain_13 must
- * not be probed; any value in [2,8] satisfies all of them, 20 does not. */
-#define BRANCH_POLICY_DEFAULT_C_TW_TABLE 4UL
-/* Single-Fourier timings include all bucket joins and sums for each forecast bag. */
-#define BRANCH_POLICY_DEFAULT_C_TW_SINGLE_TABLE 16UL
-#define BRANCH_POLICY_DEFAULT_C_RW_PROBE 2UL
-/* A single-mode probe also scores crossings and profiles prospective joins. */
-#define BRANCH_POLICY_DEFAULT_C_RW_SINGLE_PROBE 8UL
-#define BRANCH_POLICY_DEFAULT_RW_MIN_SPEEDUP 1.1
-/* ns per QPF stabilizer-list term (summed over modes). Calibrated on the width x magic breakpoint:
- * qpf ~250 us/term, which crosses the (retuned) treewidth cost 4*(2^tw * r) near term_sum =
- * 2^(tw-13). */
-#define BRANCH_POLICY_DEFAULT_C_QPF_TERM_NS 250000UL
-#define BRANCH_POLICY_DEFAULT_QPF_FIXED_OVERHEAD_NS 20000UL
+
 #define BRANCH_SINGLE_DEFAULT_MAX_FALLBACK_VARS 64U
 #define BRANCH_SINGLE_DEFAULT_MAX_SEARCH_NODES UINT64_C(10000000)
 #define BRANCH_SINGLE_DEFAULT_CACHE_BUDGET_MIB 256U
@@ -66,43 +44,6 @@
  * to branch_sum_uncached's fallthrough-to-branching step, since that recursion has no separate
  * max_fallback_vars-style cap of its own). Shared by both entry points' root nvars checks. */
 #define BRANCH_ROOT_SANITY_MULTIPLIER 64U
-
-/* Fill every zero field with its built-in default so callers read fields directly. */
-static qsop_branch_policy_t branch_policy_normalize(const qsop_branch_policy_t *in) {
-  qsop_branch_policy_t p = in != NULL ? *in : (qsop_branch_policy_t){0};
-  if (!p.rw_fixed_overhead_ns)
-    p.rw_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_RW_FIXED_OVERHEAD_NS;
-  if (!p.tw_fixed_overhead_ns)
-    p.tw_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_TW_FIXED_OVERHEAD_NS;
-  if (!p.C_rw_table)
-    p.C_rw_table = BRANCH_POLICY_DEFAULT_C_RW_TABLE;
-  if (!p.C_rw_join)
-    p.C_rw_join = BRANCH_POLICY_DEFAULT_C_RW_JOIN;
-  if (!p.C_rw_sig)
-    p.C_rw_sig = BRANCH_POLICY_DEFAULT_C_RW_SIG;
-  if (!p.C_tw_table)
-    p.C_tw_table = BRANCH_POLICY_DEFAULT_C_TW_TABLE;
-  if (!p.C_rw_probe)
-    p.C_rw_probe = BRANCH_POLICY_DEFAULT_C_RW_PROBE;
-  if (p.rw_min_speedup <= 0.0)
-    p.rw_min_speedup = BRANCH_POLICY_DEFAULT_RW_MIN_SPEEDUP;
-  if (!p.C_qpf_term_ns)
-    p.C_qpf_term_ns = BRANCH_POLICY_DEFAULT_C_QPF_TERM_NS;
-  if (!p.qpf_fixed_overhead_ns)
-    p.qpf_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_QPF_FIXED_OVERHEAD_NS;
-  return p;
-}
-
-static qsop_branch_policy_t branch_single_policy_normalize(const qsop_branch_policy_t *in) {
-  qsop_branch_policy_t p = branch_policy_normalize(in);
-  if (in == NULL || !in->C_tw_table) {
-    p.C_tw_table = BRANCH_POLICY_DEFAULT_C_TW_SINGLE_TABLE;
-  }
-  if (in == NULL || !in->C_rw_probe) {
-    p.C_rw_probe = BRANCH_POLICY_DEFAULT_C_RW_SINGLE_PROBE;
-  }
-  return p;
-}
 
 /* ---------------------------------------------------------------------------
  * JSONL backend-decision emission helpers
@@ -393,8 +334,6 @@ typedef struct branch_search_stats {
   uint32_t max_vars;
 } branch_search_stats_t;
 
-#define BRANCH_QPF_DEFAULT_MAX_TERMS UINT64_C(4096)
-
 #define BRANCH_TREEWIDTH_DELEGATE_MIN_VARS 16U
 #define BRANCH_TREEWIDTH_DELEGATE_MAX_WIDTH 14U
 #define BRANCH_TREEWIDTH_DELEGATE_MAX_BAG_VARS (BRANCH_TREEWIDTH_DELEGATE_MAX_WIDTH + 1U)
@@ -428,17 +367,8 @@ typedef struct branch_search_stats {
  * memory-safe under the 12 GiB budget below), while still refusing realamprandom_26 (~7.1e9,
  * times out). The gap [3.76e9, 7.1e9] is the calibration window. */
 #define BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_DP_WORK UINT64_C(4000000000)
-#define BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH 12U
-/* Memory-safety budget for the treewidth delegate, in MiB. The DP's *peak* live memory is
- * dominated by join intermediates, not the final 2^width table: a width-26 qnn component whose
- * final long-double-complex table is ~2 GiB was measured to peak at ~7.5 GiB (~3.6x). Forecast
- * it conservatively as 2^width * PEAK_BYTES_PER_ENTRY (128 B/entry reproduces the measured peak
- * with headroom: width 26 -> ~8.6 GiB admitted under 12 GiB, width 27 -> ~17 GiB refused) and
- * reject over-budget components *gracefully* as BRANCH_DELEGATE_MISS_MEMORY, rather than letting
- * the DP fail its own allocation mid-run (an error, not a refusal -- observed when the width cap
- * was raised without this guard). Default 12 GiB matches the gauntlet's per-solve RLIMIT_AS;
- * lower --branch-single-delegate-max-memory-mib to match a tighter process limit. */
-#define BRANCH_SINGLE_TREEWIDTH_DELEGATE_PEAK_BYTES_PER_ENTRY UINT64_C(128)
+/* Join intermediates dominate treewidth peak memory. The 12 GiB cap admits width 26
+ * at the cost model's 128 B per entry, matching the gauntlet's address-space budget. */
 #define BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_MEMORY_MIB UINT64_C(12288)
 #define BRANCH_SMALL_COMPONENT_CANONICAL_NVARS 5U
 #define BRANCH_DELEGATION_DEPTH_TOP_K 6U
@@ -456,35 +386,9 @@ static void free_subinstance(qsop_instance_t *sub) {
   *sub = (qsop_instance_t){0};
 }
 
-static uint64_t binary_assignment_forecast(uint32_t nvars) {
-  if (nvars >= 64U) {
-    return UINT64_MAX;
-  }
-  return UINT64_C(1) << nvars;
-}
-
-static uint64_t treewidth_table_forecast(uint32_t width, uint32_t r) {
-  const uint32_t bag_vars = width >= UINT32_MAX ? UINT32_MAX : width + 1U;
-  return qsop_saturating_mul_u64(binary_assignment_forecast(bag_vars), r);
-}
-
-static uint64_t treewidth_join_pair_forecast(uint32_t width, uint32_t nvars) {
-  const uint32_t bag_vars = width >= UINT32_MAX ? UINT32_MAX : width + 1U;
-  return qsop_saturating_mul_u64(binary_assignment_forecast(bag_vars), nvars);
-}
-
-static bool branch_retry_reserve(branch_retry_limits_t *retry, uint64_t bytes, uint64_t work,
+static bool branch_retry_reserve(branch_retry_limits_t *retry, qsop_cost_t cost,
                                  qsop_error_t *error) {
-  if (bytes > retry->bytes_left) {
-    qsop_set_error(error, "exact retry exceeds the 8 MiB workspace cap");
-    retry->work->exhausted = true;
-    return false;
-  }
-  if (!qsop_charge_work(retry->work, work)) {
-    return false;
-  }
-  retry->bytes_left -= bytes;
-  return true;
+  return qsop_exact_retry_reserve(retry->work, &retry->bytes_left, cost, error);
 }
 
 static void max_u32(uint32_t *dst, uint32_t value) {
@@ -514,7 +418,7 @@ static bool note_component_shape(branch_search_stats_t *stats, const qsop_residu
 
   uint32_t *sizes = calloc(ncomponents, sizeof(*sizes));
   if (sizes == NULL) {
-    qsop_set_error(error, "out of memory while recording residual component shape");
+    qsop_delegate_refuse(error, "out of memory while recording residual component shape");
     return false;
   }
   for (uint32_t v = 0; v < qsop_residual_nvars(residual); v++) {
@@ -725,7 +629,7 @@ static bool residual_cache_key_create(const qsop_residual_t *residual, residual_
   if (key->active_var == NULL || key->active_edge == NULL || key->unary == NULL ||
       key->edge_u == NULL || key->edge_v == NULL) {
     residual_cache_key_free(key);
-    qsop_set_error(error, "out of memory while allocating residual cache key");
+    qsop_delegate_refuse(error, "out of memory while allocating residual cache key");
     return false;
   }
 
@@ -798,7 +702,7 @@ static bool residual_cache_key_create_from_instance(const qsop_instance_t *sub,
   if (key->active_var == NULL || key->active_edge == NULL || key->unary == NULL ||
       key->edge_u == NULL || key->edge_v == NULL) {
     residual_cache_key_free(key);
-    qsop_set_error(error, "out of memory while allocating canonical residual cache key");
+    qsop_delegate_refuse(error, "out of memory while allocating canonical residual cache key");
     return false;
   }
 
@@ -938,19 +842,19 @@ static bool residual_cache_reserve(residual_cache_t *cache, size_t needed, qsop_
   size_t new_cap = cache->cap == 0 ? 32U : cache->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "residual cache is too large");
+      qsop_refuse(error, "residual cache is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(*cache->entries)) {
-    qsop_set_error(error, "residual cache is too large");
+    qsop_refuse(error, "residual cache is too large");
     return false;
   }
 
   residual_cache_entry_t *new_entries = realloc(cache->entries, new_cap * sizeof(*cache->entries));
   if (new_entries == NULL) {
-    qsop_set_error(error, "out of memory while growing residual cache");
+    qsop_delegate_refuse(error, "out of memory while growing residual cache");
     return false;
   }
 
@@ -962,13 +866,13 @@ static bool residual_cache_reserve(residual_cache_t *cache, size_t needed, qsop_
 static bool residual_cache_rehash(residual_cache_t *cache, size_t bucket_count,
                                   qsop_error_t *error) {
   if (bucket_count == 0 || bucket_count > SIZE_MAX / sizeof(*cache->buckets)) {
-    qsop_set_error(error, "residual cache is too large");
+    qsop_refuse(error, "residual cache is too large");
     return false;
   }
 
   size_t *buckets = malloc(bucket_count * sizeof(*buckets));
   if (buckets == NULL) {
-    qsop_set_error(error, "out of memory while allocating residual cache buckets");
+    qsop_delegate_refuse(error, "out of memory while allocating residual cache buckets");
     return false;
   }
   for (size_t i = 0; i < bucket_count; i++) {
@@ -1009,7 +913,7 @@ static bool residual_cache_store(residual_cache_t *cache, const qsop_residual_t 
 
   if (entry.key.r > UINT32_MAX) {
     residual_cache_key_free(&entry.key);
-    qsop_set_error(error, "count-table branch residual cache requires R <= UINT32_MAX");
+    qsop_refuse(error, "count-table branch residual cache requires R <= UINT32_MAX");
     return false;
   }
   if (!qsop_counts_alloc((uint32_t)entry.key.r, &entry.counts, error)) {
@@ -1110,7 +1014,7 @@ static bool build_residual_subinstance(const qsop_residual_t *residual, const ui
   const uint32_t source_edges = qsop_residual_nedges(residual);
   uint32_t *map = malloc((source_vars == 0 ? 1U : source_vars) * sizeof(*map));
   if (map == NULL) {
-    qsop_set_error(error, "out of memory while building residual component subinstance");
+    qsop_delegate_refuse(error, "out of memory while building residual component subinstance");
     return false;
   }
   for (uint32_t v = 0; v < source_vars; v++) {
@@ -1146,7 +1050,7 @@ static bool build_residual_subinstance(const qsop_residual_t *residual, const ui
   if (sub->unary == NULL || sub->edge_u == NULL || sub->edge_v == NULL) {
     free(map);
     free_subinstance(sub);
-    qsop_set_error(error, "out of memory while allocating residual component subinstance");
+    qsop_delegate_refuse(error, "out of memory while allocating residual component subinstance");
     return false;
   }
 
@@ -1183,7 +1087,7 @@ static bool build_active_residual_subinstance(const qsop_residual_t *residual, q
   const uint32_t nvars = qsop_residual_nvars(residual);
   uint32_t *component = malloc((nvars == 0 ? 1U : nvars) * sizeof(*component));
   if (component == NULL) {
-    qsop_set_error(error, "out of memory while building active residual subinstance");
+    qsop_delegate_refuse(error, "out of memory while building active residual subinstance");
     return false;
   }
   for (uint32_t v = 0; v < nvars; v++) {
@@ -1215,7 +1119,7 @@ static bool build_active_residual_for_simplify(const qsop_residual_t *residual,
   const uint64_t artificial_norm_h = qsop_saturating_mul_u64((uint64_t)out->nvars, 2U);
   if (artificial_norm_h == UINT64_MAX) {
     free_subinstance(out);
-    qsop_set_error(error, "active residual is too large for artificial Hadamard normalization");
+    qsop_refuse(error, "active residual is too large for artificial Hadamard normalization");
     return false;
   }
   out->norm_h = artificial_norm_h;
@@ -1241,7 +1145,7 @@ static bool branch_materialize_reduction(const qsop_residual_t *residual, bool s
    * even two doublings and norm_h_delta stays even. */
   if (!qsop_simplify_hadamard_hh_only_with_stats(&out->reduced, &simplify_stats)) {
     free_subinstance(&out->reduced);
-    qsop_set_error(error, "out of memory during materialized Hadamard simplification");
+    qsop_delegate_refuse(error, "out of memory during materialized Hadamard simplification");
     return false;
   }
   const uint64_t elapsed_ns = qsop_trace_elapsed_ns(start_ns);
@@ -1339,53 +1243,14 @@ static void merge_delegated_stats(branch_search_stats_t *stats, const qsop_solve
  * treewidth solve, and nothing in the model accounted for it.
  * --------------------------------------------------------------------------- */
 
-/* Nanoseconds for the treewidth solve. UINT64_MAX when treewidth cannot run at all, which makes
- * rankwidth win every comparison below -- it is the only backend left. */
-static uint64_t branch_treewidth_estimate_ns(const qsop_branch_policy_t *pol, bool usable,
-                                             uint64_t tw_dp_work) {
-  if (!usable) {
-    return UINT64_MAX;
-  }
-  uint64_t est = qsop_saturating_mul_u64(pol->C_tw_table, tw_dp_work);
-  qsop_add_saturating_u64(&est, pol->tw_fixed_overhead_ns);
-  return est;
-}
-
 static bool branch_retry_treewidth(branch_retry_limits_t *retry, const qsop_instance_t *qsop,
                                    const qsop_branch_policy_t *policy, uint32_t width,
-                                   uint64_t dp_work, uint64_t passes, qsop_error_t *error) {
+                                   uint64_t dp_work, bool full_solve, qsop_error_t *error) {
   if (retry == NULL) {
     return true;
   }
-  const uint32_t r = (uint32_t)qsop->r;
-  const uint64_t factors = (uint64_t)qsop->nvars + qsop->nedges + 1U;
-  const uint64_t table = treewidth_table_forecast(width, r);
-  const uint64_t entries = qsop_saturating_mul_u64(dp_work, r);
-  /* Initial unary and edge factors, all produced factors, and the multiply scratch. */
-  uint64_t bytes = qsop_saturating_mul_u64(entries, sizeof(uint64_t));
-  qsop_add_saturating_u64(&bytes, factors * (4U * r * sizeof(uint64_t) + 128U));
-  qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64(table, 4U * sizeof(uint64_t)));
-  /* Charge even a dense residue convolution for every factor multiplication. */
-  const uint64_t convolution = qsop_saturating_mul_u64(table, factors * 4U * r);
-  const uint64_t estimate = branch_treewidth_estimate_ns(policy, true, entries);
-  uint64_t work = convolution;
-  qsop_add_saturating_u64(&work, 4U * qsop->nvars * factors);
-  qsop_add_saturating_u64(&work, qsop_saturating_mul_u64(estimate, QSOP_WORK_PER_NS));
-  return branch_retry_reserve(retry, bytes, qsop_saturating_mul_u64(work, passes), error);
-}
-
-/* Nanoseconds for the QPF (stabilizer-rank) terminal: the third cost axis, a peer of
- * branch_treewidth_estimate_ns. term_sum is the exact stabilizer-list work, summed over all r
- * modes (sum of qsop_qpf_stabilizer_term_bound). Returns UINT64_MAX when QPF is inapplicable or
- * unaffordable, so it drops out of the argmin. */
-static uint64_t branch_qpf_estimate_ns(const qsop_branch_policy_t *pol, bool affordable,
-                                       uint64_t term_sum) {
-  if (!affordable || term_sum == UINT64_MAX) {
-    return UINT64_MAX;
-  }
-  uint64_t est = qsop_saturating_mul_u64(pol->C_qpf_term_ns, term_sum);
-  qsop_add_saturating_u64(&est, pol->qpf_fixed_overhead_ns);
-  return est;
+  const qsop_cost_t cost = qsop_cost_treewidth_retry(qsop, policy, width, dp_work, full_solve);
+  return branch_retry_reserve(retry, cost, error);
 }
 
 typedef struct {
@@ -1415,7 +1280,7 @@ static branch_qpf_applicability_t branch_qpf_applicability(
     if (magic > result.peak_magic) {
       result.peak_magic = magic;
     }
-    const uint64_t bound = qsop_qpf_stabilizer_term_bound(sub, mode);
+    const uint64_t bound = qsop_cost_qpf_term_bound(sub->r, magic);
     if (bound == UINT64_MAX || bound > max_terms) {
       result.applicable = false;
       break;
@@ -1423,45 +1288,6 @@ static branch_qpf_applicability_t branch_qpf_applicability(
     qsop_add_saturating_u64(&result.term_sum, bound);
   }
   return result;
-}
-
-/* Nanoseconds for the rankwidth solve. probe_ns is the cost of the decomposition probe: charged
- * before the probe has run, zero afterwards. */
-uint64_t branch_rankwidth_estimate_ns(const qsop_branch_policy_t *pol, uint64_t rw_table,
-                                      uint64_t rw_join, uint64_t rw_sig, uint64_t probe_ns) {
-  const qsop_branch_policy_t defaults = branch_policy_normalize(NULL);
-  if (pol == NULL) {
-    pol = &defaults;
-  }
-  uint64_t est = qsop_saturating_mul_u64(pol->C_rw_table, rw_table);
-  qsop_add_saturating_u64(&est, qsop_saturating_mul_u64(pol->C_rw_join, rw_join));
-  qsop_add_saturating_u64(&est, qsop_saturating_mul_u64(pol->C_rw_sig, rw_sig));
-  qsop_add_saturating_u64(&est, pol->rw_fixed_overhead_ns);
-  qsop_add_saturating_u64(&est, pol->rw_memory_penalty_ns);
-  qsop_add_saturating_u64(&est, probe_ns);
-  return est;
-}
-
-static uint64_t branch_rankwidth_single_cost_ns(const qsop_branch_policy_t *pol, uint64_t solve_ns,
-                                                uint64_t plan_ns) {
-  uint64_t estimate = qsop_saturating_add_u64(solve_ns, plan_ns);
-  qsop_add_saturating_u64(&estimate, pol->rw_fixed_overhead_ns);
-  qsop_add_saturating_u64(&estimate, pol->rw_memory_penalty_ns);
-  return estimate;
-}
-
-static uint64_t branch_rankwidth_single_estimate_ns(const qsop_branch_policy_t *pol,
-                                                    const rw_decomposition_score_t *score,
-                                                    uint64_t plan_ns, uint32_t width_cap,
-                                                    uint64_t wide_budget_ns) {
-  if (!score->single_feasible || score->cutrank_width > width_cap) {
-    return UINT64_MAX;
-  }
-  const uint64_t ns = branch_rankwidth_single_cost_ns(pol, score->single_predicted_ns, plan_ns);
-  if (score->cutrank_width > BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH && ns > wide_budget_ns) {
-    return UINT64_MAX;
-  }
-  return ns;
 }
 
 typedef enum {
@@ -1493,48 +1319,6 @@ static branch_route_t branch_choose_route(uint64_t tw_est, uint64_t rw_est, uint
   return route;
 }
 
-/* At the width guaranteed by Oum, price about one table of work per join. */
-static uint64_t branch_oum_forecast_ns(uint32_t nvars, uint32_t k) {
-  return qsop_saturating_mul_u64(64ULL * (nvars - 1U), binary_assignment_forecast(3U * k + 1U));
-}
-
-/* Predicted cost of *deciding* whether rankwidth wins: generate a rank decomposition, then measure
- * the cut rank at each of its ~2*nvars nodes, each a GF(2) rank over nvars-bit rows. That is
- * O(nvars^2 * words) bitset work, superlinear in the component size and with a large constant. */
-static uint64_t rankwidth_probe_estimate_ns(const qsop_branch_policy_t *pol, uint32_t nvars) {
-  const uint64_t words = ((uint64_t)nvars + 63U) / 64U;
-  uint64_t units = qsop_saturating_mul_u64((uint64_t)nvars, (uint64_t)nvars);
-  units = qsop_saturating_mul_u64(units, words == 0 ? 1U : words);
-  return qsop_saturating_mul_u64(units, pol->C_rw_probe);
-}
-
-static uint64_t branch_rankwidth_probe_work(const qsop_branch_policy_t *pol, uint32_t nvars) {
-  /* The width-one star probe took about 19 ns per n^2 * words. Allow for
-   * planner overhead before the generator and scorer start charging their steps. */
-  qsop_branch_policy_t conservative = *pol;
-  if (conservative.C_rw_probe < 24U) {
-    conservative.C_rw_probe = 24U;
-  }
-  return qsop_saturating_mul_u64(rankwidth_probe_estimate_ns(&conservative, nvars),
-                                 QSOP_WORK_PER_NS);
-}
-
-/* Estimate rankwidth before probing. Natural-order prefix cut-rank is not a lower bound on the
- * width of a generated decomposition: a different order can compress a large prefix rank all the
- * way down to one. Use the minimum feasible generated width, zero only when the graph's prefix rank
- * is zero and otherwise one, and omit the join term we cannot know yet. The count-table probe fills
- * in the structural work for the second comparison. */
-static uint64_t branch_rankwidth_preprobe_estimate_ns(const qsop_branch_policy_t *pol,
-                                                      uint32_t nvars,
-                                                      uint32_t prefix_cut_rank,
-                                                      uint64_t table_r_factor) {
-  const uint32_t optimistic_width = prefix_cut_rank == 0 ? 0U : 1U;
-  const uint64_t rw_sig = binary_assignment_forecast(optimistic_width);
-  const uint64_t rw_table = qsop_saturating_mul_u64(rw_sig, table_r_factor);
-  return branch_rankwidth_estimate_ns(pol, rw_table, 0, rw_sig,
-                                      rankwidth_probe_estimate_ns(pol, nvars));
-}
-
 static bool branch_rankwidth_preprobe_wins(const qsop_instance_t *qsop,
                                            const qsop_branch_policy_t *pol,
                                            uint32_t prefix_cut_rank, uint64_t tw_est,
@@ -1550,7 +1334,7 @@ bool qsop_branch_single_treewidth_clearly_preferred(uint32_t prefix_cut_rank, ui
                                                     uint64_t treewidth_dp_work,
                                                     const qsop_branch_policy_t *policy) {
   const qsop_branch_policy_t pol = branch_single_policy_normalize(policy);
-  const uint64_t tw_est = branch_treewidth_estimate_ns(&pol, true, treewidth_dp_work);
+  const uint64_t tw_est = qsop_cost_treewidth(&pol, true, 0, treewidth_dp_work).ns;
   const uint64_t joins_ns = prefix_cut_rank == 0 ? 0 : rw_single_minimum_join_ns(nvars);
   const uint64_t rw_est =
       branch_rankwidth_single_cost_ns(&pol, joins_ns, rankwidth_probe_estimate_ns(&pol, nvars));
@@ -1560,29 +1344,6 @@ bool qsop_branch_single_treewidth_clearly_preferred(uint32_t prefix_cut_rank, ui
 /* Maximum cutrank width tried during calibration runs. Wider sub-problems are
    skipped to bound calibration cost even when policy vetoqs are bypassed. */
 #define BRANCH_CALIBRATION_MAX_WIDTH 20U
-
-static uint64_t branch_rankwidth_count_estimate_ns(const qsop_branch_policy_t *pol,
-                                                   const rw_decomposition_score_t *score) {
-  return branch_rankwidth_estimate_ns(pol, score->table_forecast, score->join_pair_forecast,
-                                      binary_assignment_forecast(score->cutrank_width), 0);
-}
-
-static uint64_t branch_rankwidth_count_work(const qsop_instance_t *sub,
-                                            const qsop_rankwidth_decomposition_t *decomposition,
-                                            const rw_decomposition_score_t *score, uint64_t est_ns,
-                                            uint64_t *bytes) {
-  const uint64_t entries = qsop_saturating_mul_u64(score->table_forecast, 2ULL * sub->nvars);
-  const uint64_t metadata = 128U + 16U * decomposition->words;
-  *bytes = qsop_saturating_mul_u64(qsop_saturating_add_u64(entries, score->join_pair_forecast),
-                                   metadata);
-  const uint64_t pairs = qsop_saturating_mul_u64(score->join_pair_forecast,
-                                                 qsop_saturating_mul_u64(4U * sub->r, sub->r));
-  const uint64_t setup =
-      qsop_saturating_mul_u64(32ULL * sub->nvars * decomposition->words, sub->nvars);
-  return qsop_saturating_add_u64(
-      qsop_saturating_add_u64(setup, qsop_saturating_add_u64(entries, pairs)),
-      qsop_saturating_mul_u64(est_ns, QSOP_WORK_PER_NS));
-}
 
 /* BOTH policy: also generate the native (min-fill-cut) decomposition and keep whichever forecasts
  * the smaller table (ties broken by fewer join pairs). A no-op unless rw_source is BOTH and the
@@ -1605,12 +1366,14 @@ static void branch_rankwidth_maybe_prefer_native(qsop_instance_t *sub,
   uint64_t primary_ns = 0;
   uint64_t primary_work = 0;
   if (stats->retry != NULL) {
-    uint64_t bytes;
-    primary_ns = branch_rankwidth_count_estimate_ns(&stats->policy, score);
-    primary_work = branch_rankwidth_count_work(sub, *decomposition, score, primary_ns, &bytes);
+    const qsop_cost_t cost =
+        qsop_cost_rankwidth_count(&stats->policy, sub, score, QSOP_COUNT_COST_DISPATCH);
+    primary_ns = cost.ns;
+    primary_work = cost.work;
     const uint64_t left = stats->retry->work->left;
     /* Keep the primary kernel's forecast and leave room for the rest of the retry. */
-    allowance = left > primary_work ? (left - primary_work) / 2U : 0U;
+    allowance =
+        qsop_search_budget(QSOP_BUDGET_HALF, left > primary_work ? left - primary_work : 0U);
     optional.left = allowance;
   }
   qsop_work_budget_t *budget = stats->retry != NULL ? &optional : NULL;
@@ -1620,7 +1383,7 @@ static void branch_rankwidth_maybe_prefer_native(qsop_instance_t *sub,
        qsop_charge_work(budget, branch_rankwidth_probe_work(&stats->policy, sub->nvars))) &&
       rw_decomposition_generate_bounded(sub, QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT, NULL, budget,
                                         &native_dec, &native_error) &&
-      rw_decomposition_legacy_score(sub, native_dec, NULL, &native, budget, NULL) &&
+      rw_decomposition_count_structure(sub, native_dec, NULL, &native, budget, NULL) &&
       (native.table_forecast < score->table_forecast ||
        (native.table_forecast == score->table_forecast &&
         native.join_pair_forecast < score->join_pair_forecast));
@@ -1631,13 +1394,11 @@ static void branch_rankwidth_maybe_prefer_native(qsop_instance_t *sub,
       branch_trace_event(stats, "branch.rankwidth_source_native_budget", spent);
       prefer_native = false;
     } else if (prefer_native) {
-      uint64_t bytes;
-      const uint64_t native_ns = branch_rankwidth_count_estimate_ns(&stats->policy, &native);
-      const uint64_t work =
-          branch_rankwidth_count_work(sub, native_dec, &native, native_ns, &bytes);
+      const qsop_cost_t cost =
+          qsop_cost_rankwidth_count(&stats->policy, sub, &native, QSOP_COUNT_COST_DISPATCH);
       prefer_native = native.cutrank_width <= BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH &&
-                      bytes <= stats->retry->bytes_left && native_ns <= primary_ns &&
-                      work <= primary_work;
+                      cost.peak_bytes <= stats->retry->bytes_left && cost.ns <= primary_ns &&
+                      cost.work <= primary_work;
     }
   }
   if (prefer_native) {
@@ -1680,7 +1441,7 @@ static bool branch_try_rankwidth_delegate(
     branch_trace_event(stats, "branch.treewidth_table_forecast",
                        treewidth_table_forecast(treewidth_width, (uint32_t)sub->r));
     branch_trace_event(stats, "branch.treewidth_join_pair_forecast",
-                       treewidth_join_pair_forecast(treewidth_width, sub->nvars));
+                       treewidth_table_forecast(treewidth_width, sub->nvars));
   }
 
   /* Policy fields are pre-normalized in branch_policy_normalize(); read directly. */
@@ -1720,7 +1481,7 @@ static bool branch_try_rankwidth_delegate(
   }
 
   rw_decomposition_score_t score;
-  if (!rw_decomposition_legacy_score(sub, decomposition, NULL, &score, budget, error) ||
+  if (!rw_decomposition_count_structure(sub, decomposition, NULL, &score, budget, error) ||
       (budget != NULL && budget->exhausted)) {
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
@@ -1755,11 +1516,11 @@ static bool branch_try_rankwidth_delegate(
   /* Second and final evaluation of the cost model, probe now sunk (rw_probe drops to 0). Rankwidth
    * delegates iff it stays within its hard cut-rank memory cap AND wins the inequality; calibration
    * mode bypasses the inequality (both backends must be timed) but never the memory cap. */
-  const uint64_t rw_est = branch_rankwidth_count_estimate_ns(pol, &score);
+  const qsop_cost_t cost = qsop_cost_rankwidth_count(pol, sub, &score, QSOP_COUNT_COST_DISPATCH);
   const bool within_cutrank_cap = cutrank_width <= BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH;
-  const bool rankwidth_wins = within_cutrank_cap &&
-                              (calibrating || branch_choose_route(tw_est, rw_est, qpf_est, pol) ==
-                                                  BRANCH_ROUTE_RANKWIDTH);
+  const bool rankwidth_wins =
+      within_cutrank_cap &&
+      (calibrating || branch_choose_route(tw_est, cost.ns, qpf_est, pol) == BRANCH_ROUTE_RANKWIDTH);
 
   if (!rankwidth_wins) {
     const bool over_cap = !within_cutrank_cap;
@@ -1779,9 +1540,7 @@ static bool branch_try_rankwidth_delegate(
 
   if (stats->retry != NULL) {
     /* Charge all tree tables and signatures, and a join map sized for every forecast pair. */
-    uint64_t bytes;
-    const uint64_t work = branch_rankwidth_count_work(sub, decomposition, &score, rw_est, &bytes);
-    if (!branch_retry_reserve(stats->retry, bytes, work, error)) {
+    if (!branch_retry_reserve(stats->retry, cost, error)) {
       qsop_rankwidth_decomposition_free(decomposition);
       return false;
     }
@@ -1854,7 +1613,7 @@ static bool branch_run_qpf_on_sub(const qsop_instance_t *sub, uint32_t constant_
   uint64_t *qpf_counts = calloc((size_t)sub->r, sizeof(*qpf_counts));
   if (qpf_counts == NULL) {
     qsop_result_free(qpf_result);
-    qsop_set_error(error, "out of memory while adopting branch QPF terminal counts");
+    qsop_delegate_refuse(error, "out of memory while adopting branch QPF terminal counts");
     return false;
   }
   bool parsed = true;
@@ -1942,7 +1701,7 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
     order_from_stats = calloc(sub.nvars, sizeof(*order_from_stats));
     if (order_from_stats == NULL) {
       free_subinstance(&sub);
-      qsop_set_error(error, "out of memory for stats order buffer");
+      qsop_delegate_refuse(error, "out of memory for stats order buffer");
       return false;
     }
   }
@@ -1976,19 +1735,20 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
   const branch_qpf_applicability_t qpf = branch_qpf_applicability(
       &sub, &stats->policy, stats->count_modulus, true, 0, stats->qpf_max_terms);
   const uint64_t qpf_est =
-      branch_qpf_estimate_ns(&stats->policy, qpf.applicable, qpf.term_sum);
+      qsop_cost_qpf_ns(&stats->policy, qpf.applicable, qpf.term_sum);
   const bool tw_usable = sub_stats.width_diagnostics_available &&
                          sub_stats.min_fill_width <= BRANCH_TREEWIDTH_DELEGATE_MAX_WIDTH;
-  const uint64_t tw_est_local = branch_treewidth_estimate_ns(
-      &stats->policy, tw_usable,
-      qsop_saturating_mul_u64(sub_stats.min_fill_dp_work, (uint64_t)sub.r));
+  const uint64_t tw_est_local =
+      qsop_cost_treewidth(&stats->policy, tw_usable, sub_stats.min_fill_width,
+                          qsop_saturating_mul_u64(sub_stats.min_fill_dp_work, (uint64_t)sub.r))
+          .ns;
   const bool rankwidth_worth_probe =
       stats->rw_source != QSOP_BRANCH_RW_SOURCE_NONE &&
       branch_rankwidth_preprobe_wins(&sub, &stats->policy, sub_stats.prefix_cut_rank, tw_est_local,
                                      qpf_est);
   if (budget != NULL && rankwidth_worth_probe &&
       !qsop_charge_work(budget, branch_rankwidth_probe_work(&stats->policy, sub.nvars))) {
-    qsop_set_error(error, "rankwidth planning exceeds the exact retry work budget");
+    qsop_delegate_refuse(error, "rankwidth planning exceeds the exact retry work budget");
     free(order_from_stats);
     free_subinstance(&sub);
     return false;
@@ -2102,7 +1862,7 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
     if (recording) {
       const uint64_t tw_fe =
           tw_cal_set ? treewidth_table_forecast(tw_cal_width, (uint32_t)sub.r) : 0;
-      const uint64_t tw_jp = tw_cal_set ? treewidth_join_pair_forecast(tw_cal_width, sub.nvars) : 0;
+      const uint64_t tw_jp = tw_cal_set ? treewidth_table_forecast(tw_cal_width, sub.nvars) : 0;
       branch_emit_jsonl_record(stats->sink, active_vars, active_edges, modulus_r, "rankwidth", NULL,
                                probe_ms, sub_stats.width_diagnostics_available,
                                sub_stats.min_fill_width, tw_cal_set, tw_fe, tw_jp, tw_cal_set,
@@ -2186,9 +1946,9 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
   }
 
   const uint64_t tw_forecast_entries = treewidth_table_forecast(order_width, (uint32_t)sub.r);
-  const uint64_t tw_forecast_join_pairs = treewidth_join_pair_forecast(order_width, sub.nvars);
+  const uint64_t tw_forecast_join_pairs = treewidth_table_forecast(order_width, sub.nvars);
   if (!branch_retry_treewidth(stats->retry, &sub, &stats->policy, order_width,
-                              tw_forecast_join_pairs, 1, error)) {
+                              tw_forecast_join_pairs, false, error)) {
     free(order);
     free_subinstance(&sub);
     return false;
@@ -2234,7 +1994,7 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
         rw_data.generation_ms = branch_ns_to_ms(qsop_trace_elapsed_ns(rw_gen_start));
         rw_data.cutrank_width = cal_width;
         if (cal_width <= BRANCH_RANKWIDTH_DELEGATE_MAX_WIDTH) {
-          uint64_t cal_fe = qsop_saturating_mul_u64(binary_assignment_forecast(cal_width), sub.r);
+          uint64_t cal_fe = qsop_saturating_mul_u64(rw_binary_signature_bound(cal_width), sub.r);
           uint64_t cal_jp = 0;
           qsop_error_t fore_err = {0};
           qsop_rankwidth_decomposition_forecast(&sub, cal_decomp, &cal_fe, &cal_jp, &fore_err);
@@ -2313,7 +2073,7 @@ static bool branch_solve_counts_once(const qsop_instance_t *qsop, uint64_t count
       .mode = mode,
       .count_modulus = count_modulus,
       .max_vars = max_vars,
-      .qpf_max_terms = qpf_max_terms != 0 ? qpf_max_terms : BRANCH_QPF_DEFAULT_MAX_TERMS,
+      .qpf_max_terms = qsop_qpf_term_budget(qpf_max_terms),
   };
 
   if ((retry != NULL && !qsop_charge_work(retry->work, 64ULL * (1ULL + qsop->nvars + qsop->nedges) +
@@ -2414,7 +2174,7 @@ static bool branch_sum_components(qsop_residual_t *residual, uint64_t *counts,
     free(component);
     free(acc);
     free(tmp);
-    qsop_set_error(error, "out of memory while splitting residual components");
+    qsop_delegate_refuse(error, "out of memory while splitting residual components");
     return false;
   }
 
@@ -2777,15 +2537,15 @@ static bool branch_sum_uncached(qsop_residual_t *residual, uint64_t *counts,
    * unbounded exhaustive branching. */
   const uint32_t active_vars = qsop_residual_active_vars(residual);
   if (active_vars > stats->max_vars) {
-    qsop_set_error(error,
-              "residual branch solver refuses a %" PRIu32
-              "-variable component; pass a larger --max-vars or use a future backend",
-              active_vars);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "residual branch solver refuses a %" PRIu32
+                     "-variable component; pass a larger --max-vars or use a future backend",
+                     active_vars);
     return false;
   }
   if (stats->retry != NULL) {
     if (active_vars >= BRANCH_TREEWIDTH_DELEGATE_MIN_VARS) {
-      qsop_set_error(error, "exact retry has no count forecast for this branching component");
+      qsop_refuse(error, "exact retry has no count forecast for this branching component");
       stats->retry->work->exhausted = true;
       return false;
     }
@@ -2831,8 +2591,9 @@ static bool branch_sum_rec(qsop_residual_t *residual, uint64_t *counts,
     const uint64_t shape = 1ULL + qsop_residual_nvars(residual) + qsop_residual_nedges(residual);
     const uint64_t r = qsop_residual_modulus(residual);
     /* Include component scratch, count vectors, cache keys, and cache growth. */
-    if (!branch_retry_reserve(stats->retry, 512 * shape + 64 * r,
-                              (32 + 2 * stats->cache.len) * shape + 16 * r, error)) {
+    const qsop_cost_t cost = {.peak_bytes = 512 * shape + 64 * r,
+                              .work = (32 + 2 * stats->cache.len) * shape + 16 * r};
+    if (!branch_retry_reserve(stats->retry, cost, error)) {
       return false;
     }
   }
@@ -2915,31 +2676,24 @@ static bool solve_branch_crt(const qsop_instance_t *qsop, uint32_t max_vars, uin
   }
   if (nprimes > SIZE_MAX / (qsop->r == 0 ? 1U : (size_t)qsop->r) / sizeof(uint64_t)) {
     free(primes);
-    qsop_set_error(error, "branch CRT count table is too large");
+    qsop_refuse(error, "branch CRT count table is too large");
     return false;
   }
 
   uint64_t *all_counts = calloc(nprimes * (size_t)qsop->r, sizeof(*all_counts));
   uint64_t *residues = calloc(nprimes == 0 ? 1U : nprimes, sizeof(*residues));
   qsop_result_t *result = calloc(1, sizeof(*result));
+  bool ok = false;
   if (all_counts == NULL || residues == NULL || result == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating branch CRT solve state");
-    return false;
+    qsop_delegate_refuse(error, "out of memory while allocating branch CRT solve state");
+    goto cleanup;
   }
   result->r = (uint32_t)qsop->r;
   result->norm_h = qsop->norm_h;
   result->count_strings = calloc(qsop->r, sizeof(*result->count_strings));
   if (result->count_strings == NULL) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    qsop_set_error(error, "out of memory while allocating branch CRT result strings");
-    return false;
+    qsop_delegate_refuse(error, "out of memory while allocating branch CRT result strings");
+    goto cleanup;
   }
 
   for (size_t p = 0; p < nprimes; p++) {
@@ -2950,40 +2704,22 @@ static bool solve_branch_crt(const qsop_instance_t *qsop, uint32_t max_vars, uin
                                   policy, QSOP_SOLVE_MODE_COUNT_TABLE,
                                   &all_counts[p * (size_t)qsop->r], stats_for_prime,
                                   trace_for_prime, sink_for_prime, retry, error)) {
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
+      goto cleanup;
     }
   }
 
-  if (!qsop_charge_crt_reconstruction(budget, (uint32_t)qsop->r, nprimes)) {
-    free(primes);
-    free(all_counts);
-    free(residues);
-    qsop_result_free(result);
-    return false;
-  }
-  for (uint32_t residue = 0; residue < qsop->r; residue++) {
-    for (size_t p = 0; p < nprimes; p++) {
-      residues[p] = all_counts[p * (size_t)qsop->r + residue];
-    }
-    if (!qsop_crt_reconstruct_decimal(residues, primes, nprimes, &result->count_strings[residue],
-                                      error)) {
-      free(primes);
-      free(all_counts);
-      free(residues);
-      qsop_result_free(result);
-      return false;
-    }
-  }
+  ok = qsop_crt_reconstruct_counts(result, all_counts, primes, nprimes, residues, budget, error);
 
+cleanup:
   free(primes);
   free(all_counts);
   free(residues);
-  *out = result;
-  return true;
+  if (ok) {
+    *out = result;
+  } else {
+    qsop_result_free(result);
+  }
+  return ok;
 }
 
 static uint32_t root_find(uint32_t *parent, uint32_t value) {
@@ -3011,7 +2747,7 @@ static bool support_component_count(const qsop_instance_t *qsop, uint32_t *out,
                                     qsop_error_t *error) {
   uint32_t *parent = malloc((qsop->nvars == 0 ? 1U : qsop->nvars) * sizeof(*parent));
   if (parent == NULL) {
-    qsop_set_error(error, "out of memory while counting support components");
+    qsop_delegate_refuse(error, "out of memory while counting support components");
     return false;
   }
   for (uint32_t v = 0; v < qsop->nvars; v++) {
@@ -3072,14 +2808,16 @@ static bool branch_try_root_treewidth_fast_path(
       qsop_trace_emit_elapsed(trace, "branch.width_probe", 0, retry->root_stats.min_fill_width,
                               stats_start);
     }
-    const uint64_t tw_est = branch_treewidth_estimate_ns(
-        policy, true, qsop_saturating_mul_u64(root_min_fill_dp_work, qsop->r));
+    const uint64_t tw_est =
+        qsop_cost_treewidth(policy, true, 0,
+                            qsop_saturating_mul_u64(root_min_fill_dp_work, qsop->r))
+            .ns;
     if (root_min_fill_dp_work != 0 &&
         branch_rankwidth_preprobe_wins(qsop, policy, 1U, tw_est, UINT64_MAX)) {
       /* The residual dispatcher will debit an admitted probe before building its order. */
       if (branch_rankwidth_probe_work(policy, qsop->nvars) > budget->left) {
         budget->exhausted = true;
-        qsop_set_error(error, "rankwidth planning exceeds the exact retry work budget");
+        qsop_delegate_refuse(error, "rankwidth planning exceeds the exact retry work budget");
         return false;
       }
       return true;
@@ -3117,8 +2855,10 @@ static bool branch_try_root_treewidth_fast_path(
     qsop_error_t stats_err = {0};
     if (qsop_compute_stats(qsop, &root_stats, &stats_err) &&
         root_stats.width_diagnostics_available) {
-      const uint64_t tw_est = branch_treewidth_estimate_ns(
-          policy, true, qsop_saturating_mul_u64(root_stats.min_fill_dp_work, qsop->r));
+      const uint64_t tw_est =
+          qsop_cost_treewidth(policy, true, root_stats.min_fill_width,
+                              qsop_saturating_mul_u64(root_stats.min_fill_dp_work, qsop->r))
+              .ns;
       if (branch_rankwidth_preprobe_wins(qsop, policy, root_stats.prefix_cut_rank, tw_est,
                                          UINT64_MAX)) {
         free(order);
@@ -3126,15 +2866,14 @@ static bool branch_try_root_treewidth_fast_path(
       }
     }
   }
-  const uint64_t passes = qsop->nvars >= 64U ? qsop->nvars / 63U + 1U : 1U;
-  if (!branch_retry_treewidth(retry, qsop, policy, width, dp_work, passes, error)) {
+  if (!branch_retry_treewidth(retry, qsop, policy, width, dp_work, true, error)) {
     free(order);
     return false;
   }
   qsop_trace_emit(trace, "branch.treewidth_table_forecast", 0,
                   treewidth_table_forecast(width, (uint32_t)qsop->r), 0);
   qsop_trace_emit(trace, "branch.treewidth_join_pair_forecast", 0,
-                  treewidth_join_pair_forecast(width, qsop->nvars), 0);
+                  treewidth_table_forecast(width, qsop->nvars), 0);
   qsop_trace_emit(trace, "branch.rankwidth_skip_predicted_cost", 0, width, 0);
 
   qsop_result_t *result = NULL;
@@ -3189,7 +2928,8 @@ static bool branch_try_root_treewidth_fast_path(
           rw_data.generation_ms = branch_ns_to_ms(qsop_trace_elapsed_ns(rw_gen_start));
           rw_data.cutrank_width = cal_width;
           if (cal_width <= BRANCH_CALIBRATION_MAX_WIDTH) {
-            uint64_t cal_fe = qsop_saturating_mul_u64(binary_assignment_forecast(cal_width), qsop->r);
+            uint64_t cal_fe =
+                qsop_saturating_mul_u64(rw_binary_signature_bound(cal_width), qsop->r);
             uint64_t cal_jp = 0;
             qsop_rankwidth_decomposition_forecast(qsop, cal_decomp, &cal_fe, &cal_jp, &cal_err);
             rw_data.forecast_entries = cal_fe;
@@ -3212,7 +2952,7 @@ static bool branch_try_root_treewidth_fast_path(
 
   if (recording) {
     const uint64_t tw_fe = treewidth_table_forecast(width, (uint32_t)qsop->r);
-    const uint64_t tw_jp = treewidth_join_pair_forecast(width, qsop->nvars);
+    const uint64_t tw_jp = treewidth_table_forecast(width, qsop->nvars);
     branch_emit_jsonl_record(sink, qsop->nvars, qsop->nedges, (uint32_t)qsop->r, "treewidth",
                              "rw_treewidth_preferred", probe_ms, true, width, true, tw_fe, tw_jp,
                              true, actual_ms, rw_data.attempted ? &rw_data : NULL);
@@ -3242,8 +2982,8 @@ static bool solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,
     return false;
   }
   if (qsop->r > UINT32_MAX) {
-    qsop_set_error(error, "count-table/all-modes branch backend requires R <= UINT32_MAX; use "
-                     "--solve-mode single-fourier");
+    qsop_refuse(error, "count-table/all-modes branch backend requires R <= UINT32_MAX; use "
+                       "--solve-mode single-fourier");
     return false;
   }
   const qsop_branch_policy_t policy = branch_policy_normalize(&o.policy);
@@ -3253,18 +2993,10 @@ static bool solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,
   }
   if (retry != NULL) {
     if (o.mode != QSOP_SOLVE_MODE_COUNT_TABLE || (o.sink != NULL && o.sink->calibrate_backends)) {
-      qsop_set_error(error, "exact retry requires count-table mode without calibration");
+      qsop_refuse(error, "exact retry requires count-table mode without calibration");
       return false;
     }
-    const uint64_t n = qsop->nvars;
-    const uint64_t shape = n + qsop->nedges + 1U;
-    const uint64_t primes = n >= 64U ? n / 63U + 1U : 0U;
-    /* Reserve the graph, base count buffers, CRT residues and decimal result, and conversion. */
-    const uint64_t graph = qsop_saturating_mul_u64(n * n, 32U);
-    const uint64_t counts = qsop->r * (64U + 8U * primes + (primes ? n / 3U + 48U : 0U));
-    const uint64_t work = 8U * qsop->r * (1U + primes);
-    if (!branch_retry_reserve(retry, qsop_saturating_add_u64(graph, 512U * shape + counts), work,
-                              error)) {
+    if (!branch_retry_reserve(retry, qsop_cost_exact_retry_base(qsop), error)) {
       return false;
     }
   }
@@ -3295,11 +3027,12 @@ static bool solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,
       stats->failure_active_vars = qsop->nvars;
       stats->failure_active_edges = qsop->nedges;
     }
-    qsop_set_error(error,
-              "residual branch solver refuses %" PRIu32
-              " variables outright (exceeds %ux --max-vars); pass a larger --max-vars or use a "
-              "future backend",
-              qsop->nvars, BRANCH_ROOT_SANITY_MULTIPLIER);
+    qsop_set_refusal(
+        error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+        "residual branch solver refuses %" PRIu32
+        " variables outright (exceeds %ux --max-vars); pass a larger --max-vars or use a "
+        "future backend",
+        qsop->nvars, BRANCH_ROOT_SANITY_MULTIPLIER);
     return false;
   }
   if (!tried_root_treewidth_before_sanity) {
@@ -3320,7 +3053,7 @@ static bool solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,
 
   qsop_result_t *result = calloc(1, sizeof(*result));
   if (result == NULL) {
-    qsop_set_error(error, "out of memory while allocating result");
+    qsop_delegate_refuse(error, "out of memory while allocating result");
     return false;
   }
   result->r = (uint32_t)qsop->r;
@@ -3345,7 +3078,8 @@ bool qsop_solve_branch_bounded(const qsop_instance_t *qsop, uint32_t max_vars,
                                const qsop_branch_solve_options_t *options, qsop_result_t **out,
                                qsop_solve_stats_t *stats, uint64_t root_min_fill_dp_work,
                                qsop_work_budget_t *budget, qsop_error_t *error) {
-  branch_retry_limits_t limits = {.work = budget, .bytes_left = 8U * 1024U * 1024U, .root = qsop};
+  branch_retry_limits_t limits = {
+      .work = budget, .bytes_left = QSOP_EXACT_RETRY_WORKSPACE_BYTES, .root = qsop};
   const bool solved = solve_branch(qsop, max_vars, options, out, stats, root_min_fill_dp_work,
                                    budget != NULL ? &limits : NULL, error);
   free(limits.root_order);
@@ -3641,7 +3375,7 @@ static bool branch_cutset_shortlist(const qsop_residual_t *residual, uint32_t li
     free(unlock3);
     free(unlock4);
     free(top);
-    qsop_set_error(error, "out of memory while building cutset candidate shortlist");
+    qsop_delegate_refuse(error, "out of memory while building cutset candidate shortlist");
     return false;
   }
   const uint64_t r = qsop_residual_modulus(residual);
@@ -3722,7 +3456,7 @@ static bool branch_measure_instance_shape(const qsop_instance_t *inst, uint32_t 
   uint32_t *sizes = calloc(inst->nvars == 0U ? 1U : inst->nvars, sizeof(*sizes));
   bool ok = labels != NULL && sizes != NULL;
   if (!ok) {
-    qsop_set_error(error, "out of memory while measuring reduced cutset child");
+    qsop_delegate_refuse(error, "out of memory while measuring reduced cutset child");
   } else {
     ok = qsop_residual_active_components(residual, labels, components, error);
   }
@@ -4009,7 +3743,7 @@ static bool branch_phase_cache_init(branch_phase_cache_t *cache, uint64_t r, uin
     lg_cap = BRANCH_SINGLE_DEFAULT_PHASE_CACHE_LG_CAP;
   }
   if (lg_cap > BRANCH_SINGLE_MAX_PHASE_CACHE_LG_CAP) {
-    qsop_set_error(error, "branch single-Fourier phase cache is too large");
+    qsop_refuse(error, "branch single-Fourier phase cache is too large");
     return false;
   }
   cache->cap = (size_t)1U << lg_cap;
@@ -4019,7 +3753,7 @@ static bool branch_phase_cache_init(branch_phase_cache_t *cache, uint64_t r, uin
     free(cache->keys);
     free(cache->values);
     *cache = (branch_phase_cache_t){0};
-    qsop_set_error(error, "out of memory while allocating branch single-Fourier phase cache");
+    qsop_delegate_refuse(error, "out of memory while allocating branch single-Fourier phase cache");
     return false;
   }
   return true;
@@ -4134,14 +3868,15 @@ static bool branch_amp_cache_reserve(branch_amp_cache_t *cache, size_t needed,
   size_t new_cap = cache->cap == 0 ? 32U : cache->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "branch single-Fourier amplitude cache is too large");
+      qsop_refuse(error, "branch single-Fourier amplitude cache is too large");
       return false;
     }
     new_cap *= 2U;
   }
   branch_amp_cache_entry_t *entries = realloc(cache->entries, new_cap * sizeof(*entries));
   if (entries == NULL) {
-    qsop_set_error(error, "out of memory while growing branch single-Fourier amplitude cache");
+    qsop_delegate_refuse(error,
+                         "out of memory while growing branch single-Fourier amplitude cache");
     return false;
   }
   cache->entries = entries;
@@ -4153,7 +3888,8 @@ static bool branch_amp_cache_rehash(branch_amp_cache_t *cache, size_t bucket_cou
                                     qsop_error_t *error) {
   size_t *buckets = malloc(bucket_count * sizeof(*buckets));
   if (buckets == NULL) {
-    qsop_set_error(error, "out of memory while allocating branch single-Fourier amplitude cache");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating branch single-Fourier amplitude cache");
     return false;
   }
   for (size_t i = 0; i < bucket_count; i++) {
@@ -4374,27 +4110,6 @@ static bool branch_single_mode_ensure_order(const qsop_instance_t *sub, uint32_t
   return true;
 }
 
-/* Conservative forecast of the treewidth DP's peak live memory for a component of this width (see
- * BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_MEMORY_MIB). Saturates to UINT64_MAX once 2^width * 128 B
- * would overflow, so an absurd width always exceeds any finite budget. */
-static uint64_t branch_treewidth_delegate_peak_bytes(uint32_t width) {
-  if (width >= 57U) { /* 2^57 * 128 = 2^64 overflows uint64_t */
-    return UINT64_MAX;
-  }
-  return (UINT64_C(1) << width) * BRANCH_SINGLE_TREEWIDTH_DELEGATE_PEAK_BYTES_PER_ENTRY;
-}
-
-/* The delegate APIs report resource failures through qsop_error_t. Invalid input and
- * decomposition errors must still stop the solve. */
-static bool branch_rankwidth_recoverable(const qsop_error_t *error) {
-  const char *message = error->message;
-  return strncmp(message, "out of memory", sizeof("out of memory") - 1U) == 0 ||
-         (strncmp(message, "rankwidth ", sizeof("rankwidth ") - 1U) == 0 &&
-          (strstr(message, "too large") != NULL || strstr(message, "too many") != NULL ||
-           strstr(message, " exceeds ") != NULL || strstr(message, " exceed ") != NULL ||
-           strstr(message, " refuses ") != NULL || strstr(message, " is infeasible ") != NULL));
-}
-
 static void branch_report_delegate_failure(qsop_error_t *error, const qsop_error_t *delegate) {
   if (error == NULL || delegate->message[0] == '\0') {
     return;
@@ -4403,7 +4118,8 @@ static void branch_report_delegate_failure(qsop_error_t *error, const qsop_error
     *error = *delegate;
   } else {
     const qsop_error_t failure = *error;
-    qsop_set_error(error, "%.125s. %.125s", delegate->message, failure.message);
+    qsop_set_refusal(error, delegate->refusal | failure.refusal, "%.125s. %.125s",
+                     delegate->message, failure.message);
   }
 }
 
@@ -4433,10 +4149,10 @@ static bool branch_single_mode_delegate_component(
     return true;
   }
   if (sub->nvars > max_vars) {
-    qsop_set_error(error,
-                   "branch single-fourier solver refuses a %" PRIu32
-                   "-variable component; pass a larger --max-vars",
-                   sub->nvars);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "branch single-fourier solver refuses a %" PRIu32
+                     "-variable component; pass a larger --max-vars",
+                     sub->nvars);
     return false;
   }
 
@@ -4469,8 +4185,8 @@ static bool branch_single_mode_delegate_component(
   const bool want_stats_order = sub->nvars <= 63U;
   uint32_t *stats_order = want_stats_order ? calloc(sub->nvars, sizeof(*stats_order)) : NULL;
   if (want_stats_order && stats_order == NULL) {
-    qsop_set_error(error,
-                   "out of memory while allocating branch single-fourier stats order buffer");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating branch single-fourier stats order buffer");
     return false;
   }
   qsop_stats_t sub_stats = {0};
@@ -4500,19 +4216,19 @@ static bool branch_single_mode_delegate_component(
    * width within the memory-safety ceiling, and the forecast peak memory within budget so the DP
    * cannot fail its own allocation mid-run. Single-Fourier tables carry no residue axis, so the
    * r factor is 1. */
-  const uint64_t treewidth_peak_bytes = branch_treewidth_delegate_peak_bytes(treewidth_width);
+  const uint64_t treewidth_peak_bytes =
+      qsop_cost_treewidth(&policy, true, treewidth_width, 0).peak_bytes;
   const bool treewidth_mem_ok = treewidth_peak_bytes <= mem_budget_bytes;
   const bool treewidth_usable = treewidth_available && treewidth_width <= tw_cap &&
                                 sub_stats.min_fill_dp_work <= dp_work_budget && treewidth_mem_ok;
   const uint64_t tw_est =
-      branch_treewidth_estimate_ns(&policy, treewidth_usable, sub_stats.min_fill_dp_work);
+      qsop_cost_treewidth(&policy, treewidth_usable, treewidth_width, sub_stats.min_fill_dp_work)
+          .ns;
 
-  /* QPF terminal cost for this single Fourier mode: the third cost axis, a peer of tw/rw. */
-  const uint64_t qpf_budget =
-      options->qpf_max_terms != 0 ? options->qpf_max_terms : BRANCH_QPF_DEFAULT_MAX_TERMS;
+  const uint64_t qpf_budget = options->qpf_max_terms;
   const branch_qpf_applicability_t qpf =
       branch_qpf_applicability(sub, &policy, 0, false, target_mode, qpf_budget);
-  const uint64_t qpf_est = branch_qpf_estimate_ns(&policy, qpf.applicable, qpf.term_sum);
+  const uint64_t qpf_est = qsop_cost_qpf_ns(&policy, qpf.applicable, qpf.term_sum);
   /* Keep the width limit for delegate-only solves with no competing delegate. */
   const bool wider_rankwidth =
       auto_rankwidth && (options->fallback != QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY ||
@@ -4524,8 +4240,7 @@ static bool branch_single_mode_delegate_component(
                               : rw_default_cap;
   const uint64_t rw_wide_budget_ns =
       auto_rankwidth && options->rankwidth_delegate_max_width == 0
-          ? branch_treewidth_estimate_ns(&policy, true,
-                                         BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_DP_WORK)
+          ? qsop_cost_treewidth(&policy, true, 0, BRANCH_SINGLE_TREEWIDTH_DELEGATE_MAX_DP_WORK).ns
           : UINT64_MAX;
   const qsop_rankwidth_decomposition_options_t rankwidth_options = {
       .kernel = rankwidth_kernel,
@@ -4573,8 +4288,9 @@ static bool branch_single_mode_delegate_component(
                      rw_decomposition_single_score(sub, decomposition, &rankwidth_options,
                                                    &rankwidth_score, &rankwidth_error));
       if (scored) {
-        uint64_t rw_est = branch_rankwidth_single_estimate_ns(&policy, &rankwidth_score, probe_ns,
-                                                              rw_cap, rw_wide_budget_ns);
+        uint64_t rw_est = qsop_cost_rankwidth_single(&policy, &rankwidth_score, probe_ns, rw_cap,
+                                                     rw_wide_budget_ns)
+                              .ns;
         if (auto_rankwidth) {
           const uint64_t best_budget_ns = rw_decomposition_best_budget_ns(sub);
           const uint64_t best_preprobe_est =
@@ -4584,7 +4300,8 @@ static bool branch_single_mode_delegate_component(
                                   best_preprobe_est < rw_wide_budget_ns &&
                                   branch_choose_route(incumbent, best_preprobe_est, qpf_est,
                                                       &policy) == BRANCH_ROUTE_RANKWIDTH;
-          const uint64_t route_budget = min_u64(tw_est, qpf_est) / 5U;
+          const uint64_t route_budget =
+              qsop_search_budget(QSOP_BUDGET_DISPATCH_BEST, min_u64(tw_est, qpf_est));
           const uint64_t optional_budget =
               try_packed && best_budget_ns > route_budget ? best_budget_ns : route_budget;
           rw_best_plan_t plan = {.left_ns = optional_budget};
@@ -4598,8 +4315,9 @@ static bool branch_single_mode_delegate_component(
             qsop_trace_emit_elapsed(options->trace, "branch.rankwidth_best", 0, best_budget_ns,
                                     start);
             if (best != NULL && best != decomposition) {
-              const uint64_t best_est = branch_rankwidth_single_estimate_ns(
-                  &policy, &best_score, probe_ns, rw_cap, rw_wide_budget_ns);
+              const uint64_t best_est = qsop_cost_rankwidth_single(&policy, &best_score, probe_ns,
+                                                                   rw_cap, rw_wide_budget_ns)
+                                            .ns;
               if (best_est != UINT64_MAX) {
                 backup_decomposition = decomposition;
                 backup_score = rankwidth_score;
@@ -4621,10 +4339,12 @@ static bool branch_single_mode_delegate_component(
             const uint64_t estimate = trial.estimate_ns;
             const uint64_t spent_ns = qsop_saturating_add_u64(probe_ns, plan.estimated_ns);
             const uint64_t planned_ns = qsop_saturating_add_u64(spent_ns, estimate);
-            const uint64_t target = oum ? min_u64(tw_est, branch_rankwidth_single_estimate_ns(
-                                                              &policy, &rankwidth_score, spent_ns,
-                                                              rw_cap, rw_wide_budget_ns))
-                                        : tw_est;
+            const uint64_t target =
+                oum ? min_u64(tw_est,
+                              qsop_cost_rankwidth_single(&policy, &rankwidth_score, spent_ns,
+                                                         rw_cap, rw_wide_budget_ns)
+                                  .ns)
+                    : tw_est;
             const uint32_t forecast_k = trial.options.oum_max_k < 3U ? trial.options.oum_max_k : 3U;
             const uint64_t forecast =
                 oum ? branch_oum_forecast_ns(sub->nvars, forecast_k) : min_join_ns;
@@ -4655,8 +4375,8 @@ static bool branch_single_mode_delegate_component(
                                         ? "branch.rankwidth_best_dh"
                                         : "branch.rankwidth_best_extra",
                                     candidate, estimate, trial_start);
-            const uint64_t trial_est = branch_rankwidth_single_estimate_ns(
-                &policy, &score, probe_ns, rw_cap, rw_wide_budget_ns);
+            const uint64_t trial_est =
+                qsop_cost_rankwidth_single(&policy, &score, probe_ns, rw_cap, rw_wide_budget_ns).ns;
             if (challenger != NULL && trial_est != UINT64_MAX &&
                 (rw_est == UINT64_MAX || rw_decomposition_best_improves(score, rankwidth_score))) {
               if (backup_decomposition == NULL) {
@@ -4677,15 +4397,17 @@ static bool branch_single_mode_delegate_component(
           decomposition->planner_estimated_ns = planned_ns;
           decomposition->planner_budget_ns = optional_budget;
           decomposition->planner_budget_exhaustions = plan.exhaustions;
-          rw_est = branch_rankwidth_single_estimate_ns(&policy, &rankwidth_score, planned_ns,
-                                                       rw_cap, rw_wide_budget_ns);
+          rw_est = qsop_cost_rankwidth_single(&policy, &rankwidth_score, planned_ns, rw_cap,
+                                              rw_wide_budget_ns)
+                       .ns;
           if (backup_decomposition != NULL) {
             backup_decomposition->planner_candidates = decomposition->planner_candidates;
             backup_decomposition->planner_estimated_ns = planned_ns;
             backup_decomposition->planner_budget_ns = optional_budget;
             backup_decomposition->planner_budget_exhaustions = plan.exhaustions;
-            backup_rw_est = branch_rankwidth_single_estimate_ns(&policy, &backup_score, planned_ns,
-                                                                rw_cap, rw_wide_budget_ns);
+            backup_rw_est = qsop_cost_rankwidth_single(&policy, &backup_score, planned_ns, rw_cap,
+                                                       rw_wide_budget_ns)
+                                .ns;
             if (backup_rw_est < rw_est) {
               qsop_rankwidth_decomposition_t *swap = decomposition;
               decomposition = backup_decomposition;
@@ -4699,7 +4421,7 @@ static bool branch_single_mode_delegate_component(
         }
         cutrank_width = rankwidth_score.cutrank_width;
         remaining_rw = rw_est;
-        const uint64_t rankwidth_table = binary_assignment_forecast(cutrank_width);
+        const uint64_t rankwidth_table = rw_binary_signature_bound(cutrank_width);
         const uint64_t rankwidth_join = rankwidth_score.join_pair_forecast;
         use_rankwidth =
             branch_choose_route(tw_est, rw_est, qpf_est, &policy) == BRANCH_ROUTE_RANKWIDTH;
@@ -4740,7 +4462,7 @@ static bool branch_single_mode_delegate_component(
   uint64_t remaining_qpf = qpf_est;
   branch_route_t route = use_rankwidth ? BRANCH_ROUTE_RANKWIDTH
                                        : branch_choose_route(tw_est, UINT64_MAX, qpf_est, &policy);
-  if (rankwidth_error.message[0] != '\0' && !branch_rankwidth_recoverable(&rankwidth_error)) {
+  if (rankwidth_error.message[0] != '\0' && !(rankwidth_error.refusal & QSOP_REFUSAL_DELEGATE)) {
     if (error != NULL) {
       *error = rankwidth_error;
     }
@@ -4759,7 +4481,7 @@ static bool branch_single_mode_delegate_component(
                                            &attempt_error)) {
         ok = false;
       } else if (order_width > tw_cap ||
-                 branch_treewidth_delegate_peak_bytes(order_width) > mem_budget_bytes) {
+                 qsop_cost_treewidth(&policy, true, order_width, 0).peak_bytes > mem_budget_bytes) {
         /* The resolved order for nvars > 63 can be wider than the diagnostics order. */
         remaining_tw = UINT64_MAX;
         route = branch_choose_route(remaining_tw, remaining_rw, remaining_qpf, &policy);
@@ -4800,7 +4522,7 @@ static bool branch_single_mode_delegate_component(
       remaining_rw = backup_rw_est;
       backup_rw_est = UINT64_MAX;
       delegated.rankwidth_delegations++;
-      if (!ok && branch_rankwidth_recoverable(&attempt_error)) {
+      if (!ok && (attempt_error.refusal & QSOP_REFUSAL_DELEGATE)) {
         rankwidth_error = attempt_error;
         route = branch_choose_route(remaining_tw, remaining_rw, remaining_qpf, &policy);
         continue;
@@ -4808,8 +4530,8 @@ static bool branch_single_mode_delegate_component(
     } else {
       break;
     }
-    if (!ok && rankwidth_error.message[0] != '\0' && branch_rankwidth_recoverable(&attempt_error) &&
-        route != BRANCH_ROUTE_RANKWIDTH) {
+    if (!ok && rankwidth_error.message[0] != '\0' &&
+        (attempt_error.refusal & QSOP_REFUSAL_DELEGATE) && route != BRANCH_ROUTE_RANKWIDTH) {
       if (route == BRANCH_ROUTE_TREEWIDTH) {
         remaining_tw = UINT64_MAX;
       } else {
@@ -4847,16 +4569,16 @@ static bool branch_single_mode_delegate_component(
      * available" suffix is asserted by tests/test_differential_backends.py. The memory-forecast
      * detail lives in the BRANCH_DELEGATE_MISS_MEMORY stat, not here. */
     if (rankwidth_error.message[0] != '\0') {
-      qsop_set_error(error, "branch single-fourier: no delegate available");
+      qsop_refuse(error, "branch single-fourier: no delegate available");
     } else {
-      qsop_set_error(error,
-                     "branch single-fourier: connected component (%" PRIu32
-                     " vars) has treewidth %" PRIu32 " (DP work %" PRIu64 ", budget %" PRIu64
-                     ") and rankwidth cutrank %" PRIu32
-                     "; neither is within its delegate cap (width <= %" PRIu32 " / %" PRIu32
-                     ") -- no delegate available",
-                     sub->nvars, treewidth_width, sub_stats.min_fill_dp_work, dp_work_budget,
-                     cutrank_width, tw_cap, rw_cap);
+      qsop_refuse(error,
+                  "branch single-fourier: connected component (%" PRIu32
+                  " vars) has treewidth %" PRIu32 " (DP work %" PRIu64 ", budget %" PRIu64
+                  ") and rankwidth cutrank %" PRIu32
+                  "; neither is within its delegate cap (width <= %" PRIu32 " / %" PRIu32
+                  ") -- no delegate available",
+                  sub->nvars, treewidth_width, sub_stats.min_fill_dp_work, dp_work_budget,
+                  cutrank_width, tw_cap, rw_cap);
     }
     ok = false;
     if (io_stats != NULL) {
@@ -4926,7 +4648,7 @@ static bool branch_single_mode_state_init(branch_single_mode_state_t *state,
       .treewidth_delegate_max_dp_work = o.treewidth_delegate_max_dp_work,
       .cutset_treewidth_delegate_max_dp_work = o.cutset_treewidth_delegate_max_dp_work,
       .treewidth_delegate_max_memory_mib = o.treewidth_delegate_max_memory_mib,
-      .qpf_max_terms = o.qpf_max_terms != 0 ? o.qpf_max_terms : BRANCH_QPF_DEFAULT_MAX_TERMS,
+      .qpf_max_terms = qsop_qpf_term_budget(o.qpf_max_terms),
       .materialized_reduction = o.materialized_reduction && qsop->r >= 2U &&
                                 (qsop->r % 2U) == 0U && (target_mode % 2U) == 1U,
       .hadamard_reduction_exact = qsop->r >= 2U && (qsop->r % 2U) == 0U &&
@@ -5070,7 +4792,8 @@ static bool branch_sum_components_single_mode(qsop_residual_t *residual,
   const uint32_t nvars = qsop_residual_nvars(residual);
   uint32_t *component = malloc((nvars == 0 ? 1U : nvars) * sizeof(*component));
   if (component == NULL) {
-    qsop_set_error(error, "out of memory while splitting branch single-Fourier residual components");
+    qsop_delegate_refuse(error,
+                         "out of memory while splitting branch single-Fourier residual components");
     return false;
   }
 
@@ -5462,25 +5185,24 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
         if (ok && delegate_only) {
           branch_single_mode_set_failure(state, residual, QSOP_SOLVE_TERMINATION_NO_DELEGATE,
                                          frame.stagnant_levels);
-          qsop_set_error(error,
-                         "branch single-fourier: connected component (%" PRIu32
-                         " vars) has no delegate available",
-                         qsop_residual_active_vars(residual));
+          qsop_refuse(error,
+                      "branch single-fourier: connected component (%" PRIu32
+                      " vars) has no delegate available",
+                      qsop_residual_active_vars(residual));
           ok = false;
         } else if (ok && too_large) {
           if (state->max_cutset_depth != 0U) {
             ok = branch_solve_cutset_node(residual, state, frame, out, error);
           } else {
             if (ok) {
-              branch_single_mode_set_failure(state, residual,
-                                             QSOP_SOLVE_TERMINATION_MAX_FALLBACK_VARS,
-                                             frame.stagnant_levels);
-              qsop_set_error(error,
-                             "branch single-Fourier fallback refused component with %" PRIu32
-                             " active vars: residual fallback cap %" PRIu32
-                             " exceeded; enable bounded cutset conditioning or use "
-                             "--branch-single-fourier-fallback=delegate-only",
-                             qsop_residual_active_vars(residual), state->max_fallback_vars);
+              branch_single_mode_set_failure(
+                  state, residual, QSOP_SOLVE_TERMINATION_MAX_FALLBACK_VARS, frame.stagnant_levels);
+              qsop_refuse(error,
+                          "branch single-Fourier fallback refused component with %" PRIu32
+                          " active vars: residual fallback cap %" PRIu32
+                          " exceeded; enable bounded cutset conditioning or use "
+                          "--branch-single-fourier-fallback=delegate-only",
+                          qsop_residual_active_vars(residual), state->max_fallback_vars);
               ok = false;
             }
           }
@@ -5569,20 +5291,19 @@ static bool branch_sum_rec_single_mode(qsop_residual_t *residual, branch_single_
                                        bool may_materialize, branch_cutset_frame_t frame,
                                        branch_c64_t *out, qsop_error_t *error) {
   if (state->max_recursion_depth != 0 && state->depth > state->max_recursion_depth) {
-    branch_single_mode_set_failure(state, residual,
-                                   QSOP_SOLVE_TERMINATION_MAX_RECURSION_DEPTH,
+    branch_single_mode_set_failure(state, residual, QSOP_SOLVE_TERMINATION_MAX_RECURSION_DEPTH,
                                    frame.stagnant_levels);
-    qsop_set_error(error, "branch single-Fourier recursion-depth cap exceeded");
+    qsop_refuse(error, "branch single-Fourier recursion-depth cap exceeded");
     return false;
   }
   state->nodes++;
   if (state->max_search_nodes != 0 && state->nodes > state->max_search_nodes) {
     branch_single_mode_set_failure(state, residual, QSOP_SOLVE_TERMINATION_MAX_SEARCH_NODES,
                                    frame.stagnant_levels);
-    qsop_set_error(error,
-              "branch single-Fourier search-node cap exceeded (%" PRIu64
-              "); try --branch-single-max-search-nodes with a larger value",
-              state->max_search_nodes);
+    qsop_refuse(error,
+                "branch single-Fourier search-node cap exceeded (%" PRIu64
+                "); try --branch-single-max-search-nodes with a larger value",
+                state->max_search_nodes);
     return false;
   }
 
@@ -5718,10 +5439,10 @@ bool qsop_solve_branch_single_mode(const qsop_instance_t *qsop, uint32_t max_var
    * expensive width diagnostic. */
   const uint64_t root_sanity_limit = (uint64_t)max_vars * BRANCH_ROOT_SANITY_MULTIPLIER;
   if ((uint64_t)qsop->nvars > root_sanity_limit) {
-    qsop_set_error(error,
-              "branch single-fourier solver refuses %" PRIu32
-              " variables outright (exceeds %ux --max-vars); pass a larger --max-vars",
-              qsop->nvars, BRANCH_ROOT_SANITY_MULTIPLIER);
+    qsop_set_refusal(error, QSOP_REFUSAL_AUTO | QSOP_REFUSAL_MAX_VARS,
+                     "branch single-fourier solver refuses %" PRIu32
+                     " variables outright (exceeds %ux --max-vars); pass a larger --max-vars",
+                     qsop->nvars, BRANCH_ROOT_SANITY_MULTIPLIER);
     return false;
   }
 

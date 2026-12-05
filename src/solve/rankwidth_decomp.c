@@ -1,14 +1,11 @@
 /* Rank-decomposition tree construction, generation (balanced/left-deep/min-fill/from-treewidth),
- * and (de)serialization.
- *
- * Part of the rankwidth.c file split (pure movement, no logic changes) -- see
- * rankwidth_internal.h for the shared types and cross-TU declarations. */
+ * and (de)serialization. */
 #include "../core/qsop_internal.h"
+#include "cost.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/residue.h"
 #include "dlx4sop/simd.h"
-#include "rankwidth_internal.h"
 #include "trace.h"
 
 #include <errno.h>
@@ -21,61 +18,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static int compare_decomposition_scores(rw_decomposition_score_t left,
-                                        rw_decomposition_score_t right) {
-  if (left.table_forecast != right.table_forecast) {
-    return left.table_forecast < right.table_forecast ? -1 : 1;
-  }
-  if (left.join_pair_forecast != right.join_pair_forecast) {
-    return left.join_pair_forecast < right.join_pair_forecast ? -1 : 1;
-  }
-  if (left.cutrank_width != right.cutrank_width) {
-    return left.cutrank_width < right.cutrank_width ? -1 : 1;
-  }
-  return 0;
-}
-
-static uint64_t best_budget_forecast(rw_decomposition_score_t balanced,
-                                     rw_decomposition_score_t left_deep) {
-  if (balanced.single_feasible != left_deep.single_feasible) {
-    return balanced.single_feasible ? balanced.single_predicted_ns : left_deep.single_predicted_ns;
-  }
-  if (balanced.single_feasible) {
-    if (rw_speedup_margin_wins(balanced.single_predicted_ns, left_deep.single_predicted_ns)) {
-      return balanced.single_predicted_ns;
-    }
-    if (rw_speedup_margin_wins(left_deep.single_predicted_ns, balanced.single_predicted_ns)) {
-      return left_deep.single_predicted_ns;
-    }
-    if (balanced.single_peak_bytes != left_deep.single_peak_bytes) {
-      return balanced.single_peak_bytes < left_deep.single_peak_bytes ? balanced.single_predicted_ns
-                                                                    : left_deep.single_predicted_ns;
-    }
-  }
-  return compare_decomposition_scores(balanced, left_deep) < 0 ? balanced.single_predicted_ns
-                                                              : left_deep.single_predicted_ns;
-}
-
-static uint64_t generator_estimated_ns(const qsop_instance_t *qsop,
-                                       qsop_rankwidth_generator_t generator) {
-  const uint64_t n = qsop->nvars;
-  const uint64_t words = ((uint64_t)qsop->nvars + 63U) / 64U;
-  uint64_t cube = qsop_saturating_mul_u64(qsop_saturating_mul_u64(n, n), n);
-  cube = qsop_saturating_mul_u64(cube, words == 0U ? 1U : words);
-  switch (generator) {
-  case QSOP_RANKWIDTH_GENERATOR_MIN_FILL:
-    return qsop_saturating_mul_u64(cube, 1U);
-  case QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH:
-    return qsop_saturating_mul_u64(cube, 2U);
-  case QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT:
-    return qsop_saturating_mul_u64(cube, 4U);
-  case QSOP_RANKWIDTH_GENERATOR_MIN_FILL_SEARCH:
-    return qsop_saturating_mul_u64(cube, n > 1U ? n : 1U);
-  default:
-    return qsop_saturating_mul_u64(qsop_saturating_mul_u64(n, n), words == 0U ? 1U : words);
-  }
-}
 
 /* Keep each entry point's tie order. The dispatcher has already probed an elimination tree. */
 static const struct {
@@ -103,16 +45,6 @@ static qsop_rankwidth_generator_t dispatch_best_candidate(size_t order) {
   return QSOP_RANKWIDTH_GENERATOR_BEST;
 }
 
-static uint64_t dispatch_candidate_budget_ns(const qsop_instance_t *qsop,
-                                             qsop_rankwidth_generator_t generator) {
-  /* Generation and structural scoring both touch packed rows. Allow for tripartite profiling
-   * on top of construction and give the more expensive min-fill candidates cubic budgets. */
-  const uint64_t score_ns =
-      qsop_saturating_mul_u64(generator_estimated_ns(qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED), 64U);
-  return qsop_saturating_add_u64(
-      score_ns, qsop_saturating_mul_u64(generator_estimated_ns(qsop, generator), 8U));
-}
-
 uint64_t rw_decomposition_best_budget_ns(const qsop_instance_t *qsop) {
   uint64_t ns = 0;
   for (size_t i = 0; i < sizeof(best_candidates) / sizeof(best_candidates[0]); i++) {
@@ -122,12 +54,6 @@ uint64_t rw_decomposition_best_budget_ns(const qsop_instance_t *qsop) {
     }
   }
   return ns;
-}
-
-/* Reserve half the estimate for the sparse order and half for replay and scoring. */
-static uint64_t sparse_treewidth_estimated_ns(const qsop_instance_t *qsop) {
-  return qsop_saturating_mul_u64(generator_estimated_ns(qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED),
-                                 16U);
 }
 
 static bool cache_single_score_if_requested(const qsop_instance_t *qsop,
@@ -147,6 +73,7 @@ static void set_parse_error(qsop_error_t *error, const char *path, size_t line, 
     return;
   }
 
+  error->refusal = QSOP_REFUSAL_NONE;
   error->path = path;
   error->line = line;
   error->column = 1;
@@ -212,7 +139,7 @@ static bool validate_decomposition_nodes(qsop_rankwidth_decomposition_t *decompo
   const size_t stack_capacity = (size_t)decomposition->nnodes + 1U;
   rw_validation_frame_t *stack = calloc(stack_capacity, sizeof(*stack));
   if (stack == NULL) {
-    qsop_set_error(error, "out of memory while validating rankwidth decomposition");
+    qsop_delegate_refuse(error, "out of memory while validating rankwidth decomposition");
     return false;
   }
 
@@ -329,7 +256,7 @@ static bool validate_decomposition(qsop_rankwidth_decomposition_t *decomposition
   if (state == NULL || seen_var == NULL) {
     free(state);
     free(seen_var);
-    qsop_set_error(error, "out of memory while validating rankwidth decomposition");
+    qsop_delegate_refuse(error, "out of memory while validating rankwidth decomposition");
     return false;
   }
 
@@ -349,7 +276,7 @@ bool qsop_rankwidth_decomposition_parse_file(FILE *file, const char *path, uint3
 
   qsop_rankwidth_decomposition_t *decomposition = calloc(1, sizeof(*decomposition));
   if (decomposition == NULL) {
-    qsop_set_error(error, "out of memory while allocating rankwidth decomposition");
+    qsop_delegate_refuse(error, "out of memory while allocating rankwidth decomposition");
     return false;
   }
 
@@ -412,7 +339,7 @@ bool qsop_rankwidth_decomposition_parse_file(FILE *file, const char *path, uint3
       decomposition->postorder = calloc(nnodes, sizeof(*decomposition->postorder));
       if (decomposition->nodes == NULL || decomposition->node_vars == NULL ||
           decomposition->postorder == NULL) {
-        qsop_set_error(error, "out of memory while allocating rankwidth decomposition nodes");
+        qsop_delegate_refuse(error, "out of memory while allocating rankwidth decomposition nodes");
         qsop_rankwidth_decomposition_free(decomposition);
         return false;
       }
@@ -547,7 +474,7 @@ static bool make_dense_min_fill_order(const qsop_instance_t *qsop, uint32_t *ord
     free(work);
     free(active);
     free(scratch);
-    qsop_set_error(error, "out of memory while building rankwidth min-fill order");
+    qsop_delegate_refuse(error, "out of memory while building rankwidth min-fill order");
     return false;
   }
   for (uint32_t v = 0; v < qsop->nvars; v++) {
@@ -641,7 +568,7 @@ static bool make_min_fill_order(const qsop_instance_t *qsop, uint32_t *order, bo
   if (packed_order) {
     return make_dense_min_fill_order(qsop, order, budget, error);
   }
-  const uint64_t limit = sparse_treewidth_estimated_ns(qsop) / 2U;
+  const uint64_t limit = qsop_search_budget(QSOP_BUDGET_HALF, sparse_treewidth_estimated_ns(qsop));
   qsop_work_budget_t sparse = {.left = budget != NULL ? min_u64(limit, budget->left) : limit};
   const uint64_t initial = sparse.left;
   if (!qsop_min_fill_order_bounded(qsop, &sparse, order, error)) {
@@ -700,7 +627,7 @@ static bool choose_cut_rank_split(uint32_t nvars, const uint64_t *adj, const uin
     free(left);
     free(right);
     free(outside);
-    qsop_set_error(error, "out of memory while choosing rankwidth cut-rank split");
+    qsop_delegate_refuse(error, "out of memory while choosing rankwidth cut-rank split");
     return false;
   }
 
@@ -875,7 +802,7 @@ static bool generate_left_deep_search(const qsop_instance_t *qsop, const uint32_
 
   qsop_rankwidth_decomposition_t *decomp = calloc(1, sizeof(*decomp));
   if (decomp == NULL) {
-    qsop_set_error(error, "out of memory in left-deep search");
+    qsop_delegate_refuse(error, "out of memory in left-deep search");
     return false;
   }
   decomp->nvars = nvars;
@@ -889,7 +816,7 @@ static bool generate_left_deep_search(const qsop_instance_t *qsop, const uint32_
       calloc(decomp->nnodes == 0U ? 1U : decomp->nnodes, sizeof(*decomp->postorder));
   if (decomp->nodes == NULL || decomp->node_vars == NULL || decomp->postorder == NULL) {
     qsop_rankwidth_decomposition_free(decomp);
-    qsop_set_error(error, "out of memory in left-deep search nodes");
+    qsop_delegate_refuse(error, "out of memory in left-deep search nodes");
     return false;
   }
 
@@ -907,7 +834,7 @@ static bool generate_left_deep_search(const qsop_instance_t *qsop, const uint32_
   }
   rw_decomposition_score_t best = {0};
   if (!fill_left_deep_from_order(decomp, initial_order, budget, error) ||
-      !rw_decomposition_legacy_score(qsop, decomp, adj, &best, budget, error)) {
+      !rw_decomposition_count_structure(qsop, decomp, adj, &best, budget, error)) {
     goto fail;
   }
 
@@ -920,7 +847,7 @@ static bool generate_left_deep_search(const qsop_instance_t *qsop, const uint32_
       }
       swap_left_deep_leaves(decomp, i);
       rw_decomposition_score_t candidate = {0};
-      if (!rw_decomposition_legacy_score(qsop, decomp, adj, &candidate, budget, error)) {
+      if (!rw_decomposition_count_structure(qsop, decomp, adj, &candidate, budget, error)) {
         goto fail;
       }
       if (candidate.table_forecast < best.table_forecast ||
@@ -953,7 +880,7 @@ static bool make_fill_in_and_parents(const qsop_instance_t *qsop, const uint32_t
   if (active == NULL || scratch == NULL) {
     free(active);
     free(scratch);
-    qsop_set_error(error, "out of memory building fill-in graph");
+    qsop_delegate_refuse(error, "out of memory building fill-in graph");
     return false;
   }
 
@@ -1002,7 +929,7 @@ static bool make_fill_in_and_parents(const qsop_instance_t *qsop, const uint32_t
   free(scratch);
   uint32_t *pos_of = calloc(n == 0 ? 1U : n, sizeof(*pos_of));
   if (pos_of == NULL) {
-    qsop_set_error(error, "out of memory building pos_of map");
+    qsop_delegate_refuse(error, "out of memory building pos_of map");
     return false;
   }
   for (uint32_t pos = 0; pos < n; pos++) {
@@ -1047,7 +974,7 @@ static bool build_etree_subtrees(qsop_rankwidth_decomposition_t *d, uint32_t roo
   if (stack == NULL || result == NULL) {
     free(stack);
     free(result);
-    qsop_set_error(error, "out of memory building from-treewidth subtrees");
+    qsop_delegate_refuse(error, "out of memory building from-treewidth subtrees");
     return false;
   }
   uint32_t sp = 0;
@@ -1058,7 +985,7 @@ static bool build_etree_subtrees(qsop_rankwidth_decomposition_t *d, uint32_t roo
   if (visit_order == NULL) {
     free(stack);
     free(result);
-    qsop_set_error(error, "out of memory building from-treewidth visit order");
+    qsop_delegate_refuse(error, "out of memory building from-treewidth visit order");
     return false;
   }
   uint32_t visit_len = 0;
@@ -1124,7 +1051,7 @@ static bool make_from_treewidth_decomposition(const qsop_instance_t *qsop, bool 
   /* Step 1: compute min-fill elimination order. */
   uint32_t *order = calloc(n == 0 ? 1U : n, sizeof(*order));
   if (order == NULL) {
-    qsop_set_error(error, "out of memory in from-treewidth generator");
+    qsop_delegate_refuse(error, "out of memory in from-treewidth generator");
     return false;
   }
   for (uint32_t v = 0; v < n; v++) {
@@ -1142,7 +1069,7 @@ static bool make_from_treewidth_decomposition(const qsop_instance_t *qsop, bool 
     free(order);
     free(fill);
     free(parent_pos);
-    qsop_set_error(error, "out of memory in from-treewidth fill-in allocation");
+    qsop_delegate_refuse(error, "out of memory in from-treewidth fill-in allocation");
     return false;
   }
   /* Initialize fill from original graph. */
@@ -1168,7 +1095,7 @@ static bool make_from_treewidth_decomposition(const qsop_instance_t *qsop, bool 
     free(children_flat);
     free(children_arr);
     free(children_cnt);
-    qsop_set_error(error, "out of memory building elimination tree children");
+    qsop_delegate_refuse(error, "out of memory building elimination tree children");
     return false;
   }
 
@@ -1179,7 +1106,7 @@ static bool make_from_treewidth_decomposition(const qsop_instance_t *qsop, bool 
     free(children_flat);
     free(children_arr);
     free(children_cnt);
-    qsop_set_error(error, "out of memory building elimination tree roots");
+    qsop_delegate_refuse(error, "out of memory building elimination tree roots");
     return false;
   }
   uint32_t root_count = 0;
@@ -1214,7 +1141,7 @@ static bool make_from_treewidth_decomposition(const qsop_instance_t *qsop, bool 
     free(children_flat);
     free(children_arr);
     free(children_cnt);
-    qsop_set_error(error, "out of memory allocating from-treewidth decomposition");
+    qsop_delegate_refuse(error, "out of memory allocating from-treewidth decomposition");
     return false;
   }
   decomposition->nvars = n;
@@ -1232,7 +1159,7 @@ static bool make_from_treewidth_decomposition(const qsop_instance_t *qsop, bool 
     free(children_arr);
     free(children_cnt);
     qsop_rankwidth_decomposition_free(decomposition);
-    qsop_set_error(error, "out of memory allocating from-treewidth decomposition nodes");
+    qsop_delegate_refuse(error, "out of memory allocating from-treewidth decomposition nodes");
     return false;
   }
 
@@ -1296,7 +1223,7 @@ static bool from_order(const qsop_instance_t *qsop, const uint32_t *order,
   if (qsop->nvars == 0) {
     qsop_rankwidth_decomposition_t *empty = calloc(1, sizeof(*empty));
     if (empty == NULL) {
-      qsop_set_error(error, "out of memory while allocating empty rankwidth decomposition");
+      qsop_delegate_refuse(error, "out of memory while allocating empty rankwidth decomposition");
       return false;
     }
     *out = empty;
@@ -1314,7 +1241,7 @@ static bool from_order(const qsop_instance_t *qsop, const uint32_t *order,
   }
   uint32_t *order_copy = malloc(n * sizeof(*order_copy));
   if (order_copy == NULL) {
-    qsop_set_error(error, "out of memory while copying order for rankwidth from-order");
+    qsop_delegate_refuse(error, "out of memory while copying order for rankwidth from-order");
     return false;
   }
   memcpy(order_copy, order, n * sizeof(*order_copy));
@@ -1327,7 +1254,7 @@ static bool from_order(const qsop_instance_t *qsop, const uint32_t *order,
     free(order_copy);
     free(fill);
     free(parent_pos);
-    qsop_set_error(error, "out of memory in from-order fill-in allocation");
+    qsop_delegate_refuse(error, "out of memory in from-order fill-in allocation");
     return false;
   }
   for (uint32_t e = 0; e < qsop->nedges; e++) {
@@ -1356,7 +1283,7 @@ static bool from_order(const qsop_instance_t *qsop, const uint32_t *order,
     free(children_cnt);
     free(parent_pos);
     qsop_rankwidth_decomposition_free(decomposition);
-    qsop_set_error(error, "out of memory in from-order children allocation");
+    qsop_delegate_refuse(error, "out of memory in from-order children allocation");
     return false;
   }
   decomposition->nvars = n;
@@ -1373,7 +1300,7 @@ static bool from_order(const qsop_instance_t *qsop, const uint32_t *order,
     free(children_cnt);
     free(parent_pos);
     qsop_rankwidth_decomposition_free(decomposition);
-    qsop_set_error(error, "out of memory in from-order decomposition nodes");
+    qsop_delegate_refuse(error, "out of memory in from-order decomposition nodes");
     return false;
   }
 
@@ -1385,7 +1312,7 @@ static bool from_order(const qsop_instance_t *qsop, const uint32_t *order,
     free(children_cnt);
     free(parent_pos);
     qsop_rankwidth_decomposition_free(decomposition);
-    qsop_set_error(error, "out of memory in from-order root allocation");
+    qsop_delegate_refuse(error, "out of memory in from-order root allocation");
     return false;
   }
   uint32_t root_count = 0;
@@ -1480,7 +1407,7 @@ static bool generate_exact(const qsop_instance_t *qsop,
       !(single_fourier ? cache_single_score_if_requested(qsop, decomposition, options, work, error)
                        : work != NULL || qsop_rankwidth_decomposition_width(
                                              qsop, decomposition,
-                                             &decomposition->cached_cutrank_width, error))) {
+                                             &decomposition->cached_score.cutrank_width, error))) {
     qsop_rankwidth_decomposition_free(decomposition);
     return false;
   }
@@ -1511,21 +1438,6 @@ uint32_t rw_join_component_roots(rw_node_t *nodes, uint32_t *roots, uint32_t cou
   return roots[0];
 }
 
-static uint64_t best_extra_estimate_ns(const qsop_instance_t *qsop,
-                                       qsop_rankwidth_generator_t generator) {
-  const uint64_t rows = generator_estimated_ns(qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED);
-  if (generator == QSOP_RANKWIDTH_GENERATOR_DH) {
-    return qsop_saturating_add_u64(qsop_saturating_mul_u64(rows, 8U),
-                                   64U * ((uint64_t)qsop->nvars + qsop->nedges));
-  }
-  return qsop_saturating_add_u64(qsop_saturating_mul_u64(rows, 48U), 1000ULL * qsop->nvars);
-}
-
-/* The estimates are in nanoseconds. Allow four row words or scalar steps per estimated ns. */
-static qsop_work_budget_t work_budget(uint64_t estimated_ns) {
-  return (qsop_work_budget_t){.left = qsop_saturating_mul_u64(estimated_ns, QSOP_WORK_PER_NS)};
-}
-
 bool rw_decomposition_best_next(const qsop_instance_t *qsop,
                                 const qsop_rankwidth_decomposition_options_t *options,
                                 rw_decomposition_score_t incumbent, size_t *next,
@@ -1554,14 +1466,13 @@ bool rw_decomposition_best_next(const qsop_instance_t *qsop,
           plan->count_options == NULL ? rw_single_minimum_join_ns(qsop->nvars) : 0U;
       const uint64_t savings =
           incumbent.single_predicted_ns > minimum ? incumbent.single_predicted_ns - minimum : 0U;
-      const uint64_t scoring = qsop_saturating_mul_u64(
-          generator_estimated_ns(qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED), 16U);
+      const uint64_t scoring = qsop_cost_exact_generator_scoring_ns(qsop);
       limit_ns = min_u64(limit_ns, savings);
       if (scoring > limit_ns) {
         plan->exhaustions++;
         continue;
       }
-      qsop_work_budget_t work = work_budget(limit_ns);
+      qsop_work_budget_t work = qsop_cost_work_budget(limit_ns);
       const uint64_t start = work.left;
       uint64_t estimate_ns;
       trial->exact = rw_exact_prepare(qsop, options->exact_max_vars, options->memory_budget_bytes,
@@ -1624,16 +1535,14 @@ static bool best_score(const qsop_instance_t *qsop, qsop_rankwidth_decomposition
   const bool count_linear =
       plan->count_options != NULL && plan->count_options->join_strategy == QSOP_RANKWIDTH_JOIN_AUTO;
   if (!(count_linear && rw_linear_count_structure(qsop, candidate, score, budget)) &&
-      !rw_decomposition_legacy_score(qsop, candidate, NULL, score, budget, error)) {
+      !rw_decomposition_count_structure(qsop, candidate, NULL, score, budget, error)) {
     return false;
   }
   if (plan->count_options != NULL) {
-    const uint64_t r = qsop->r;
-    const bool linear = count_linear && score->linear_count_rows != 0;
-    const uint64_t work = linear ? qsop_saturating_mul_u64(score->linear_count_rows, r)
-                                 : qsop_saturating_mul_u64(score->join_pair_forecast, r * r);
-    score->single_predicted_ns = branch_rankwidth_estimate_ns(
-        NULL, score->table_forecast, work, rw_binary_signature_bound(score->cutrank_width), 0);
+    score->single_predicted_ns =
+        qsop_cost_rankwidth_count(
+            NULL, qsop, score, count_linear ? QSOP_COUNT_COST_BEST_AUTO : QSOP_COUNT_COST_BEST_PAIR)
+            .ns;
   }
   return true;
 }
@@ -1659,7 +1568,7 @@ qsop_rankwidth_decomposition_t *rw_decomposition_best_trial(const qsop_instance_
   const uint64_t allowance = trial->use_balance || !packed_order ? plan->left_ns : estimate;
   plan->left_ns -= allowance;
   plan->candidates++;
-  qsop_work_budget_t budget = work_budget(allowance);
+  qsop_work_budget_t budget = qsop_cost_work_budget(allowance);
   const uint64_t start = budget.left;
   qsop_rankwidth_decomposition_t *candidate = NULL;
   if (trial->generator == QSOP_RANKWIDTH_GENERATOR_OUM) {
@@ -1722,7 +1631,7 @@ static bool generate_best_decomposition(const qsop_instance_t *qsop,
   }
   uint64_t winner_max = UINT64_MAX, winner_pairs = UINT64_MAX;
   uint64_t planner_budget_ns =
-      implicit ? min_u64(winner_score.single_predicted_ns / 20U, RW_BEST_OPTIONAL_BUDGET_CAP_NS)
+      implicit ? qsop_search_budget(QSOP_BUDGET_IMPLICIT_BEST, winner_score.single_predicted_ns)
                : 0U;
   uint64_t packed_admission_ns = planner_budget_ns;
   rw_best_plan_t plan = {
@@ -1760,7 +1669,8 @@ static bool generate_best_decomposition(const qsop_instance_t *qsop,
                                          implicit ? NULL : error);
       scored = cand != NULL;
     } else {
-      qsop_work_budget_t work = work_budget(dispatch_candidate_budget_ns(qsop, candidate));
+      qsop_work_budget_t work =
+          qsop_cost_work_budget(dispatch_candidate_budget_ns(qsop, candidate));
       qsop_work_budget_t *bounded = progressive ? &work : NULL;
       plan.candidates++;
       qsop_add_saturating_u64(&plan.estimated_ns, candidate_estimated_ns);
@@ -1793,7 +1703,7 @@ static bool generate_best_decomposition(const qsop_instance_t *qsop,
       const uint64_t forecast = count_options != NULL
                                     ? cand_score.single_predicted_ns
                                     : best_budget_forecast(cand_score, winner_score);
-      planner_budget_ns = min_u64(forecast / 5U, RW_BEST_OPTIONAL_BUDGET_CAP_NS);
+      planner_budget_ns = qsop_search_budget(QSOP_BUDGET_EXPLICIT_BEST, forecast);
       packed_admission_ns = plan.left_ns = planner_budget_ns;
     }
     tried_treewidth |= candidate == QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH;
@@ -1913,7 +1823,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
   if (qsop->nvars == 0) {
     qsop_rankwidth_decomposition_t *empty = calloc(1, sizeof(*empty));
     if (empty == NULL) {
-      qsop_set_error(error, "out of memory while allocating empty rankwidth decomposition");
+      qsop_delegate_refuse(error, "out of memory while allocating empty rankwidth decomposition");
       return false;
     }
     if (!cache_single_score_if_requested(qsop, empty, single_score ? options : NULL, budget,
@@ -1956,7 +1866,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     }
     uint32_t *mfs_order = calloc(qsop->nvars, sizeof(*mfs_order));
     if (mfs_order == NULL) {
-      qsop_set_error(error, "out of memory while allocating min-fill-search order");
+      qsop_delegate_refuse(error, "out of memory while allocating min-fill-search order");
       return false;
     }
     if (!make_min_fill_order(qsop, mfs_order, packed_order, budget, error)) {
@@ -1988,7 +1898,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     free(order);
     free(leaf_nodes);
     free(decomposition);
-    qsop_set_error(error, "out of memory while allocating generated rankwidth decomposition");
+    qsop_delegate_refuse(error, "out of memory while allocating generated rankwidth decomposition");
     return false;
   }
 
@@ -2031,7 +1941,8 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     free(order);
     free(leaf_nodes);
     qsop_rankwidth_decomposition_free(decomposition);
-    qsop_set_error(error, "out of memory while allocating generated rankwidth decomposition nodes");
+    qsop_delegate_refuse(error,
+                         "out of memory while allocating generated rankwidth decomposition nodes");
     return false;
   }
 
@@ -2078,7 +1989,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
       free(order);
       free(leaf_nodes);
       qsop_rankwidth_decomposition_free(decomposition);
-      qsop_set_error(error, "out of memory while building rankwidth cut-rank prefix masks");
+      qsop_delegate_refuse(error, "out of memory while building rankwidth cut-rank prefix masks");
       return false;
     }
     for (uint32_t i = 0; i < qsop->nvars; i++) {
@@ -2121,7 +2032,7 @@ static bool generate_decomposition(const qsop_instance_t *qsop,
     return false;
   }
   if (oum) {
-    uint32_t width = decomposition->cached_cutrank_width;
+    uint32_t width = decomposition->cached_score.cutrank_width;
     if (!single_score && !qsop_rankwidth_decomposition_width(qsop, decomposition, &width, error)) {
       qsop_rankwidth_decomposition_free(decomposition);
       return false;
@@ -2147,7 +2058,7 @@ bool rw_decomposition_probe_bounded(const qsop_instance_t *qsop, const uint32_t 
   const qsop_rankwidth_generator_t generator = order != NULL
                                                    ? QSOP_RANKWIDTH_GENERATOR_FROM_TREEWIDTH
                                                    : QSOP_RANKWIDTH_GENERATOR_MIN_FILL_CUT;
-  qsop_work_budget_t budget = work_budget(dispatch_candidate_budget_ns(qsop, generator));
+  qsop_work_budget_t budget = qsop_cost_work_budget(dispatch_candidate_budget_ns(qsop, generator));
   const bool generated = order != NULL ? from_order(qsop, order, &budget, out, error)
                                        : generate_decomposition(qsop, generator, options, true,
                                                                 &budget, NULL, NULL, out, error);
@@ -2196,7 +2107,7 @@ static void try_paired_order(const qsop_instance_t *qsop,
                              const qsop_rankwidth_decomposition_options_t *options,
                              qsop_rankwidth_decomposition_t **tree) {
   qsop_rankwidth_decomposition_t *original = *tree;
-  const uint64_t rows = rw_binary_signature_bound(original->cached_cutrank_width);
+  const uint64_t rows = rw_binary_signature_bound(original->cached_score.cutrank_width);
   const uint64_t table_bytes =
       rw_single_live_bytes(0, rows, original->words, rw_single_value_size(options->precision));
   uint64_t limit = RW_COORDINATE_DENSE_BYTES;
@@ -2225,8 +2136,8 @@ static void try_paired_order(const qsop_instance_t *qsop,
                                             NULL) &&
       fill_left_deep_from_order(candidate, paired, NULL, NULL) &&
       rw_decomposition_single_score(qsop, candidate, options, &score, NULL) &&
-      score.single_feasible && score.cutrank_width < original->cached_cutrank_width &&
-      score.single_peak_bytes < original->cached_single_peak_bytes) {
+      score.single_feasible && score.cutrank_width < original->cached_score.cutrank_width &&
+      score.single_peak_bytes < original->cached_score.single_peak_bytes) {
     *tree = candidate;
     qsop_rankwidth_decomposition_free(original);
   } else {

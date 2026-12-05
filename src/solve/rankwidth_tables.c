@@ -46,7 +46,7 @@ static bool rw_sig_ht_build(rw_sig_ht_t *ht, const uint64_t *fingerprints, uint3
   if (slots == NULL || keys == NULL) {
     free(slots);
     free(keys);
-    qsop_set_error(error, "out of memory building signature hash table");
+    qsop_rankwidth_refuse(error, "out of memory building signature hash table");
     return false;
   }
   memset(slots, 0xFF, cap * sizeof(*slots)); /* UINT32_MAX = empty */
@@ -98,13 +98,13 @@ bool rw_signature_pool_reserve(rw_signature_pool_t *pool, size_t needed, qsop_er
   size_t new_cap = pool->cap == 0 ? 8U : pool->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth signature pool is too large");
+      qsop_rankwidth_refuse(error, "rankwidth signature pool is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (pool->words != 0 && new_cap > SIZE_MAX / pool->words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth signature pool is too large");
+    qsop_rankwidth_refuse(error, "rankwidth signature pool is too large");
     return false;
   }
   uint64_t *bits = calloc(new_cap * pool->words, sizeof(*bits));
@@ -112,7 +112,7 @@ bool rw_signature_pool_reserve(rw_signature_pool_t *pool, size_t needed, qsop_er
   if (bits == NULL || fingerprints == NULL) {
     free(bits);
     free(fingerprints);
-    qsop_set_error(error, "out of memory while growing rankwidth signature pool");
+    qsop_delegate_refuse(error, "out of memory while growing rankwidth signature pool");
     return false;
   }
   if (pool->len != 0) {
@@ -158,7 +158,7 @@ bool rw_signature_pool_intern(rw_signature_pool_t *pool, const uint64_t *bits, u
         h = (h + 1U) & ht->mask;
     }
     if (pool->len > UINT32_MAX) {
-      qsop_set_error(error, "rankwidth signature pool exceeds uint32 ids");
+      qsop_delegate_refuse(error, "rankwidth signature pool exceeds uint32 ids");
       return false;
     }
     if (!rw_signature_pool_reserve(pool, pool->len + 1U, error))
@@ -182,7 +182,7 @@ bool rw_signature_pool_intern(rw_signature_pool_t *pool, const uint64_t *bits, u
     }
   }
   if (pool->len > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth signature pool exceeds uint32 ids");
+    qsop_delegate_refuse(error, "rankwidth signature pool exceeds uint32 ids");
     return false;
   }
   if (!rw_signature_pool_reserve(pool, pool->len + 1U, error))
@@ -207,14 +207,14 @@ bool rw_reserve_entries(rw_table_t *table, size_t needed, qsop_error_t *error) {
   size_t new_cap = table->cap == 0 ? 8U : table->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth table is too large");
+      qsop_rankwidth_refuse(error, "rankwidth table is too large");
       return false;
     }
     new_cap *= 2U;
   }
   rw_entry_t *entries = realloc(table->entries, new_cap * sizeof(*entries));
   if (entries == NULL) {
-    qsop_set_error(error, "out of memory while growing rankwidth table");
+    qsop_rankwidth_refuse(error, "out of memory while growing rankwidth table");
     return false;
   }
   table->entries = entries;
@@ -229,13 +229,13 @@ bool rw_reserve_reps(rw_table_t *table, size_t needed, size_t words, qsop_error_
   size_t new_cap = table->reps_cap == 0 ? 8U : table->reps_cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth signature table is too large");
+      qsop_rankwidth_refuse(error, "rankwidth signature table is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (words != 0 && new_cap > SIZE_MAX / words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth representative assignment table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth representative assignment table is too large");
     return false;
   }
   rw_signature_rep_t *reps = calloc(new_cap, sizeof(*reps));
@@ -248,7 +248,7 @@ bool rw_reserve_reps(rw_table_t *table, size_t needed, size_t words, qsop_error_
     free(reps);
     free(assignments);
     free(rep_weights);
-    qsop_set_error(error, "out of memory while growing rankwidth signature table");
+    qsop_rankwidth_refuse(error, "out of memory while growing rankwidth signature table");
     return false;
   }
   if (table->reps_len != 0) {
@@ -276,7 +276,7 @@ bool rw_rep_slots_rehash(rw_table_t *table, qsop_error_t *error) {
   }
   uint32_t *slots = malloc(new_cap * sizeof(*slots));
   if (slots == NULL) {
-    qsop_set_error(error, "out of memory while growing rankwidth signature index");
+    qsop_delegate_refuse(error, "out of memory while growing rankwidth signature index");
     return false;
   }
   memset(slots, 0xFF, new_cap * sizeof(*slots)); /* UINT32_MAX = empty */
@@ -301,7 +301,7 @@ bool rw_fourier_slots_rehash(rw_fourier_table_t *table, qsop_error_t *error) {
   }
   uint32_t *slots = malloc(new_cap * sizeof(*slots));
   if (slots == NULL) {
-    qsop_set_error(error, "out of memory while growing rankwidth Fourier signature index");
+    qsop_delegate_refuse(error, "out of memory while growing rankwidth Fourier signature index");
     return false;
   }
   memset(slots, 0xFF, new_cap * sizeof(*slots));
@@ -326,7 +326,8 @@ bool rw_complex_slots_rehash(rw_complex_table_t *table, qsop_error_t *error) {
   }
   uint32_t *slots = malloc(new_cap * sizeof(*slots));
   if (slots == NULL) {
-    qsop_set_error(error, "out of memory while growing rankwidth single-mode signature index");
+    qsop_delegate_refuse(error,
+                         "out of memory while growing rankwidth single-mode signature index");
     return false;
   }
   memset(slots, 0xFF, new_cap * sizeof(*slots));
@@ -351,8 +352,8 @@ bool rw_complex64_slots_rehash(rw_complex64_table_t *table, qsop_error_t *error)
   }
   uint32_t *slots = malloc(new_cap * sizeof(*slots));
   if (slots == NULL) {
-    qsop_set_error(error,
-                   "out of memory while growing rankwidth double single-mode signature index");
+    qsop_delegate_refuse(
+        error, "out of memory while growing rankwidth double single-mode signature index");
     return false;
   }
   memset(slots, 0xFF, new_cap * sizeof(*slots));
@@ -501,7 +502,7 @@ bool rw_build_sig_range_index(const rw_table_t *table, uint32_t max_sig, uint32_
   if (starts == NULL || ends == NULL) {
     free(starts);
     free(ends);
-    qsop_set_error(error, "out of memory allocating sig range index");
+    qsop_delegate_refuse(error, "out of memory allocating sig range index");
     return false;
   }
   memset(starts, 0xFF, n * sizeof(*starts));
@@ -542,18 +543,18 @@ bool rw_reserve_join_map(rw_join_map_t *map, size_t needed, qsop_error_t *error)
   size_t new_cap = map->cap == 0 ? 8U : map->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth join map is too large");
+      qsop_rankwidth_refuse(error, "rankwidth join map is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(rw_join_map_entry_t)) {
-    qsop_set_error(error, "rankwidth join map is too large");
+    qsop_rankwidth_refuse(error, "rankwidth join map is too large");
     return false;
   }
   rw_join_map_entry_t *entries = realloc(map->entries, new_cap * sizeof(*entries));
   if (entries == NULL) {
-    qsop_set_error(error, "out of memory while growing rankwidth join map");
+    qsop_delegate_refuse(error, "out of memory while growing rankwidth join map");
     return false;
   }
   map->entries = entries;
@@ -574,7 +575,7 @@ void rw_join_map_free(rw_join_map_t *map) {
  * maps exist (docs/table-representation-audit.md, refactor step 3). */
 bool rw_table_prepopulate_reps_indexed(rw_table_t *table, size_t count, qsop_error_t *error) {
   if (count > UINT32_MAX) {
-    qsop_set_error(error, "rankwidth indexed table has too many representatives");
+    qsop_rankwidth_refuse(error, "rankwidth indexed table has too many representatives");
     return false;
   }
   if (!rw_reserve_reps(table, count, 0, error)) {
@@ -596,17 +597,17 @@ bool rw_reserve_fourier_table(rw_fourier_table_t *table, size_t needed, uint32_t
   size_t new_cap = table->cap == 0 ? 8U : table->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth Fourier table is too large");
+      qsop_rankwidth_refuse(error, "rankwidth Fourier table is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / (value_slots == 0 ? 1U : (size_t)value_slots) / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth Fourier table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth Fourier table is too large");
     return false;
   }
   if (words != 0 && new_cap > SIZE_MAX / words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth Fourier assignment table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth Fourier assignment table is too large");
     return false;
   }
 
@@ -619,7 +620,7 @@ bool rw_reserve_fourier_table(rw_fourier_table_t *table, size_t needed, uint32_t
     free(assignments);
     free(assignment_weights);
     free(values);
-    qsop_set_error(error, "out of memory while growing rankwidth Fourier table");
+    qsop_rankwidth_refuse(error, "out of memory while growing rankwidth Fourier table");
     return false;
   }
   if (table->len != 0) {
@@ -659,17 +660,17 @@ bool rw_reserve_complex_table(rw_complex_table_t *table, size_t needed, size_t w
   size_t new_cap = table->cap == 0 ? 8U : table->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth single-mode table is too large");
+      qsop_rankwidth_refuse(error, "rankwidth single-mode table is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(long double)) {
-    qsop_set_error(error, "rankwidth single-mode table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth single-mode table is too large");
     return false;
   }
   if (words != 0 && new_cap > SIZE_MAX / words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth single-mode assignment table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth single-mode assignment table is too large");
     return false;
   }
 
@@ -686,7 +687,7 @@ bool rw_reserve_complex_table(rw_complex_table_t *table, size_t needed, size_t w
     free(assignments);
     free(re);
     free(im);
-    qsop_set_error(error, "out of memory while growing rankwidth single-mode table");
+    qsop_rankwidth_refuse(error, "out of memory while growing rankwidth single-mode table");
     return false;
   }
   if (table->len != 0) {
@@ -729,17 +730,17 @@ bool rw_reserve_complex64_table(rw_complex64_table_t *table, size_t needed, size
   size_t new_cap = table->cap == 0 ? 8U : table->cap;
   while (new_cap < needed) {
     if (new_cap > SIZE_MAX / 2U) {
-      qsop_set_error(error, "rankwidth double single-mode table is too large");
+      qsop_rankwidth_refuse(error, "rankwidth double single-mode table is too large");
       return false;
     }
     new_cap *= 2U;
   }
   if (new_cap > SIZE_MAX / sizeof(double)) {
-    qsop_set_error(error, "rankwidth double single-mode table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth double single-mode table is too large");
     return false;
   }
   if (words != 0 && new_cap > SIZE_MAX / words / sizeof(uint64_t)) {
-    qsop_set_error(error, "rankwidth double single-mode assignment table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth double single-mode assignment table is too large");
     return false;
   }
 
@@ -753,7 +754,7 @@ bool rw_reserve_complex64_table(rw_complex64_table_t *table, size_t needed, size
     free(assignments);
     free(re);
     free(im);
-    qsop_set_error(error, "out of memory while growing rankwidth double single-mode table");
+    qsop_rankwidth_refuse(error, "out of memory while growing rankwidth double single-mode table");
     return false;
   }
   if (table->len != 0) {
@@ -862,7 +863,7 @@ bool rw_dense_basis_init(rw_dense_basis_t *basis, uint32_t nbits, size_t words,
     free(basis->pivot_rows);
     free(basis->pivot_coords);
     *basis = (rw_dense_basis_t){0};
-    qsop_set_error(error, "out of memory while allocating dense rankwidth basis");
+    qsop_delegate_refuse(error, "out of memory while allocating dense rankwidth basis");
     return false;
   }
   basis->nbits = nbits;
@@ -913,8 +914,8 @@ bool rw_dense_basis_add(rw_dense_basis_t *basis, const uint64_t *bits, uint64_t 
     return true;
   }
   if (basis->dim >= RW_DENSE_REFERENCE_MAX_DIM) {
-    qsop_set_error(error, "rankwidth dense-reference basis dimension exceeds %" PRIu32,
-                   (uint32_t)RW_DENSE_REFERENCE_MAX_DIM);
+    qsop_delegate_refuse(error, "rankwidth dense-reference basis dimension exceeds %" PRIu32,
+                         (uint32_t)RW_DENSE_REFERENCE_MAX_DIM);
     return false;
   }
   const uint64_t coord_bit = UINT64_C(1) << basis->dim;
@@ -934,18 +935,19 @@ bool rw_dense_basis_coord(const rw_dense_basis_t *basis, const uint64_t *bits, u
 bool rw_dense_reference_value_count(uint32_t dim, uint32_t slots_per_signature, size_t *out,
                                     qsop_error_t *error) {
   if (dim >= sizeof(size_t) * CHAR_BIT) {
-    qsop_set_error(error, "rankwidth dense-reference dimension is too large for this platform");
+    qsop_rankwidth_refuse(error,
+                          "rankwidth dense-reference dimension is too large for this platform");
     return false;
   }
   const size_t signatures = (size_t)1U << dim;
   if (slots_per_signature != 0 && signatures > SIZE_MAX / (size_t)slots_per_signature) {
-    qsop_set_error(error, "rankwidth dense-reference table is too large");
+    qsop_rankwidth_refuse(error, "rankwidth dense-reference table is too large");
     return false;
   }
   const size_t values = signatures * (size_t)slots_per_signature;
   if (values > RW_DENSE_REFERENCE_MAX_VALUES) {
-    qsop_set_error(error, "rankwidth dense-reference table exceeds %" PRIu64 " value slots",
-                   (uint64_t)RW_DENSE_REFERENCE_MAX_VALUES);
+    qsop_rankwidth_refuse(error, "rankwidth dense-reference table exceeds %" PRIu64 " value slots",
+                          (uint64_t)RW_DENSE_REFERENCE_MAX_VALUES);
     return false;
   }
   *out = values;

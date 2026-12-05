@@ -364,7 +364,7 @@ bool rw_tripartite_compile(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p
   *out = (rw_tripartite_t){.dim = {a, b, c}};
   if (a > RW_DENSE_REFERENCE_MAX_DIM || b > RW_DENSE_REFERENCE_MAX_DIM ||
       c > RW_DENSE_REFERENCE_MAX_DIM) {
-    qsop_set_error(error, "rankwidth tripartite register exceeds dense dimension limit");
+    qsop_delegate_refuse(error, "rankwidth tripartite register exceeds dense dimension limit");
     return false;
   }
   compiler_t s = {.plan = out, .n = a + b + c};
@@ -424,7 +424,7 @@ bool rw_tripartite_compile(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p
     }
   }
   if (s.failed) {
-    qsop_set_error(error, "out of memory while compiling rankwidth tripartite gates");
+    qsop_delegate_refuse(error, "out of memory while compiling rankwidth tripartite gates");
     rw_tripartite_free(out);
     return false;
   }

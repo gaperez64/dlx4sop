@@ -48,6 +48,7 @@ static void set_error(parser_t *parser, size_t column, const char *fmt, ...) {
     return;
   }
 
+  parser->error->refusal = QSOP_REFUSAL_NONE;
   parser->error->path = parser->path;
   parser->error->line = parser->line_no;
   parser->error->column = column;
@@ -63,6 +64,7 @@ static void set_global_error(qsop_error_t *error, const char *path, const char *
     return;
   }
 
+  error->refusal = QSOP_REFUSAL_NONE;
   error->path = path;
   error->line = 0;
   error->column = 0;

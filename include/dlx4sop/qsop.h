@@ -19,11 +19,21 @@ typedef struct qsop_instance {
   uint32_t *input_var_ids; /* Indexed by the current variable ID. NULL uses current numbering. */
 } qsop_instance_t;
 
+/* The retry paths allowed for this failure. */
+typedef enum qsop_refusal {
+  QSOP_REFUSAL_NONE = 0,
+  QSOP_REFUSAL_AUTO = 1U << 0,
+  QSOP_REFUSAL_DELEGATE = 1U << 1,
+  QSOP_REFUSAL_MAX_VARS = 1U << 2,
+  QSOP_REFUSAL_RANKWIDTH = QSOP_REFUSAL_AUTO | QSOP_REFUSAL_DELEGATE,
+} qsop_refusal_t;
+
 typedef struct qsop_error {
   const char *path;
   size_t line;
   size_t column;
   char message[256];
+  qsop_refusal_t refusal;
 } qsop_error_t;
 
 void qsop_free(qsop_instance_t *qsop);

@@ -68,7 +68,7 @@ dlx4sop_core_sources = files(
     'src/solve/rankwidth_dh.c',
     'src/solve/rankwidth_exact.c',
     'src/solve/rankwidth_cutrank.c',
-    'src/solve/rankwidth_cost.c',
+    'src/solve/cost.c',
     'src/solve/rankwidth_dp_counts.c',
     'src/solve/rankwidth_dp_complex.c',
     'src/solve/rankwidth_join_plan.c',

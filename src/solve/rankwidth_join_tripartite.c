@@ -1,5 +1,5 @@
+#include "cost.h"
 #include "rankwidth_tripartite.h"
-#include "rankwidth_internal.h"
 #include "trace.h"
 
 #include "dlx4sop/simd.h"

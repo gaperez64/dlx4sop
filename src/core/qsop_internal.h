@@ -98,6 +98,10 @@ bool qsop_solve_treewidth_precomputed_order_bounded(
     qsop_solve_mode_t mode, qsop_result_t **out, qsop_solve_stats_t *stats,
     qsop_solve_trace_t *trace, qsop_work_budget_t *budget, qsop_error_t *error);
 
+static inline size_t qsop_crt_count_primes_required(uint32_t nvars) {
+  return (size_t)nvars / 63U + 1U;
+}
+
 bool qsop_crt_find_primes_bounded(uint32_t nvars, uint64_t **out_primes, size_t *out_len,
                                   qsop_work_budget_t *budget, qsop_error_t *error);
 
@@ -113,11 +117,9 @@ static inline bool qsop_charge_work(qsop_work_budget_t *budget, uint64_t work) {
   return true;
 }
 
-static inline bool qsop_charge_crt_reconstruction(qsop_work_budget_t *budget, uint32_t r,
-                                                  size_t primes) {
-  /* Modular inverses per prime, then limb arithmetic and decimal formatting. */
-  return qsop_charge_work(budget, (uint64_t)r * primes * (1024U + 64U * primes));
-}
+bool qsop_crt_reconstruct_counts(qsop_result_t *result, const uint64_t *all_counts,
+                                 const uint64_t *primes, size_t nprimes, uint64_t *residues,
+                                 qsop_work_budget_t *budget, qsop_error_t *error);
 
 bool qsop_prefix_cut_rank_bounded(uint32_t nvars, const uint32_t *edge_u, const uint32_t *edge_v,
                                   uint32_t nedges, uint32_t *out_rank, qsop_work_budget_t *budget,
@@ -144,11 +146,13 @@ uint32_t qsop_gf2_rank_bitsets_bounded(uint64_t *rows, uint32_t nrows, uint32_t 
                                        const struct qsop_simd_vtable *simd,
                                        qsop_work_budget_t *budget);
 
-static inline void qsop_set_error(qsop_error_t *error, const char *fmt, ...) {
+static inline void qsop_set_refusal(qsop_error_t *error, qsop_refusal_t refusal, const char *fmt,
+                                    ...) {
   if (error == NULL) {
     return;
   }
 
+  error->refusal = refusal;
   error->path = NULL;
   error->line = 0;
   error->column = 0;
@@ -158,6 +162,13 @@ static inline void qsop_set_error(qsop_error_t *error, const char *fmt, ...) {
   vsnprintf(error->message, sizeof(error->message), fmt, args);
   va_end(args);
 }
+
+#define qsop_set_error(error, ...) qsop_set_refusal(error, QSOP_REFUSAL_NONE, __VA_ARGS__)
+
+#define qsop_refuse(error, ...) qsop_set_refusal(error, QSOP_REFUSAL_AUTO, __VA_ARGS__)
+#define qsop_delegate_refuse(error, ...) qsop_set_refusal(error, QSOP_REFUSAL_DELEGATE, __VA_ARGS__)
+#define qsop_rankwidth_refuse(error, ...)                                                          \
+  qsop_set_refusal(error, QSOP_REFUSAL_RANKWIDTH, __VA_ARGS__)
 
 static inline void qsop_add_saturating_u64(uint64_t *dst, uint64_t value) {
   if (dst == NULL) {

@@ -4,13 +4,13 @@
  * Part of the rankwidth.c file split (pure movement, no logic changes) -- see
  * rankwidth_internal.h for the shared types and cross-TU declarations. */
 #include "../core/qsop_internal.h"
+#include "cost.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qpf.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/qsop_stats.h"
 #include "dlx4sop/residue.h"
 #include "dlx4sop/simd.h"
-#include "rankwidth_internal.h"
 #include "qpf_magic.h"
 #include "trace.h"
 
@@ -23,7 +23,7 @@
 #include <string.h>
 
 static bool rankwidth_qpf_count_affordable(const qsop_instance_t *qsop, uint64_t max_terms) {
-  const uint64_t budget = max_terms == 0U ? UINT64_C(4096) : max_terms;
+  const uint64_t budget = qsop_qpf_term_budget(max_terms);
   if (!qsop_qpf_phase_order_supported(qsop->r, QSOP_QPF_CYCLOTOMIC_MAX_ORDER) ||
       qsop->nvars > 96U) {
     return false;
@@ -88,7 +88,7 @@ bool rw_solve_count_mod_with_decomposition_score(
 
   if (count_modulus == 0) {
     if (qsop->nvars >= 64U) {
-      qsop_set_error(error, "rankwidth exact count-table handoff requires fewer than 64 variables");
+      qsop_refuse(error, "rankwidth exact count-table handoff requires fewer than 64 variables");
       return false;
     }
     if (qsop->nedges == 0) {
@@ -160,9 +160,9 @@ bool rw_solve_with_decomposition_score(const qsop_instance_t *qsop,
     if (rankwidth_qpf_count_affordable(qsop, o.qpf_max_terms)) {
       return qsop_solve_qpf(qsop, o.qpf_max_terms, out, stats, error);
     }
-    qsop_set_error(error,
-                   "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
-                   qsop->nvars);
+    qsop_set_refusal(error, QSOP_REFUSAL_RANKWIDTH | QSOP_REFUSAL_MAX_VARS,
+                     "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
+                     qsop->nvars);
     return false;
   }
   if (!rw_refuse_large_modulus(qsop, error)) {
@@ -269,9 +269,9 @@ static bool solve_rankwidth_single_mode(
     if (handled) {
       return true;
     }
-    qsop_set_error(error,
-                   "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
-                   qsop->nvars);
+    qsop_set_refusal(error, QSOP_REFUSAL_RANKWIDTH | QSOP_REFUSAL_MAX_VARS,
+                     "rankwidth solver refuses %" PRIu32 " variables; pass a larger --max-vars",
+                     qsop->nvars);
     return false;
   }
   if (!rw_record_decomposition_diagnostics(qsop, decomposition, NULL, true, stats, trace, error)) {

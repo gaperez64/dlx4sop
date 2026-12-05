@@ -44,7 +44,7 @@ rw_twist_plan_build(uint32_t nvars, const uint64_t *adj, rw_signature_view_t lef
   uint64_t *scratch = calloc(w, sizeof(*scratch));
   uint64_t *masked = calloc(w, sizeof(*masked));
   if (scratch == NULL || masked == NULL) {
-    qsop_set_error(error, "out of memory while planning rankwidth twist join");
+    qsop_delegate_refuse(error, "out of memory while planning rankwidth twist join");
     status = RW_TWIST_ERROR;
     goto cleanup;
   }
@@ -60,7 +60,7 @@ rw_twist_plan_build(uint32_t nvars, const uint64_t *adj, rw_signature_view_t lef
     }
     plan->gen_vertex = malloc((max_dim == 0 ? 1U : (size_t)max_dim) * sizeof(*plan->gen_vertex));
     if (plan->gen_vertex == NULL) {
-      qsop_set_error(error, "out of memory while planning rankwidth twist join");
+      qsop_delegate_refuse(error, "out of memory while planning rankwidth twist join");
       status = RW_TWIST_ERROR;
       goto cleanup;
     }
@@ -253,8 +253,8 @@ static void twist_reach_wht(uint64_t *values, size_t len) {
 bool rw_twist_reach_counts(const uint64_t *occ_left, const uint64_t *occ_right, uint32_t p,
                            uint64_t *work, uint64_t *counts_out, qsop_error_t *error) {
   if (p > RW_TWIST_MAX_DIM) {
-    qsop_set_error(error, "rankwidth twist reachability dimension exceeds %" PRIu32,
-                   (uint32_t)RW_TWIST_MAX_DIM);
+    qsop_delegate_refuse(error, "rankwidth twist reachability dimension exceeds %" PRIu32,
+                         (uint32_t)RW_TWIST_MAX_DIM);
     return false;
   }
   const size_t len = (size_t)1 << p;
