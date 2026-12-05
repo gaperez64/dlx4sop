@@ -7,6 +7,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal
+from itertools import combinations
 
 # Collect the temporary inputs the helpers never delete; the directory is removed at exit.
 _TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
@@ -122,6 +124,65 @@ def test_best_forecast_not_worse_than_individuals(exe: pathlib.Path) -> None:
                 f"best forecast {best_forecast} > {gen} forecast {ind_forecast} "
                 f"(nvars={nvars})"
             )
+
+
+def test_single_best_default(exe: pathlib.Path) -> None:
+    # Each edge contributes a signed sum of 2. With norm_h=4, the amplitude is 2**4 / 4.
+    graph = "p qsop-sign 8 8 4\nn 4\ncst 0\n" + "".join(f"e {i} {i + 4}\n" for i in range(4))
+    args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+            "--format", "stats"]
+    for precision in ("double", "long-double"):
+        for flags, generator, width in (([], "best", 1),
+                                        (["--rankwidth-generate", "left-deep"], "left-deep", 4)):
+            run = subprocess.run([*args, "--single-mode-precision", precision, *flags, "-"],
+                                 input=graph, capture_output=True, text=True, check=True)
+            stats = parse_stats(run.stdout)
+            assert stats["rankwidth_decomposition"] == generator, stats
+            assert int(stats["rankwidth_cutrank_width"]) == width, stats
+            re, im, radius = (Decimal(stats[k]) for k in
+                              ("amplitude_re", "amplitude_im", "numeric_error_bound"))
+            assert (re - 4)**2 + im**2 <= (radius / 4)**2, stats
+
+    # BEST cannot fit a floating table, but the variable cap lets the solver use QPF.
+    run = subprocess.run([*args, "--rankwidth-memory-budget-bytes", "1", "--max-vars", "1", "-"],
+                         input=graph, capture_output=True, text=True, check=True)
+    stats = parse_stats(run.stdout)
+    assert stats["rankwidth_decomposition"] == "left-deep", stats
+    assert (stats["amplitude_re"], stats["amplitude_im"]) == ("4", "0"), stats
+
+
+def test_single_default_benchmark_trees(exe: pathlib.Path) -> None:
+    portfolio = (pathlib.Path(__file__).with_name("golden") /
+                 "dispatch_portfoliovqe_16.qsop").read_text()
+
+    # The complete-30-p2 graph has two cliques linked by a matching.
+    # Unary phases do not affect decomposition scoring.
+    edges = [*combinations(range(30), 2), *combinations(range(30, 60), 2),
+             *((v, v + 30) for v in range(30))]
+    complete = "p qsop-sign 8 60 900\nn 90\ncst 0\n" + "".join(f"e {u} {v}\n" for u, v in edges)
+
+    with tempfile.TemporaryDirectory() as scratch:
+        tree = pathlib.Path(scratch) / "tree.rwdec"
+        args = [str(exe), "--backend", "rankwidth", "--solve-mode", "single-fourier",
+                "--trace", "csv", "--rankwidth-dump-only", str(tree)]
+
+        def dump(graph: str, precision: str, *flags: str) -> dict[str, int]:
+            run = subprocess.run([*args, "--single-mode-precision", precision, *flags, "-"],
+                                 input=graph, capture_output=True, text=True, check=True)
+            return {row[0]: int(row[2]) for row in csv.reader(run.stderr.splitlines())
+                    if len(row) == 4 and row[0].startswith("rankwidth.")}
+
+        for precision in ("double", "long-double"):
+            for graph, generator, default_width, explicit_width in (
+                (portfolio, "left-deep", 10, 16),
+                (complete, "best", 3, 7),
+            ):
+                default = dump(graph, precision)
+                explicit = dump(graph, precision, "--rankwidth-generate", generator)
+                assert default["rankwidth.cutrank_width_probe"] == default_width, default
+                assert explicit["rankwidth.cutrank_width_probe"] == explicit_width, explicit
+                forecast = "rankwidth.single_predicted_join_ns"
+                assert default[forecast] < explicit[forecast], (default, explicit)
 
 
 def test_single_best_policy_and_search(exe: pathlib.Path) -> None:
@@ -321,6 +382,8 @@ def main(argv: list[str]) -> None:
     test_best_agrees_with_an_individual_generator(exe)
     test_best_cycle_agrees_with_individual(exe)
     test_best_forecast_not_worse_than_individuals(exe)
+    test_single_best_default(exe)
+    test_single_default_benchmark_trees(exe)
     test_single_best_policy_and_search(exe)
     test_single_best_budget(exe)
     test_tripartite_best_uses_elimination_tree(exe)

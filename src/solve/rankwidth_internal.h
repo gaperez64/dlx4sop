@@ -479,6 +479,7 @@ bool rw_oum_build(const qsop_instance_t *qsop, qsop_rankwidth_decomposition_t *d
 typedef struct {
   uint64_t left_ns, candidates, scored, estimated_ns, exhaustions;
   const qsop_rankwidth_solve_options_t *count_options;
+  bool single_default;
 } rw_best_plan_t;
 
 bool rw_decomposition_generate_count_best(const qsop_instance_t *qsop,
@@ -632,9 +633,10 @@ bool rw_extract_left_deep_order(const qsop_rankwidth_decomposition_t *decomposit
 void rw_pair_linear_order(const uint64_t *adj, const uint32_t *order, uint32_t nvars,
                           uint32_t *paired);
 
-void rw_decomposition_try_paired_order(const qsop_instance_t *qsop,
-                                       const qsop_rankwidth_decomposition_options_t *options,
-                                       qsop_rankwidth_decomposition_t **tree);
+bool rw_decomposition_generate_single_default(const qsop_instance_t *qsop,
+                                              const qsop_rankwidth_decomposition_options_t *options,
+                                              qsop_rankwidth_decomposition_t **out,
+                                              bool *used_best, qsop_error_t *error);
 
 void rw_fill_all_vars(uint64_t *bits, uint32_t nvars, size_t words);
 

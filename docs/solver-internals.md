@@ -323,16 +323,25 @@ explicit rank-width memory budget still apply. If AUTO cannot allocate the
 twist plan, it uses the pairwise kernel it selected for that join.
 
 `--rankwidth-generate best` profiles complete decompositions with the selected
-join policy. Progressive search always evaluates left-deep and balanced trees,
-then admits packed generators by estimated cost. The optional budget is one
-fifth of the initial solve forecast, capped at five seconds. Packed trials
-reserve their estimates. Sparse elimination and scoring can use the balance.
+join policy. With this flag, progressive search starts with left-deep and
+balanced trees, then admits packed generators by estimated cost. The optional
+budget is one fifth of the initial solve forecast, capped at five seconds.
+Packed trials reserve their estimates. Sparse elimination and scoring can use
+the balance.
+
+Forced rank-width single-Fourier solves without a generator or decomposition
+file start with the left-deep tree and its pairing check. BEST gets 5% of
+that tree's solve forecast, capped at five seconds of modeled work. It
+replaces the tree only when it finds a lower, finite solve forecast. Use
+`--rankwidth-generate left-deep` to solve in input order.
 
 DH, Oum and exact can use whatever work remains. Oum tries values of `k` whose
 `3k+1` bound can beat the current width. Exact checks subset-table memory and
 prices the cut-rank passes and split search across all components. BEST compares
 solve forecast first and uses peak memory to break forecast ties.
-`--rankwidth-best-search exhaustive` evaluates the original generator portfolio.
+`--rankwidth-best-search` requires `--rankwidth-generate best`. Use
+`--rankwidth-generate best --rankwidth-best-search exhaustive` to evaluate the
+original generator portfolio.
 
 The branch dispatcher uses the same candidate portfolio and work accounting.
 It checks the competing route costs before admitting trials and charges for

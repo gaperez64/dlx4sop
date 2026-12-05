@@ -111,6 +111,7 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--rankwidth-decomposition PATH",
       "--rankwidth-generate "
       "left-deep|balanced|min-fill|min-fill-cut|from-treewidth|min-fill-search|best|dh|oum|exact\n"
+      "    Forced rank-width single-Fourier checks BEST against the left-deep default.\n"
       "    dh builds a decomposition of width at most one for distance-hereditary graphs.",
       "--rankwidth-exact-max-vars N\n"
       "    Limit exact generation to N vertices per connected component (default 16, maximum 20).",
@@ -165,7 +166,8 @@ static void print_usage_mode(FILE *file, bool advanced) {
       "--rankwidth-memory-policy skip|fallback|hard-error",
       "--rankwidth-join-strategy auto|materialized|streaming",
       "--rankwidth-materialize-join-max-pairs N",
-      "--rankwidth-best-search progressive|exhaustive",
+      "--rankwidth-best-search progressive|exhaustive\n"
+      "    Requires --rankwidth-generate best.",
       "--stats-jsonl PATH",
       "--branch-calibrate-backends",
       "--trace csv",
@@ -2697,11 +2699,15 @@ int main(int argc, char **argv) {
             .strassen_crossover = crossover,
             .strassen_crossover_set = true,
         };
-        ok = qsop_rankwidth_decomposition_generate_options(
-            qsop, rankwidth_generator, &decomposition_options, &single_mode_decomposition, &error);
-        if (ok && !rankwidth_generator_set) {
-          rw_decomposition_try_paired_order(qsop, &decomposition_options,
-                                            &single_mode_decomposition);
+        if (rankwidth_generator_set) {
+          ok = qsop_rankwidth_decomposition_generate_options(
+              qsop, rankwidth_generator, &decomposition_options, &single_mode_decomposition,
+              &error);
+        } else {
+          bool used_best;
+          ok = rw_decomposition_generate_single_default(
+              qsop, &decomposition_options, &single_mode_decomposition, &used_best, &error);
+          rankwidth_decomposition_label = used_best ? "best" : "left-deep";
         }
       }
       qsop_trace_emit_elapsed(trace_ptr, "rankwidth.decomposition_generation", 0, qsop->nvars,
