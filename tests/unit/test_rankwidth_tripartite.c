@@ -76,7 +76,7 @@ static int check_join(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p, con
     for (unsigned v = 0; v < (1U << b); v++) {
       const uint64_t w = pu ^ project(q, b, v);
       const int sign = (qsop_popcount_u64(bu & v) & 1U) ? -1 : 1;
-      expected[w] += sign * CMPLX(ar[u], ai[u]) * CMPLX(br[v], bi[v]);
+      expected[w] += sign * (ar[u] + ai[u] * I) * (br[v] + bi[v] * I);
     }
   }
   const qsop_simd_vtable_t *simd = qsop_simd_resolve(QSOP_SIMD_KERNEL_AUTO);
@@ -113,7 +113,7 @@ static int check_join(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p, con
     return 1;
   }
   for (size_t w = 0; w < nc; w++) {
-    if (!(cabs(CMPLX(cr[w], ci[w]) - expected[w]) < 1e-10)) {
+    if (!(cabs(cr[w] + ci[w] * I - expected[w]) < 1e-10)) {
       fprintf(stderr, "join (%u,%u,%u) row %zu: got (%.12g,%.12g), expected (%.12g,%.12g)\n", a, b,
               c, w, cr[w], ci[w], creal(expected[w]), cimag(expected[w]));
       rw_tripartite_free(&plan);

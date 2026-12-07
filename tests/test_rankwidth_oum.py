@@ -3,6 +3,7 @@
 
 import csv
 import itertools
+import os
 from pathlib import Path
 import random
 import shutil
@@ -303,19 +304,20 @@ def test_survey(solver, scratch):
     assert trace_values(legacy, "table_forecast") == [16]
     assert trace_values(legacy, "join_pair_forecast") == [4]
 
-    if not (shutil.which("timeout") and shutil.which("prlimit")):
+    uncapped = ("--no-mem-limit",) if os.environ.get("DLX4SOP_TEST_ASAN") == "1" else ()
+    if not shutil.which("timeout") or (not uncapped and not shutil.which("prlimit")):
         return
     for instance, text, _ in inputs:
         (scratch / f"{instance}.qsop").write_text(text)
     survey = Path(__file__).resolve().parents[1] / "scripts" / "survey_rankwidth_generators.py"
-    result = subprocess.run([sys.executable, survey, solver, ".", "balanced", "oum"],
+    result = subprocess.run([sys.executable, survey, *uncapped, solver, ".", "balanced", "oum"],
                             cwd=scratch, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     rows = {(row["instance"], row["generator"]): row
             for row in csv.DictReader(result.stdout.splitlines())}
     for instance, _, width in inputs:
         balanced, oum = (rows[instance, generator] for generator in ("balanced", "oum"))
-        assert oum["status"] == "ok" and int(oum["width"]) == width
+        assert oum["status"] == "ok" and int(oum["width"]) == width, oum
         assert int(oum["generation_ns"]) > 0
         for field in ("join_forecast_ns", "peak_forecast_bytes", "planner_candidates"):
             assert oum[field] == balanced[field] and int(oum[field]) >= 0

@@ -15,11 +15,16 @@ def main() -> None:
     parser.add_argument("solver", type=Path)
     parser.add_argument("corpus", type=Path)
     parser.add_argument("generators", nargs="+")
+    parser.add_argument("--no-mem-limit", action="store_true",
+                        help="run without the 5 GiB address-space cap")
     args = parser.parse_args()
     paths = sorted(args.corpus.glob("*.qsop"))
     if not paths:
         parser.error(f"no QSOP files in {args.corpus}")
 
+    launcher = ["timeout", "20"]
+    if not args.no_mem_limit:
+        launcher += ["prlimit", "--as=5368709120", "--"]
     writer = csv.writer(sys.stdout)
     writer.writerow(["instance", "generator", "status", "width", "join_forecast_ns",
                      "generation_ns", "peak_forecast_bytes", "planner_candidates",
@@ -29,7 +34,7 @@ def main() -> None:
         for generator in args.generators:
             for path in paths:
                 result = subprocess.run(
-                    ["timeout", "20", "prlimit", "--as=5368709120", "--",
+                    [*launcher,
                      str(args.solver.resolve()), "--backend", "rankwidth", "--solve-mode",
                      "single-fourier", "--single-mode-precision", "double",
                      "--rankwidth-single-kernel", "tripartite", "--rankwidth-generate", generator,

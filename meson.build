@@ -497,13 +497,16 @@ test(
 
 python3 = find_program('python3', required: false)
 if python3.found()
+  asan = 'address' in get_option('b_sanitize').split(',')
+  asan_env = ['DLX4SOP_TEST_ASAN=' + (asan ? '1' : '0')]
   rankwidth_linear = executable(
     'test-rankwidth-linear',
     'tests/unit/test_rankwidth_linear.c',
     dependencies: dlx4sop_core_dep,
   )
   dispatch_fault = []
-  if host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+  # ASan intercepts malloc and calloc before LD_PRELOAD can inject faults.
+  if not asan and host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
     if cc.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
       dispatch_fault = [shared_module('rankwidth-dispatch-fault', 'tests/rankwidth_dispatch_fault.c',
                                      include_directories: include_directories('include', 'src/solve'))]
@@ -592,6 +595,7 @@ if python3.found()
       rankwidth_linear,
     ] + dispatch_fault,
     depends: [sop_solve, rankwidth_linear] + dispatch_fault,
+    env: asan_env,
     timeout: 60,
   )
   test(
@@ -639,6 +643,7 @@ if python3.found()
     python3,
     args: [files('tests/test_rankwidth_oum.py'), sop_solve.full_path()],
     depends: sop_solve,
+    env: asan_env,
     timeout: 60,
   )
   test(
@@ -742,6 +747,7 @@ if python3.found()
       python3,
       args: [files('tests/test_bench_relabel.py'), sop_solve.full_path()],
       depends: sop_solve,
+      env: asan_env,
     )
   endif
   test(
