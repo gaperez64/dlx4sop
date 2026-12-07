@@ -58,7 +58,8 @@ def check_startup(executable, limiter):
     except subprocess.TimeoutExpired as error:
         raise SystemExit(f"{shlex.join(command)} timed out after {error.timeout} seconds") from error
     if result.returncode != 0:
-        message = f"{shlex.join(command)} failed under the address-space cap (exit {result.returncode})"
+        cap = " under the address-space cap" if limiter is not None else ""
+        message = f"{shlex.join(command)} failed{cap} (exit {result.returncode})"
         diagnostic = result.stderr.decode(errors="replace").strip()
         raise SystemExit(f"{message}: {diagnostic}" if diagnostic else message)
 
@@ -123,8 +124,8 @@ def main():
     parser.add_argument("--workdir", type=Path, default=Path.cwd(),
                         help="directory for temporary relabelled QSOPs")
     parser.add_argument("--timeout", type=float, default=60, help="time limit per solve in seconds")
-    parser.add_argument("--mem-max-gib", type=float, default=6,
-                        help="address-space cap per solve in GiB")
+    parser.add_argument("--mem-max-gib", default="6",
+                        help="address-space cap per solve in GiB (0 disables)")
     parser.add_argument("--seeds", type=int, default=3, help="run seeds 1 through this number")
     parser.add_argument("--mode", action="append", choices=MODES,
                         help="solver mode to run (default runs all three)")
@@ -135,9 +136,15 @@ def main():
         parser.error("timeout and seed count must be positive")
     if args.count_max_vars is not None and not 0 <= args.count_max_vars < 2**32:
         parser.error("--count-max-vars must be a nonnegative uint32")
-    cap_bytes = args.mem_max_gib * 2**30
-    if not math.isfinite(cap_bytes) or cap_bytes < 1:
-        parser.error("--mem-max-gib must give a finite cap of at least one byte")
+    cap_bytes = 0
+    if args.mem_max_gib != "0":
+        try:
+            requested_bytes = float(args.mem_max_gib) * 2**30
+        except ValueError:
+            parser.error(f"argument --mem-max-gib: invalid float value: {args.mem_max_gib!r}")
+        if not math.isfinite(requested_bytes) or requested_bytes < 1:
+            parser.error("--mem-max-gib must be zero or give a finite cap of at least one byte")
+        cap_bytes = int(requested_bytes)
     executable = (args.build / "sop-solve").resolve()
     if not executable.is_file():
         parser.error(f"sop-solve not found at {executable}")
@@ -152,12 +159,13 @@ def main():
     paths = list(dict.fromkeys(path.resolve() for path in paths))
     if not paths or any(not path.is_file() for path in paths):
         parser.error("pass existing QSOP files, a directory with QSOPs or a list of QSOP paths")
-    try:
-        cap_bytes = bench_common.address_space_cap(int(cap_bytes))
-    except (AttributeError, OSError, ValueError) as error:
-        parser.error(f"address-space cap unavailable ({error})")
-    if cap_bytes < 1:
-        parser.error("the inherited address-space cap is below one byte")
+    if cap_bytes:
+        try:
+            cap_bytes = bench_common.address_space_cap(cap_bytes)
+        except (AttributeError, OSError, ValueError) as error:
+            parser.error(f"address-space cap unavailable ({error})")
+        if cap_bytes < 1:
+            parser.error("the inherited address-space cap is below one byte")
     cap = bench_common.address_space_limiter(cap_bytes)
     check_startup(executable, cap)
     with tempfile.TemporaryDirectory(prefix="relabel-", dir=args.workdir) as directory:

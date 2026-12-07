@@ -11,6 +11,7 @@ import tempfile
 
 def main(solver):
     script = Path(__file__).resolve().parents[1] / "scripts" / "bench_relabel.py"
+    uncapped = ("--mem-max-gib", "0") if os.environ.get("DLX4SOP_TEST_ASAN") == "1" else ()
     with tempfile.TemporaryDirectory(prefix="bench-relabel-") as directory:
         workdir = Path(directory)
         path = workdir / "exceeds.qsop"
@@ -30,7 +31,7 @@ def main(solver):
         for filename in (b"exceeds.qsop", b"exceeds\rname.qsop", b"exceeds\xffname.qsop"):
             input_path = workdir / os.fsdecode(filename)
             input_path.write_text("p qsop-sign 4294967296 1 0\nu 0 1\n")
-            result = run(solver.parent, input_path=input_path)
+            result = run(solver.parent, *uncapped, input_path=input_path)
             assert result.returncode == 0, result
             row = json.loads(result.stdout)
             assert not row["outcome_changes"], row
@@ -39,7 +40,7 @@ def main(solver):
             assert f"error: {diagnostic_path}:" in row["original"]["diagnostic"], row
             assert "refuses modulus" in row["original"]["diagnostic"], row
 
-        for invalid in ("1e-10", "0", "nan", "inf", "1e308"):
+        for invalid in ("1e-10", "1e-324", "nan", "inf", "1e308"):
             expect_failure(run(solver.parent, "--mem-max-gib", invalid),
                            "--mem-max-gib", "at least one byte")
 
@@ -47,7 +48,7 @@ def main(solver):
         for invalid in ("-1", "4294967296"):
             expect_failure(run(solver.parent, "--count-max-vars", invalid),
                            "--count-max-vars", "nonnegative uint32")
-        result = run(solver.parent, "--count-max-vars", "4294967295")
+        result = run(solver.parent, *uncapped, "--count-max-vars", "4294967295")
         assert result.returncode == 0, result
         row = json.loads(result.stdout)
         assert row["original"]["outcome"] == row["relabelled"][0]["outcome"] == "solved", row

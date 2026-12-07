@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+ASAN = os.environ.get("DLX4SOP_TEST_ASAN") == "1"
+SLOW_TIMEOUT = 45 if ASAN else 15
+
 # Collect the temporary inputs the helpers never delete; the directory is removed at exit.
 _TEMP_INPUTS = tempfile.TemporaryDirectory(prefix="dlx4sop-test-")
 tempfile.tempdir = _TEMP_INPUTS.name
@@ -292,7 +295,7 @@ def test_linear_index(exe: pathlib.Path, previous: pathlib.Path | None = None,
 
 
 def run_rankwidth_counts(exe, qsop, extra=(), env=None, address_space=None, check=True,
-                         backend="rankwidth", stack=None):
+                         backend="rankwidth", stack=None, timeout=15):
     def set_limits():
         # macOS has no usable RLIMIT_AS; the solve still checks its own limits there.
         if address_space is not None and sys.platform.startswith("linux"):
@@ -303,7 +306,7 @@ def run_rankwidth_counts(exe, qsop, extra=(), env=None, address_space=None, chec
     return subprocess.run(
         [str(exe), "--backend", backend, "--solve-mode", "count-table", "--max-vars", "4096",
          "--format", "residue-vector", "--trace", "csv", *extra, "-"],
-        input=qsop, text=True, capture_output=True, timeout=15, env=env, check=check,
+        input=qsop, text=True, capture_output=True, timeout=timeout, env=env, check=check,
         preexec_fn=set_limits if address_space is not None or stack is not None else None,
     )
 
@@ -382,7 +385,8 @@ def test_count_best_reviews(exe: pathlib.Path, fault_lib: str | None) -> None:
     assert actual.stdout == linear.stdout, (linear, actual)
 
     wide = count_matching(256, 18, 128)
-    actual = run_rankwidth_counts(exe, wide, address_space=128 << 20)
+    address_space = None if ASAN else 128 << 20
+    actual = run_rankwidth_counts(exe, wide, address_space=address_space)
     expected = [0] * 18
     expected[0] = (2**256 + 2**128) // 2
     expected[9] = (2**256 - 2**128) // 2
@@ -447,14 +451,15 @@ def test_count_moduli(exe: pathlib.Path) -> None:
                           *(f"e {u} {v}" for u, v in edges), ""])
         ref = run_rankwidth_counts(exe, qsop, backend="treewidth")
         linear = run_rankwidth_counts(exe, qsop, ("--rankwidth-generate", "left-deep"))
-        tree = run_rankwidth_counts(exe, qsop, ("--rankwidth-generate", "balanced"))
+        tree = run_rankwidth_counts(exe, qsop, ("--rankwidth-generate", "balanced"),
+                                    timeout=SLOW_TIMEOUT)
         assert tree.stdout == linear.stdout == ref.stdout, (qsop, ref, linear, tree)
 
 
 def test_linear_long_path(probe: pathlib.Path) -> None:
     n = 12288
     result = subprocess.run([str(probe)], input=make_sign_edge_path_qsop(n),
-                            text=True, capture_output=True, timeout=15, check=True)
+                            text=True, capture_output=True, timeout=SLOW_TIMEOUT, check=True)
     counts = list(map(int, result.stdout.splitlines()[-1].split()[1:]))
     # On an even path the signed sum is 2**(n/2), by summing out alternate vertices.
     half, bias = 1 << (n - 1), 1 << (n // 2 - 1)
