@@ -221,8 +221,8 @@ static bool heap_pop(uint32_heap_t *h, uint32_t *out) {
  * unary changes (see is_witness's call sites) -- norm_h is not touched by collapsing to the
  * witness, so exactly how many ordinary eliminations already ran before it is found is part of
  * the observable result and must match the reference round-by-round timing. */
-static bool is_witness(const qsop_instance_t *inst, const hadamard_adjlist_t *adj, uint64_t sign_coeff,
-                       uint32_t x) {
+static bool is_witness(const qsop_instance_t *inst, const hadamard_adjlist_t *adj,
+                       uint64_t sign_coeff, uint32_t x) {
   return adj[x].len == 0U && inst->unary[x] == sign_coeff;
 }
 

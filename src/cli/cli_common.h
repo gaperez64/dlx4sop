@@ -15,8 +15,7 @@ typedef struct dlx4sop_cli_usage_section {
 bool dlx4sop_cli_is_version_arg(const char *arg);
 void dlx4sop_cli_print_version(FILE *file, const char *program);
 void dlx4sop_cli_print_usage(FILE *file, const char *usage,
-                             const dlx4sop_cli_usage_section_t *sections,
-                             size_t nsections);
+                             const dlx4sop_cli_usage_section_t *sections, size_t nsections);
 
 bool dlx4sop_cli_parse_u32(const char *flag, const char *text, uint32_t *out);
 bool dlx4sop_cli_parse_u64(const char *flag, const char *text, uint64_t *out);

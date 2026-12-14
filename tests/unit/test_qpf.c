@@ -67,9 +67,8 @@ static int one_case(uint32_t m, uint32_t constraints) {
   qsop_qpf_free(&qpf);
   if (actual.value != expected.value) {
     fprintf(stderr,
-            "m=%" PRIu32 " constraints=%" PRIu32 ": expected %" PRIu64 ", got %" PRIu64
-            "\n",
-            m, constraints, expected.value, actual.value);
+            "m=%" PRIu32 " constraints=%" PRIu32 ": expected %" PRIu64 ", got %" PRIu64 "\n", m,
+            constraints, expected.value, actual.value);
     return 1;
   }
   return 0;

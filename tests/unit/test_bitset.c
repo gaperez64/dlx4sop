@@ -18,8 +18,8 @@ static int expect_words(const char *name, const uint64_t *actual, const uint64_t
                         size_t words) {
   for (size_t w = 0; w < words; w++) {
     if (actual[w] != expected[w]) {
-      fprintf(stderr, "%s[%" PRIu64 "]: expected 0x%016" PRIx64 " got 0x%016" PRIx64 "\n",
-              name, (uint64_t)w, expected[w], actual[w]);
+      fprintf(stderr, "%s[%" PRIu64 "]: expected 0x%016" PRIx64 " got 0x%016" PRIx64 "\n", name,
+              (uint64_t)w, expected[w], actual[w]);
       return 1;
     }
   }
@@ -28,18 +28,12 @@ static int expect_words(const char *name, const uint64_t *actual, const uint64_t
 
 static int test_popcount_wrappers(const qsop_simd_vtable_t *simd, const char *name) {
   const uint64_t left[] = {
-      UINT64_C(0xffff0000ffff0000),
-      UINT64_C(0x0123456789abcdef),
-      UINT64_C(0xf0f0f0f00f0f0f0f),
-      UINT64_C(0xaaaaaaaa55555555),
-      UINT64_C(0x8000000000000001),
+      UINT64_C(0xffff0000ffff0000), UINT64_C(0x0123456789abcdef), UINT64_C(0xf0f0f0f00f0f0f0f),
+      UINT64_C(0xaaaaaaaa55555555), UINT64_C(0x8000000000000001),
   };
   const uint64_t right[] = {
-      UINT64_C(0x0f0f0f0f0f0f0f0f),
-      UINT64_C(0xfedcba9876543210),
-      UINT64_C(0x00ff00ff00ff00ff),
-      UINT64_C(0xffff0000ffff0000),
-      UINT64_C(0x7ffffffffffffffe),
+      UINT64_C(0x0f0f0f0f0f0f0f0f), UINT64_C(0xfedcba9876543210), UINT64_C(0x00ff00ff00ff00ff),
+      UINT64_C(0xffff0000ffff0000), UINT64_C(0x7ffffffffffffffe),
   };
   const size_t words = sizeof(left) / sizeof(left[0]);
   char label[96];
@@ -61,11 +55,8 @@ static int test_popcount_wrappers(const qsop_simd_vtable_t *simd, const char *na
 
 static int test_row_wrappers(const qsop_simd_vtable_t *simd, const char *name) {
   const uint64_t src[] = {
-      UINT64_C(0x1111111111111111),
-      UINT64_C(0x2222222222222222),
-      UINT64_C(0x4444444444444444),
-      UINT64_C(0x8888888888888888),
-      UINT64_C(0xffff0000ffff0000),
+      UINT64_C(0x1111111111111111), UINT64_C(0x2222222222222222), UINT64_C(0x4444444444444444),
+      UINT64_C(0x8888888888888888), UINT64_C(0xffff0000ffff0000),
   };
   const size_t words = sizeof(src) / sizeof(src[0]);
   uint64_t row[5];
@@ -190,8 +181,7 @@ static int test_scalar_fallback_wrappers(void) {
     expected_andnot += qsop_popcount_u64(base[w] & ~src[w]);
   }
   return expect_u32("null simd andnot fallback",
-                    qsop_bitset_popcount_andnot_simd(base, src, words, NULL),
-                    expected_andnot);
+                    qsop_bitset_popcount_andnot_simd(base, src, words, NULL), expected_andnot);
 }
 
 static int run_for_kernel(const qsop_simd_vtable_t *simd, const char *name) {

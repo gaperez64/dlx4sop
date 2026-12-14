@@ -1,10 +1,10 @@
+#include "cli_common.h"
 #include "dlx4sop/qsop.h"
 #include "dlx4sop/qsop_wmc.h"
-#include "cli_common.h"
 
 #include <errno.h>
-#include <stdbool.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,8 +76,7 @@ static bool write_wmc_stats(FILE *file, const qsop_wmc_stats_t *stats,
       error->path = NULL;
       error->line = 0;
       error->column = 0;
-      snprintf(error->message, sizeof(error->message),
-               "internal error: null WMC stats argument");
+      snprintf(error->message, sizeof(error->message), "internal error: null WMC stats argument");
     }
     return false;
   }
@@ -146,8 +145,8 @@ static bool collect_wmc_stats(const qsop_instance_t *qsop, qsop_wmc_options_t op
 
 static bool choose_auto_encoding(const qsop_instance_t *qsop, const qsop_wmc_options_t *base,
                                  bool preprocess_was_set, qsop_wmc_encoding_t *encoding_out,
-                                 qsop_wmc_preprocess_t *preprocess_out,
-                                 qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
+                                 qsop_wmc_preprocess_t *preprocess_out, qsop_wmc_stats_t *stats_out,
+                                 qsop_error_t *error) {
   const qsop_wmc_preprocess_t pp =
       preprocess_was_set ? base->preprocess : QSOP_WMC_PREPROCESS_PEEL1;
   qsop_wmc_stats_t block = {0};
@@ -155,8 +154,7 @@ static bool choose_auto_encoding(const qsop_instance_t *qsop, const qsop_wmc_opt
   qsop_error_t block_error = {0};
   const bool block_ok =
       collect_wmc_stats(qsop, *base, QSOP_WMC_ENCODING_AMP_BLOCK, pp, &block, &block_error);
-  const bool soft_ok =
-      collect_wmc_stats(qsop, *base, QSOP_WMC_ENCODING_AMP_SOFT, pp, &soft, error);
+  const bool soft_ok = collect_wmc_stats(qsop, *base, QSOP_WMC_ENCODING_AMP_SOFT, pp, &soft, error);
   if (!soft_ok && !block_ok) {
     if (block_error.message[0] != '\0') {
       *error = block_error;
@@ -175,9 +173,8 @@ static bool choose_auto_encoding(const qsop_instance_t *qsop, const qsop_wmc_opt
   if (block_ok && block.block_count > 0) {
     const uint64_t soft_bytes = soft.estimated_bytes == 0 ? UINT64_MAX : soft.estimated_bytes;
     const uint64_t block_bytes = block.estimated_bytes == 0 ? UINT64_MAX : block.estimated_bytes;
-    choose_block = block_bytes <= soft_bytes ||
-                   (block.block_edges >= soft.encoded_edges / 2U &&
-                    block_bytes <= soft_bytes + soft_bytes / 2U);
+    choose_block = block_bytes <= soft_bytes || (block.block_edges >= soft.encoded_edges / 2U &&
+                                                 block_bytes <= soft_bytes + soft_bytes / 2U);
   }
   *encoding_out = choose_block ? QSOP_WMC_ENCODING_AMP_BLOCK : QSOP_WMC_ENCODING_AMP_SOFT;
   *preprocess_out = pp;
@@ -452,8 +449,7 @@ int main(int argc, char **argv) {
       stats = *selected_stats_ptr;
       ok = true;
     } else {
-      if (!collect_wmc_stats(qsop, options, options.encoding, options.preprocess, &stats,
-                             &error)) {
+      if (!collect_wmc_stats(qsop, options, options.encoding, options.preprocess, &stats, &error)) {
         ok = false;
       } else {
         ok = true;

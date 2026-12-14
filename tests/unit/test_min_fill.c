@@ -8,8 +8,8 @@
 /* Straightforward dense O(n^3) reference implementation of the same greedy elimination, used to
  * prove the sparse core reproduces width, fill and order byte-for-byte. */
 
-static bool ref_better(qsop_treewidth_order_t p, uint64_t fill, uint32_t degree,
-                       uint64_t best_fill, uint32_t best_degree) {
+static bool ref_better(qsop_treewidth_order_t p, uint64_t fill, uint32_t degree, uint64_t best_fill,
+                       uint32_t best_degree) {
   switch (p) {
   case QSOP_TREEWIDTH_ORDER_MIN_FILL:
     return fill < best_fill || (fill == best_fill && degree < best_degree);

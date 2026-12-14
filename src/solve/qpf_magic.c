@@ -1,10 +1,10 @@
 #include "qpf_magic.h"
 #include "cost.h"
 
-#include "dlx4sop/qsop_stats.h"
-#include "dlx4sop/bitset.h"
-#include "dlx4sop/residue.h"
 #include "../core/qsop_internal.h"
+#include "dlx4sop/bitset.h"
+#include "dlx4sop/qsop_stats.h"
+#include "dlx4sop/residue.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -67,8 +67,7 @@ static bool scalar_magic_coefficients(const qsop_qpf_scalar_t *unit, uint64_t ro
   *beta = scalar_like(unit);
   if (unit->backend == QSOP_QPF_SCALAR_MODULAR) {
     const uint64_t w = qsop_mod_pow_u64(unit->root, root_exponent % unit->order, unit->modulus);
-    const uint64_t i_value =
-        qsop_mod_pow_u64(unit->root, unit->order / 4U, unit->modulus);
+    const uint64_t i_value = qsop_mod_pow_u64(unit->root, unit->order / 4U, unit->modulus);
     const uint64_t denominator = i_value == 0 ? 0 : i_value - 1U;
     if (denominator == 0) {
       qsop_set_error(error, "QPF modular scalar has no i-1 inverse");
@@ -145,11 +144,10 @@ static bool qpf_t6_apply_a(const qsop_qpf_t *source, qsop_qpf_t *out, qsop_error
     return false;
   }
   const uint8_t old_linear = out->ell[0] & 3U;
-  if (!qsop_qpf_scalar_mul_root(&out->eps,
-                                ((uint64_t)old_linear * (out->eps.order / 4U) +
-                                 out->eps.order - 1U) %
-                                    out->eps.order,
-                                error)) {
+  if (!qsop_qpf_scalar_mul_root(
+          &out->eps,
+          ((uint64_t)old_linear * (out->eps.order / 4U) + out->eps.order - 1U) % out->eps.order,
+          error)) {
     qsop_qpf_free(out);
     return false;
   }
@@ -169,8 +167,7 @@ static bool qpf_t6_apply_a(const qsop_qpf_t *source, qsop_qpf_t *out, qsop_error
 
 /* Qassim--Pashayan--Gosset, Eq. (5), followed by (I+A)/sqrt(2): an exact six-term
  * decomposition of the unnormalised function z -> zeta_8^{|z|}. */
-static bool qpf_t6_block(const qsop_qpf_scalar_t *unit, qsop_qpf_t block[6],
-                         qsop_error_t *error) {
+static bool qpf_t6_block(const qsop_qpf_scalar_t *unit, qsop_qpf_t block[6], qsop_error_t *error) {
   uint64_t row[1] = {0};
   qsop_qpf_scalar_t c_eps = scalar_integer_like(unit, 2U);
   if (!qsop_qpf_init(&block[0], 6U, &c_eps, error)) {
@@ -241,8 +238,8 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
   const uint64_t budget = qsop_qpf_term_budget(max_terms);
   if (term_count == UINT64_MAX || term_count > budget ||
       term_count > SIZE_MAX / sizeof(*out->terms)) {
-    qsop_set_error(error, "QPF stabilizer decomposition needs %" PRIu64
-                          " terms (budget=%" PRIu64 ")",
+    qsop_set_error(error,
+                   "QPF stabilizer decomposition needs %" PRIu64 " terms (budget=%" PRIu64 ")",
                    term_count, budget);
     return false;
   }
@@ -287,8 +284,8 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
         !qsop_qpf_init(&out->terms[index], qsop->nvars, &eps, error)) {
       goto fail;
     }
-    uint64_t *constraint = calloc(out->terms[index].words == 0 ? 1U : out->terms[index].words,
-                                  sizeof(*constraint));
+    uint64_t *constraint =
+        calloc(out->terms[index].words == 0 ? 1U : out->terms[index].words, sizeof(*constraint));
     if (constraint == NULL) {
       qsop_delegate_refuse(error, "out of memory while embedding a T6 QPF block");
       goto fail;
@@ -302,9 +299,8 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
       }
       for (uint32_t local = 0; local < 6U; local++) {
         const uint32_t global = magic_vars[6U * group + local];
-        const uint64_t phase = (uint64_t)(((qsop_qpf_u128_t)(target_mode % qsop->r) *
-                                           qsop->unary[global]) %
-                                          qsop->r);
+        const uint64_t phase =
+            (uint64_t)(((qsop_qpf_u128_t)(target_mode % qsop->r) * qsop->unary[global]) % qsop->r);
         const uint8_t clifford_adjustment = (uint8_t)(((phase + 7U) % 8U) / 2U);
         qsop_qpf_set_linear(&out->terms[index], global,
                             (uint8_t)(block[selected].ell[local] + clifford_adjustment));
@@ -312,8 +308,7 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
           if (((block[selected].quad[(size_t)local * block[selected].words + other / 64U] >>
                 (other % 64U)) &
                1U) != 0U) {
-            qsop_qpf_toggle_quadratic(&out->terms[index], global,
-                                      magic_vars[6U * group + other]);
+            qsop_qpf_toggle_quadratic(&out->terms[index], global, magic_vars[6U * group + other]);
           }
         }
       }
@@ -325,8 +320,8 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
             qsop_bitset_set(constraint, magic_vars[6U * group + local]);
           }
         }
-        if (!qsop_qpf_add_constraint(&out->terms[index], constraint,
-                                     block[selected].aff_rhs[row], error)) {
+        if (!qsop_qpf_add_constraint(&out->terms[index], constraint, block[selected].aff_rhs[row],
+                                     error)) {
           free(constraint);
           goto fail;
         }
@@ -339,16 +334,14 @@ static bool qpf_magic_decompose_t6(const qsop_instance_t *qsop, uint64_t target_
         free(constraint);
         goto fail;
       }
-      qsop_qpf_set_linear(&out->terms[index], magic_vars[6U * block_count + j],
-                          selected ? 1U : 0U);
+      qsop_qpf_set_linear(&out->terms[index], magic_vars[6U * block_count + j], selected ? 1U : 0U);
     }
     free(constraint);
     for (uint32_t v = 0; v < qsop->nvars; v++) {
       const uint64_t phase =
           (uint64_t)(((qsop_qpf_u128_t)(target_mode % qsop->r) * qsop->unary[v]) % qsop->r);
       if (((qsop_qpf_u128_t)4U * phase) % qsop->r == 0U) {
-        qsop_qpf_set_linear(&out->terms[index], v,
-                            (uint8_t)((4U * phase / qsop->r) & 3U));
+        qsop_qpf_set_linear(&out->terms[index], v, (uint8_t)((4U * phase / qsop->r) & 3U));
       }
     }
     if ((target_mode & 1U) != 0U) {
@@ -376,9 +369,9 @@ fail:
   return false;
 }
 
-bool qsop_qpf_magic_decompose(const qsop_instance_t *qsop, uint64_t target_mode,
-                              uint64_t max_terms, const qsop_qpf_scalar_t *unit,
-                              qsop_qpf_term_list_t *out, qsop_error_t *error) {
+bool qsop_qpf_magic_decompose(const qsop_instance_t *qsop, uint64_t target_mode, uint64_t max_terms,
+                              const qsop_qpf_scalar_t *unit, qsop_qpf_term_list_t *out,
+                              qsop_error_t *error) {
   if (qsop == NULL || unit == NULL || out == NULL || qsop->r == 0) {
     qsop_set_error(error, "invalid QPF magic decomposition argument");
     return false;
@@ -391,14 +384,14 @@ bool qsop_qpf_magic_decompose(const qsop_instance_t *qsop, uint64_t target_mode,
   }
   const uint64_t term_count = rw_binary_signature_bound(magic_count);
   const uint64_t budget = qsop_qpf_term_budget(max_terms);
-  if (term_count == UINT64_MAX || term_count > budget || term_count > SIZE_MAX / sizeof(*out->terms)) {
-    qsop_set_error(error,
-                   "QPF decomposition needs 2^%" PRIu32 " terms (budget=%" PRIu64 ")",
+  if (term_count == UINT64_MAX || term_count > budget ||
+      term_count > SIZE_MAX / sizeof(*out->terms)) {
+    qsop_set_error(error, "QPF decomposition needs 2^%" PRIu32 " terms (budget=%" PRIu64 ")",
                    magic_count, budget);
     return false;
   }
-  uint32_t *magic_index = malloc((size_t)(qsop->nvars == 0 ? 1U : qsop->nvars) *
-                                 sizeof(*magic_index));
+  uint32_t *magic_index =
+      malloc((size_t)(qsop->nvars == 0 ? 1U : qsop->nvars) * sizeof(*magic_index));
   qsop_qpf_scalar_t *alpha = calloc(magic_count == 0 ? 1U : magic_count, sizeof(*alpha));
   qsop_qpf_scalar_t *beta = calloc(magic_count == 0 ? 1U : magic_count, sizeof(*beta));
   out->terms = calloc((size_t)term_count, sizeof(*out->terms));
@@ -462,13 +455,10 @@ bool qsop_qpf_magic_decompose(const qsop_instance_t *qsop, uint64_t target_mode,
     }
     for (uint32_t v = 0; v < qsop->nvars; v++) {
       if (magic_index[v] != UINT32_MAX) {
-        qsop_qpf_set_linear(&out->terms[mask], v,
-                            (uint8_t)((mask >> magic_index[v]) & 1U));
+        qsop_qpf_set_linear(&out->terms[mask], v, (uint8_t)((mask >> magic_index[v]) & 1U));
       } else {
-        const uint64_t phase =
-            (uint64_t)(((__uint128_t)target_mode * qsop->unary[v]) % qsop->r);
-        qsop_qpf_set_linear(&out->terms[mask], v,
-                            (uint8_t)((4U * phase / qsop->r) & 3U));
+        const uint64_t phase = (uint64_t)(((__uint128_t)target_mode * qsop->unary[v]) % qsop->r);
+        qsop_qpf_set_linear(&out->terms[mask], v, (uint8_t)((4U * phase / qsop->r) & 3U));
       }
     }
     if ((target_mode & 1U) != 0) {
@@ -503,8 +493,8 @@ bool qsop_qpf_term_list_total(const qsop_qpf_term_list_t *list, qsop_qpf_scalar_
 }
 
 static bool solve_mode_exact(const qsop_instance_t *qsop, uint32_t order, uint32_t mode,
-                             uint64_t max_terms, qsop_qpf_scalar_t *out,
-                             qsop_solve_stats_t *stats, qsop_error_t *error) {
+                             uint64_t max_terms, qsop_qpf_scalar_t *out, qsop_solve_stats_t *stats,
+                             qsop_error_t *error) {
   qsop_qpf_scalar_t unit = {0};
   if (!qsop_qpf_scalar_cyclotomic(&unit, order, 0U, error)) {
     return false;
@@ -591,8 +581,7 @@ bool qsop_solve_qpf(const qsop_instance_t *qsop, uint64_t max_terms, qsop_result
     return false;
   }
   if (order > QSOP_QPF_CYCLOTOMIC_MAX_ORDER) {
-    qsop_set_error(error,
-                   "exact QPF count path supports lcm(R,8) <= %u (got %" PRIu32 ")",
+    qsop_set_error(error, "exact QPF count path supports lcm(R,8) <= %u (got %" PRIu32 ")",
                    QSOP_QPF_CYCLOTOMIC_MAX_ORDER, order);
     return false;
   }
@@ -636,8 +625,7 @@ bool qsop_solve_qpf(const qsop_instance_t *qsop, uint64_t max_terms, qsop_result
     memset(inverse.coefficients, 0, sizeof(inverse.coefficients));
     for (uint32_t mode = 0; mode < r && ok; mode++) {
       qsop_qpf_scalar_t term = modes[mode];
-      const uint64_t phase =
-          ((uint64_t)(r - ((uint64_t)mode * residue) % r) % r) * (order / r);
+      const uint64_t phase = ((uint64_t)(r - ((uint64_t)mode * residue) % r) % r) * (order / r);
       ok = qsop_qpf_scalar_mul_root(&term, phase, error) &&
            qsop_qpf_scalar_add(&inverse, &term, error);
     }

@@ -87,8 +87,14 @@ static int test_amp_soft_stats(void) {
   uint64_t s_unary[] = {1, 0, 1};
   uint32_t s_eu[] = {0, 1};
   uint32_t s_ev[] = {1, 2};
-  qsop_instance_t sign2 = {.r = 2, .nvars = 3, .norm_h = 3, .constant = 1,
-                           .unary = s_unary, .nedges = 2, .edge_u = s_eu, .edge_v = s_ev};
+  qsop_instance_t sign2 = {.r = 2,
+                           .nvars = 3,
+                           .norm_h = 3,
+                           .constant = 1,
+                           .unary = s_unary,
+                           .nedges = 2,
+                           .edge_u = s_eu,
+                           .edge_v = s_ev};
 
   /* amp-soft on sign2: 2 encoded edges -> 2 aux vars, 4 binary, 0 ternary. */
   qsop_wmc_options_t soft = qsop_wmc_options_default();
@@ -104,8 +110,7 @@ static int test_amp_soft_stats(void) {
     return 1;
   }
   if (stats.clauses_binary != 2U * stats.encoded_edges) {
-    fprintf(stderr,
-            "amp-soft-sign2: expected binary == 2*encoded (%u), got %" PRIu64 "\n",
+    fprintf(stderr, "amp-soft-sign2: expected binary == 2*encoded (%u), got %" PRIu64 "\n",
             2U * stats.encoded_edges, stats.clauses_binary);
     return 1;
   }
@@ -142,8 +147,14 @@ static int test_amp_soft_stats(void) {
   uint64_t w_unary[] = {0, 0};
   uint32_t w_eu[] = {0};
   uint32_t w_ev[] = {1};
-  qsop_instance_t zero_edge = {.r = 8, .nvars = 2, .norm_h = 0, .constant = 0,
-                               .unary = w_unary, .nedges = 1, .edge_u = w_eu, .edge_v = w_ev};
+  qsop_instance_t zero_edge = {.r = 8,
+                               .nvars = 2,
+                               .norm_h = 0,
+                               .constant = 0,
+                               .unary = w_unary,
+                               .nedges = 1,
+                               .edge_u = w_eu,
+                               .edge_v = w_ev};
   qsop_wmc_stats_t soft_zero_stats = {0};
   qsop_wmc_options_t soft_zero = soft;
   soft_zero.stats_out = &soft_zero_stats;
@@ -159,8 +170,7 @@ static int test_amp_soft_stats(void) {
     return 1;
   }
   if (soft_zero_stats.encoded_edges != 1 || soft_zero_stats.skipped_edges != 0) {
-    fprintf(stderr,
-            "amp-soft-zero-edge: expected 1 encoded / 0 skipped, got %u/%u\n",
+    fprintf(stderr, "amp-soft-zero-edge: expected 1 encoded / 0 skipped, got %u/%u\n",
             soft_zero_stats.encoded_edges, soft_zero_stats.skipped_edges);
     return 1;
   }
@@ -172,13 +182,18 @@ static int test_peel_forced_conflict_zero(void) {
   uint64_t unary[] = {0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0};
   uint32_t eu[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
   uint32_t ev[] = {6, 8, 10, 4, 5, 6, 7, 8, 9, 10};
-  qsop_instance_t qsop = {.r = 8, .nvars = 11, .norm_h = 15, .constant = 0,
-                          .unary = unary, .nedges = 10, .edge_u = eu, .edge_v = ev};
+  qsop_instance_t qsop = {.r = 8,
+                          .nvars = 11,
+                          .norm_h = 15,
+                          .constant = 0,
+                          .unary = unary,
+                          .nedges = 10,
+                          .edge_u = eu,
+                          .edge_v = ev};
   double ref_re = 0.0, ref_im = 0.0;
   exhaustive_amplitude(&qsop, &ref_re, &ref_im);
   if (fabs(ref_re) > 1e-10 || fabs(ref_im) > 1e-10) {
-    fprintf(stderr, "forced-conflict: expected brute force zero, got %.6g+%.6gi\n",
-            ref_re, ref_im);
+    fprintf(stderr, "forced-conflict: expected brute force zero, got %.6g+%.6gi\n", ref_re, ref_im);
     return 1;
   }
 
@@ -228,8 +243,14 @@ static int test_export_shapes(void) {
   uint64_t s_unary[] = {1, 0, 1};
   uint32_t s_eu[] = {0, 1};
   uint32_t s_ev[] = {1, 2};
-  qsop_instance_t sign2 = {.r = 2, .nvars = 3, .norm_h = 3, .constant = 1,
-                           .unary = s_unary, .nedges = 2, .edge_u = s_eu, .edge_v = s_ev};
+  qsop_instance_t sign2 = {.r = 2,
+                           .nvars = 3,
+                           .norm_h = 3,
+                           .constant = 1,
+                           .unary = s_unary,
+                           .nedges = 2,
+                           .edge_u = s_eu,
+                           .edge_v = s_ev};
   rc |= run_ok("sign2", &sign2, &all);
   rc |= run_ok("sign2-no-meta", &sign2, &no_meta);
   rc |= run_ok("sign2-amp", &sign2, &amp);
@@ -241,8 +262,13 @@ static int test_export_shapes(void) {
   uint64_t s8_unary[] = {2, 4};
   uint32_t s8_eu[] = {0};
   uint32_t s8_ev[] = {1};
-  qsop_instance_t sign8 = {.r = 8, .nvars = 2, .norm_h = 4, .constant = 2,
-                           .unary = s8_unary, .nedges = 1, .edge_u = s8_eu,
+  qsop_instance_t sign8 = {.r = 8,
+                           .nvars = 2,
+                           .norm_h = 4,
+                           .constant = 2,
+                           .unary = s8_unary,
+                           .nedges = 1,
+                           .edge_u = s8_eu,
                            .edge_v = s8_ev};
   rc |= run_ok("sign8", &sign8, &all);
   rc |= run_ok("sign8-single", &sign8, &single);
@@ -253,8 +279,14 @@ static int test_export_shapes(void) {
   uint64_t n_unary[] = {5, 4};
   uint32_t n_eu[] = {0};
   uint32_t n_ev[] = {1};
-  qsop_instance_t mod6 = {.r = 6, .nvars = 2, .norm_h = 1, .constant = 4,
-                          .unary = n_unary, .nedges = 1, .edge_u = n_eu, .edge_v = n_ev};
+  qsop_instance_t mod6 = {.r = 6,
+                          .nvars = 2,
+                          .norm_h = 1,
+                          .constant = 4,
+                          .unary = n_unary,
+                          .nedges = 1,
+                          .edge_u = n_eu,
+                          .edge_v = n_ev};
   rc |= run_ok("mod6", &mod6, &all);
   rc |= run_ok("mod6-amp", &mod6, &amp);
 
@@ -262,8 +294,14 @@ static int test_export_shapes(void) {
   uint64_t w_unary[] = {300, 0};
   uint32_t w_eu[] = {0};
   uint32_t w_ev[] = {1};
-  qsop_instance_t wide = {.r = 1024, .nvars = 2, .norm_h = 0, .constant = 100,
-                          .unary = w_unary, .nedges = 1, .edge_u = w_eu, .edge_v = w_ev};
+  qsop_instance_t wide = {.r = 1024,
+                          .nvars = 2,
+                          .norm_h = 0,
+                          .constant = 100,
+                          .unary = w_unary,
+                          .nedges = 1,
+                          .edge_u = w_eu,
+                          .edge_v = w_ev};
   rc |= run_ok("wide", &wide, &all);
   rc |= run_ok("wide-amp", &wide, &amp);
 
@@ -355,7 +393,7 @@ static void exhaustive_amplitude(const qsop_instance_t *qsop, double *re_out, do
 
 /* Check that peel1 encoding matches exhaustive enumeration for a given instance and encoding. */
 static int check_peel1_amplitude(const char *name, const qsop_instance_t *qsop,
-                                  qsop_wmc_encoding_t enc) {
+                                 qsop_wmc_encoding_t enc) {
   double ref_re, ref_im;
   exhaustive_amplitude(qsop, &ref_re, &ref_im);
 
@@ -367,7 +405,7 @@ static int check_peel1_amplitude(const char *name, const qsop_instance_t *qsop,
   opts.emit_metadata = false;
   FILE *out = tmpfile();
   if (out == NULL) {
-    return 0;  /* skip if no tmpfile */
+    return 0; /* skip if no tmpfile */
   }
   qsop_error_t error = {0};
   const bool ok = qsop_wmc_write(out, qsop, &opts, &error);
@@ -384,8 +422,14 @@ static int test_peel1(void) {
   uint64_t c_unary[] = {0, 0, 0};
   uint32_t c_eu[] = {0, 1};
   uint32_t c_ev[] = {1, 2};
-  qsop_instance_t chain = {.r = 4, .nvars = 3, .norm_h = 0, .constant = 0,
-                            .unary = c_unary, .nedges = 2, .edge_u = c_eu, .edge_v = c_ev};
+  qsop_instance_t chain = {.r = 4,
+                           .nvars = 3,
+                           .norm_h = 0,
+                           .constant = 0,
+                           .unary = c_unary,
+                           .nedges = 2,
+                           .edge_u = c_eu,
+                           .edge_v = c_ev};
 
   if (check_peel1_amplitude("chain-amp-and", &chain, QSOP_WMC_ENCODING_AMPLITUDE) != 0 ||
       check_peel1_amplitude("chain-amp-soft", &chain, QSOP_WMC_ENCODING_AMP_SOFT) != 0) {
@@ -397,8 +441,14 @@ static int test_peel1(void) {
   uint64_t st_unary[] = {0, 1, 1, 1};
   uint32_t st_eu[] = {0, 0, 0};
   uint32_t st_ev[] = {1, 2, 3};
-  qsop_instance_t star = {.r = 4, .nvars = 4, .norm_h = 0, .constant = 0,
-                           .unary = st_unary, .nedges = 3, .edge_u = st_eu, .edge_v = st_ev};
+  qsop_instance_t star = {.r = 4,
+                          .nvars = 4,
+                          .norm_h = 0,
+                          .constant = 0,
+                          .unary = st_unary,
+                          .nedges = 3,
+                          .edge_u = st_eu,
+                          .edge_v = st_ev};
 
   if (check_peel1_amplitude("star-amp-and", &star, QSOP_WMC_ENCODING_AMPLITUDE) != 0 ||
       check_peel1_amplitude("star-amp-soft", &star, QSOP_WMC_ENCODING_AMP_SOFT) != 0) {
@@ -407,8 +457,8 @@ static int test_peel1(void) {
 
   /* Isolated vars: 3 vars with no edges; peel1 should eliminate all (degree-0). */
   uint64_t iso_unary[] = {1, 2, 3};
-  qsop_instance_t iso = {.r = 8, .nvars = 3, .norm_h = 0, .constant = 1,
-                          .unary = iso_unary, .nedges = 0};
+  qsop_instance_t iso = {
+      .r = 8, .nvars = 3, .norm_h = 0, .constant = 1, .unary = iso_unary, .nedges = 0};
 
   if (check_peel1_amplitude("iso-amp-and", &iso, QSOP_WMC_ENCODING_AMPLITUDE) != 0 ||
       check_peel1_amplitude("iso-amp-soft", &iso, QSOP_WMC_ENCODING_AMP_SOFT) != 0) {
@@ -420,8 +470,14 @@ static int test_peel1(void) {
   uint64_t z_unary[] = {2, 2};
   uint32_t z_eu[] = {0};
   uint32_t z_ev[] = {1};
-  qsop_instance_t zero_qsop = {.r = 4, .nvars = 2, .norm_h = 0, .constant = 0,
-                                .unary = z_unary, .nedges = 1, .edge_u = z_eu, .edge_v = z_ev};
+  qsop_instance_t zero_qsop = {.r = 4,
+                               .nvars = 2,
+                               .norm_h = 0,
+                               .constant = 0,
+                               .unary = z_unary,
+                               .nedges = 1,
+                               .edge_u = z_eu,
+                               .edge_v = z_ev};
 
   /* Brute force: omega^0 + omega^2 + omega^2 + omega^(2+2+2) = 1 + (-1) + (-1) + (-1) = -2.
    * So this is NOT zero amplitude for the full SOP. But peel1 on var 0 (deg-1 neighbor of 1):
@@ -434,9 +490,9 @@ static int test_peel1(void) {
 
   /* Actual zero amplitude: 1 var, unary = r/2 (omega^{r/2} = -1), no edges.
    * Z = 1 + (-1) = 0. Peel1 should produce is_zero=true. */
-  uint64_t za_unary[] = {4};  /* omega^4 = -1 for r=8 */
-  qsop_instance_t zero_amp = {.r = 8, .nvars = 1, .norm_h = 0, .constant = 0,
-                               .unary = za_unary, .nedges = 0};
+  uint64_t za_unary[] = {4}; /* omega^4 = -1 for r=8 */
+  qsop_instance_t zero_amp = {
+      .r = 8, .nvars = 1, .norm_h = 0, .constant = 0, .unary = za_unary, .nedges = 0};
   double ref_re, ref_im;
   exhaustive_amplitude(&zero_amp, &ref_re, &ref_im);
   if (fabs(ref_re) > 1e-10 || fabs(ref_im) > 1e-10) {

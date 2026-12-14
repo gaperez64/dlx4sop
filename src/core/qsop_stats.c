@@ -121,8 +121,7 @@ static bool compute_magic_diagnostics(const qsop_instance_t *qsop,
   for (uint64_t mode = 0; mode < qsop->r; mode++) {
     const uint32_t magic = qsop_magic_vertex_count(qsop, mode);
     uint32_t index = 0;
-    while (index < stats->magic_mode_class_count &&
-           classes[index].magic_vertices != magic) {
+    while (index < stats->magic_mode_class_count && classes[index].magic_vertices != magic) {
       index++;
     }
     if (index == stats->magic_mode_class_count) {
@@ -511,8 +510,7 @@ bool qsop_stats_write_text(FILE *file, const qsop_stats_t *stats, qsop_error_t *
       fprintf(file,
               "magic_mode_class: modes=%" PRIu64 " magic_vertices=%" PRIu32
               " hybrid_term_bound=%" PRIu64 "\n",
-              mode_class->mode_count, mode_class->magic_vertices,
-              mode_class->hybrid_term_bound);
+              mode_class->mode_count, mode_class->magic_vertices, mode_class->hybrid_term_bound);
     }
   }
   return !write_failed(file, error);
@@ -551,8 +549,7 @@ bool qsop_stats_write_json(FILE *file, const qsop_stats_t *stats, qsop_error_t *
     fprintf(file,
             ",\"magic_diagnostics_available\":%s,\"magic_vertices_mode_1\":%" PRIu32
             ",\"magic_mode_classes\":[",
-            stats->magic_diagnostics_available ? "true" : "false",
-            stats->magic_vertices_mode1);
+            stats->magic_diagnostics_available ? "true" : "false", stats->magic_vertices_mode1);
     for (uint32_t i = 0; i < stats->magic_mode_class_count; i++) {
       const qsop_magic_mode_class_t *mode_class = &stats->magic_mode_classes[i];
       fprintf(file,

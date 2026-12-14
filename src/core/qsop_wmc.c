@@ -228,8 +228,8 @@ static bool build_shared(const qsop_instance_t *qsop, wmc_builder_t *b, int *afi
 
 /* Gated by qsop_wmc_write's RESIDUE-encoding dispatch to qsop->r <= UINT32_MAX (in fact
  * < 2^WMC_MAX_WIDTH) before reaching this count-table-style encoding. */
-static bool write_metadata(FILE *file, const qsop_instance_t *qsop, uint32_t w,
-                           const int *afinal, uint32_t residue) {
+static bool write_metadata(FILE *file, const qsop_instance_t *qsop, uint32_t w, const int *afinal,
+                           uint32_t residue) {
   fprintf(file,
           "c sop2wmc encoding=residue r=%" PRIu32 " nvars=%" PRIu32 " nedges=%" PRIu32
           " format=qsop-sign norm_h=%" PRIu64 "\n",
@@ -246,9 +246,9 @@ static bool write_metadata(FILE *file, const qsop_instance_t *qsop, uint32_t w,
   return ferror(file) == 0;
 }
 
-static bool write_block(FILE *file, const wmc_builder_t *b, const qsop_instance_t *qsop,
-                        uint32_t w, const int *afinal, uint32_t residue, bool metadata,
-                        bool separator, qsop_error_t *error) {
+static bool write_block(FILE *file, const wmc_builder_t *b, const qsop_instance_t *qsop, uint32_t w,
+                        const int *afinal, uint32_t residue, bool metadata, bool separator,
+                        qsop_error_t *error) {
   if (separator) {
     fprintf(file, "c --- residue %" PRIu32 " ---\n", residue);
   }
@@ -293,7 +293,6 @@ qsop_wmc_options_t qsop_wmc_options_default(void) {
   return options;
 }
 
-
 static void wmc_stats_init(qsop_wmc_stats_t *stats, const qsop_instance_t *qsop) {
   if (stats == NULL) {
     return;
@@ -323,12 +322,11 @@ static void wmc_stats_finalize(qsop_wmc_stats_t *stats, uint32_t nvars_total,
     return;
   }
   stats->total_clauses = qsop_saturating_add_u64(
+      stats->clauses_unit, qsop_saturating_add_u64(stats->clauses_binary, stats->clauses_ternary));
+  const uint64_t literal_slots = qsop_saturating_add_u64(
       stats->clauses_unit,
-      qsop_saturating_add_u64(stats->clauses_binary, stats->clauses_ternary));
-  const uint64_t literal_slots =
-      qsop_saturating_add_u64(stats->clauses_unit,
-                         qsop_saturating_add_u64(qsop_saturating_mul_u64(stats->clauses_binary, 2U),
-                                            qsop_saturating_mul_u64(stats->clauses_ternary, 3U)));
+      qsop_saturating_add_u64(qsop_saturating_mul_u64(stats->clauses_binary, 2U),
+                              qsop_saturating_mul_u64(stats->clauses_ternary, 3U)));
   stats->estimated_bytes =
       wmc_estimate_cnf_bytes(nvars_total, stats->total_clauses, literal_slots, metadata_lines);
 }
@@ -358,18 +356,18 @@ static void write_weight(FILE *file, int var, double re, double im) {
 typedef struct wmc_pair {
   uint32_t u;
   uint32_t v;
-  double R_re;  /* active multiplier when x_u = x_v = 1: omega^b */
+  double R_re; /* active multiplier when x_u = x_v = 1: omega^b */
   double R_im;
 } wmc_pair_t;
 
 typedef struct wmc_factor_graph {
   uint32_t nvars;
-  double global_re;   /* accumulated global complex factor */
+  double global_re; /* accumulated global complex factor */
   double global_im;
-  double *w_true_re;  /* w_true[v] = omega^a_v, modified by preprocessing (length nvars) */
+  double *w_true_re; /* w_true[v] = omega^a_v, modified by preprocessing (length nvars) */
   double *w_true_im;
-  wmc_pair_t *pairs;  /* pairs with R_uv != 1 at construction time (length npairs_alloc) */
-  size_t npairs;      /* original pair count (includes deactivated pairs) */
+  wmc_pair_t *pairs; /* pairs with R_uv != 1 at construction time (length npairs_alloc) */
+  size_t npairs;     /* original pair count (includes deactivated pairs) */
   size_t npairs_cap;
   bool *var_active;   /* length nvars: variable remains in the WPCNF after preprocessing */
   int8_t *var_forced; /* length nvars: 0=not forced, +1=force true, -1=force false */
@@ -436,8 +434,7 @@ static bool fg_reserve_pairs(wmc_factor_graph_t *fg, size_t needed, qsop_error_t
   return true;
 }
 
-static bool fg_find_active_pair(const wmc_factor_graph_t *fg, uint32_t u, uint32_t v,
-                                size_t *out) {
+static bool fg_find_active_pair(const wmc_factor_graph_t *fg, uint32_t u, uint32_t v, size_t *out) {
   if (u > v) {
     const uint32_t tmp = u;
     u = v;
@@ -459,8 +456,8 @@ static bool fg_find_active_pair(const wmc_factor_graph_t *fg, uint32_t u, uint32
   return false;
 }
 
-static bool fg_multiply_pair(wmc_factor_graph_t *fg, uint32_t u, uint32_t v,
-                             double r_re, double r_im, qsop_error_t *error) {
+static bool fg_multiply_pair(wmc_factor_graph_t *fg, uint32_t u, uint32_t v, double r_re,
+                             double r_im, qsop_error_t *error) {
   if (u == v || complex_near(r_re, r_im, 1.0, 0.0)) {
     return true;
   }
@@ -496,7 +493,7 @@ static bool fg_multiply_pair(wmc_factor_graph_t *fg, uint32_t u, uint32_t v,
  * sizes an allocation here (only nvars/nedges do), so this path is O(1) in r and needs no
  * modulus ceiling -- unlike the RESIDUE/RESIDUE_FOURIER(all-modes) encodings below. */
 static bool fg_from_qsop(const qsop_instance_t *qsop, uint32_t t, wmc_factor_graph_t *fg,
-                          qsop_error_t *error) {
+                         qsop_error_t *error) {
   const uint64_t r = qsop->r;
   *fg = (wmc_factor_graph_t){0};
   fg->nvars = qsop->nvars;
@@ -580,16 +577,16 @@ static void cmul_div_ip(double *a_re, double *a_im, double b_re, double b_im, do
                         double c_im) {
   const double mag2 = FG_CMAG2(c_re, c_im);
   /* a *= b * conj(c) / |c|^2 */
-  const double bc_re = b_re * c_re + b_im * c_im;  /* Re(b * conj(c)) */
-  const double bc_im = b_im * c_re - b_re * c_im;  /* Im(b * conj(c)) */
+  const double bc_re = b_re * c_re + b_im * c_im; /* Re(b * conj(c)) */
+  const double bc_im = b_im * c_re - b_re * c_im; /* Im(b * conj(c)) */
   const double ab_re = *a_re * bc_re - *a_im * bc_im;
   const double ab_im = *a_re * bc_im + *a_im * bc_re;
   *a_re = ab_re / mag2;
   *a_im = ab_im / mag2;
 }
 
-static bool cdiv(double a_re, double a_im, double b_re, double b_im,
-                 double *out_re, double *out_im) {
+static bool cdiv(double a_re, double a_im, double b_re, double b_im, double *out_re,
+                 double *out_im) {
   const double mag2 = FG_CMAG2(b_re, b_im);
   if (mag2 < FG_ZERO_EPS * FG_ZERO_EPS) {
     return false;
@@ -599,8 +596,8 @@ static bool cdiv(double a_re, double a_im, double b_re, double b_im,
   return true;
 }
 
-static void fg_degree2_record(uint32_t var, uint32_t neighbor, size_t pair_index,
-                              uint32_t *degree, size_t *pair_idx, uint32_t *nbr) {
+static void fg_degree2_record(uint32_t var, uint32_t neighbor, size_t pair_index, uint32_t *degree,
+                              size_t *pair_idx, uint32_t *nbr) {
   const uint32_t deg = degree[var];
   if (deg < 2U) {
     const size_t slot = 2U * (size_t)var + deg;
@@ -612,9 +609,8 @@ static void fg_degree2_record(uint32_t var, uint32_t neighbor, size_t pair_index
   }
 }
 
-static bool fg_peel2_once(wmc_factor_graph_t *fg, uint32_t *fill_used,
-                          uint32_t fill_budget, bool *changed_out,
-                          qsop_error_t *error) {
+static bool fg_peel2_once(wmc_factor_graph_t *fg, uint32_t *fill_used, uint32_t fill_budget,
+                          bool *changed_out, qsop_error_t *error) {
   *changed_out = false;
   const uint32_t n = fg->nvars;
   if (n == 0) {
@@ -708,14 +704,12 @@ static bool fg_peel2_once(wmc_factor_graph_t *fg, uint32_t *fill_used,
     const double denominator_re = f10_re * f01_re - f10_im * f01_im;
     const double denominator_im = f10_re * f01_im + f10_im * f01_re;
     double pair_re = 0.0, pair_im = 0.0;
-    if (!cdiv(numerator_re, numerator_im, denominator_re, denominator_im,
-              &pair_re, &pair_im)) {
+    if (!cdiv(numerator_re, numerator_im, denominator_re, denominator_im, &pair_re, &pair_im)) {
       continue;
     }
 
     const bool creates_fill =
-        !complex_near(pair_re, pair_im, 1.0, 0.0) &&
-        !fg_find_active_pair(fg, nbr0, nbr1, NULL);
+        !complex_near(pair_re, pair_im, 1.0, 0.0) && !fg_find_active_pair(fg, nbr0, nbr1, NULL);
     if (creates_fill && fill_budget != 0 && *fill_used >= fill_budget) {
       continue;
     }
@@ -838,8 +832,7 @@ static void fg_peel1(wmc_factor_graph_t *fg) {
 
       if (deg == 0) {
         /* Degree-0: sum_v = 1 + w_true[v] */
-        cmul_ip(&fg->global_re, &fg->global_im,
-                1.0 + fg->w_true_re[v], fg->w_true_im[v]);
+        cmul_ip(&fg->global_re, &fg->global_im, 1.0 + fg->w_true_re[v], fg->w_true_im[v]);
         fg->var_active[v] = false;
         changed = true;
       } else if (deg == 1) {
@@ -901,8 +894,8 @@ static void fg_peel1(wmc_factor_graph_t *fg) {
 
 /* Shared metadata writer for amplitude encodings. */
 static void write_amp_metadata(FILE *file, const qsop_instance_t *qsop,
-                                const wmc_factor_graph_t *fg, const char *encoding_tag,
-                                uint32_t n_active_vars, uint32_t n_active_pairs) {
+                               const wmc_factor_graph_t *fg, const char *encoding_tag,
+                               uint32_t n_active_vars, uint32_t n_active_pairs) {
   const uint64_t r = qsop->r;
   const uint64_t c0 = qsop->constant % r;
   fprintf(file,
@@ -910,8 +903,8 @@ static void write_amp_metadata(FILE *file, const qsop_instance_t *qsop,
           " format=qsop-sign norm_h=%" PRIu64 "\n",
           encoding_tag, r, qsop->nvars, qsop->nedges, qsop->norm_h);
   if (n_active_vars != qsop->nvars || n_active_pairs != (uint32_t)fg->npairs) {
-    fprintf(file, "c preprocess nvars_after=%" PRIu32 " pairs_after=%" PRIu32 "\n",
-            n_active_vars, n_active_pairs);
+    fprintf(file, "c preprocess nvars_after=%" PRIu32 " pairs_after=%" PRIu32 "\n", n_active_vars,
+            n_active_pairs);
   }
   fprintf(file, "c constant_phase %" PRIu64 "\n", c0);
   fprintf(file, "c amplitude_factor %.17g+%.17gi\n", fg->global_re, fg->global_im);
@@ -940,8 +933,7 @@ static int *fg_build_var_map(const wmc_factor_graph_t *fg, uint32_t *n_active_ou
   return var_dimacs;
 }
 
-static uint32_t fg_count_active_mapped_pairs(const wmc_factor_graph_t *fg,
-                                             const int *var_dimacs) {
+static uint32_t fg_count_active_mapped_pairs(const wmc_factor_graph_t *fg, const int *var_dimacs) {
   uint32_t count = 0;
   for (size_t p = 0; p < fg->npairs; p++) {
     if (!fg->pair_active[p]) {
@@ -957,9 +949,8 @@ static uint32_t fg_count_active_mapped_pairs(const wmc_factor_graph_t *fg,
 
 /* amp-and: Tseitin AND auxiliary per encoded edge.
  * W(y=1) = omega^b, W(y=0) = 1. Three clauses per edge (2 binary + 1 ternary). */
-static bool write_amplitude(FILE *file, const qsop_instance_t *qsop,
-                            const wmc_factor_graph_t *fg, bool emit_metadata,
-                            qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
+static bool write_amplitude(FILE *file, const qsop_instance_t *qsop, const wmc_factor_graph_t *fg,
+                            bool emit_metadata, qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
   uint32_t n_active_vars = 0;
   int *var_dimacs = fg_build_var_map(fg, &n_active_vars);
   if (fg->nvars > 0 && var_dimacs == NULL) {
@@ -1048,9 +1039,8 @@ static bool write_amplitude(FILE *file, const qsop_instance_t *qsop,
  * no ternary). W(y_e=1) = R_uv - 1, W(y_e=0) = 1.
  * Correctness: when x_u=0 or x_v=0 the implications force y_e=0 (weight 1).
  * When x_u=x_v=1, y_e sums freely: 1 + (R_uv - 1) = R_uv. */
-static bool write_amp_soft(FILE *file, const qsop_instance_t *qsop,
-                            const wmc_factor_graph_t *fg, bool emit_metadata,
-                            qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
+static bool write_amp_soft(FILE *file, const qsop_instance_t *qsop, const wmc_factor_graph_t *fg,
+                           bool emit_metadata, qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
   uint32_t n_active_vars = 0;
   int *var_dimacs = fg_build_var_map(fg, &n_active_vars);
   if (fg->nvars > 0 && var_dimacs == NULL) {
@@ -1107,14 +1097,14 @@ static bool write_amp_soft(FILE *file, const qsop_instance_t *qsop,
     if (u == 0 || v == 0) {
       continue;
     }
-    fprintf(file, "%d %d 0\n", -aux, u);  /* y -> x_u */
-    fprintf(file, "%d %d 0\n", -aux, v);  /* y -> x_v */
+    fprintf(file, "%d %d 0\n", -aux, u); /* y -> x_u */
+    fprintf(file, "%d %d 0\n", -aux, v); /* y -> x_v */
     aux++;
   }
 
   if (stats_out != NULL) {
-    const uint32_t total_skipped = qsop->nedges - (uint32_t)fg->npairs + (uint32_t)fg->npairs -
-                                    encoded_edges;
+    const uint32_t total_skipped =
+        qsop->nedges - (uint32_t)fg->npairs + (uint32_t)fg->npairs - encoded_edges;
     wmc_stats_init(stats_out, qsop);
     stats_out->aux_vars = encoded_edges;
     stats_out->clauses_unit = 0;
@@ -1141,7 +1131,7 @@ static bool write_amp_soft(FILE *file, const qsop_instance_t *qsop,
  * Emits a trivially unsatisfiable CNF: empty clause (0 0) with amplitude_factor = 0+0i.
  */
 static bool write_zero_amplitude(FILE *file, const qsop_instance_t *qsop, bool emit_metadata,
-                                  qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
+                                 qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
   fprintf(file, "p cnf 0 1\n");
   if (emit_metadata) {
     fprintf(file,
@@ -1245,17 +1235,20 @@ static bool bitset_contains_all(const uint64_t *set, const uint64_t *subset, siz
  * sign-pair indices to extract edge-disjoint blocks.
  */
 static bool find_best_sign_block(const wmc_factor_graph_t *fg, const uint64_t *adj,
-                                 const uint64_t *active_bits, size_t words,
-                                 uint64_t *b_bits, uint32_t *a_tmp, uint32_t *b_tmp,
-                                 uint32_t min_side, int64_t min_savings,
-                                 wmc_sign_block_t *out, bool *found_out,
+                                 const uint64_t *active_bits, size_t words, uint64_t *b_bits,
+                                 uint32_t *a_tmp, uint32_t *b_tmp, uint32_t min_side,
+                                 int64_t min_savings, wmc_sign_block_t *out, bool *found_out,
                                  qsop_error_t *error) {
   const uint32_t n = fg->nvars;
   if (found_out != NULL) {
     *found_out = false;
   }
-  if (n == 0 || fg->npairs == 0) return true;
-  if (min_side == 0U) min_side = 1U;
+  if (n == 0 || fg->npairs == 0) {
+    return true;
+  }
+  if (min_side == 0U) {
+    min_side = 1U;
+  }
 
   uint32_t best_score = 0;
   uint32_t *best_a = NULL, *best_b = NULL;
@@ -1271,7 +1264,9 @@ static bool find_best_sign_block(const wmc_factor_graph_t *fg, const uint64_t *a
     qsop_bitset_copy(b_bits, u_adj, words);
     qsop_bitset_and(b_bits, active_bits, words);
     const uint32_t b_len = qsop_bitset_popcount(b_bits, words);
-    if (b_len < min_side) continue;
+    if (b_len < min_side) {
+      continue;
+    }
     uint32_t b_written = 0;
     for (uint32_t v = 0; v < n; v++) {
       if (qsop_bitset_get(b_bits, v)) {
@@ -1285,25 +1280,35 @@ static bool find_best_sign_block(const wmc_factor_graph_t *fg, const uint64_t *a
       if (!fg->var_active[up]) {
         continue;
       }
-      if (qsop_bitset_get(b_bits, up)) continue;
+      if (qsop_bitset_get(b_bits, up)) {
+        continue;
+      }
 
       const uint64_t *up_adj = qsop_bitset_const_row(adj, words, up);
-      if (bitset_contains_all(up_adj, b_bits, words)) a_tmp[a_len++] = up;
+      if (bitset_contains_all(up_adj, b_bits, words)) {
+        a_tmp[a_len++] = up;
+      }
     }
-    if (a_len < min_side) continue;
+    if (a_len < min_side) {
+      continue;
+    }
 
     const int64_t sv = (int64_t)a_len * (int64_t)b_len - block_cost(a_len, b_len);
-    if (sv < min_savings) continue;
+    if (sv < min_savings) {
+      continue;
+    }
     const uint32_t score = a_len * b_len;
     if (score > best_score) {
       best_score = score;
       best_a_len = a_len;
       best_b_len = b_len;
-      free(best_a); free(best_b);
+      free(best_a);
+      free(best_b);
       best_a = malloc(a_len * sizeof(*best_a));
       best_b = malloc(b_len * sizeof(*best_b));
       if (!best_a || !best_b) {
-        free(best_a); free(best_b);
+        free(best_a);
+        free(best_b);
         qsop_set_error(error, "out of memory searching amp-block parity blocks");
         return false;
       }
@@ -1312,7 +1317,9 @@ static bool find_best_sign_block(const wmc_factor_graph_t *fg, const uint64_t *a
     }
   }
 
-  if (best_score == 0) return true;
+  if (best_score == 0) {
+    return true;
+  }
   out->a = best_a;
   out->a_len = best_a_len;
   out->b = best_b;
@@ -1325,8 +1332,8 @@ static bool find_best_sign_block(const wmc_factor_graph_t *fg, const uint64_t *a
 }
 
 static bool extract_sign_blocks(const wmc_factor_graph_t *fg, uint32_t min_side,
-                                int64_t min_savings, wmc_sign_blocks_t *blocks,
-                                bool **covered_out, qsop_error_t *error) {
+                                int64_t min_savings, wmc_sign_blocks_t *blocks, bool **covered_out,
+                                qsop_error_t *error) {
   bool *covered = calloc(fg->npairs == 0 ? 1U : fg->npairs, sizeof(*covered));
   if (covered == NULL) {
     qsop_set_error(error, "out of memory extracting amp-block parity blocks");
@@ -1346,8 +1353,8 @@ static bool extract_sign_blocks(const wmc_factor_graph_t *fg, uint32_t min_side,
   uint32_t *a_tmp = malloc(n * sizeof(*a_tmp));
   uint32_t *mark_a = calloc(n, sizeof(*mark_a));
   uint32_t *mark_b = calloc(n, sizeof(*mark_b));
-  if (adj == NULL || active_bits == NULL || b_bits == NULL || b_tmp == NULL ||
-      a_tmp == NULL || mark_a == NULL || mark_b == NULL) {
+  if (adj == NULL || active_bits == NULL || b_bits == NULL || b_tmp == NULL || a_tmp == NULL ||
+      mark_a == NULL || mark_b == NULL) {
     free(adj);
     free(active_bits);
     free(b_bits);
@@ -1382,8 +1389,8 @@ static bool extract_sign_blocks(const wmc_factor_graph_t *fg, uint32_t min_side,
   for (;;) {
     wmc_sign_block_t block = {0};
     bool found = false;
-    if (!find_best_sign_block(fg, adj, active_bits, words, b_bits, a_tmp, b_tmp,
-                              min_side, min_savings, &block, &found, error)) {
+    if (!find_best_sign_block(fg, adj, active_bits, words, b_bits, a_tmp, b_tmp, min_side,
+                              min_savings, &block, &found, error)) {
       sign_blocks_free(blocks);
       free(adj);
       free(active_bits);
@@ -1404,8 +1411,12 @@ static bool extract_sign_blocks(const wmc_factor_graph_t *fg, uint32_t min_side,
       memset(mark_b, 0, (size_t)n * sizeof(*mark_b));
       marker_stamp = 1;
     }
-    for (uint32_t i = 0; i < block.a_len; i++) mark_a[block.a[i]] = marker_stamp;
-    for (uint32_t i = 0; i < block.b_len; i++) mark_b[block.b[i]] = marker_stamp;
+    for (uint32_t i = 0; i < block.a_len; i++) {
+      mark_a[block.a[i]] = marker_stamp;
+    }
+    for (uint32_t i = 0; i < block.b_len; i++) {
+      mark_b[block.b[i]] = marker_stamp;
+    }
     uint32_t marked = 0;
     for (size_t p = 0; p < fg->npairs; p++) {
       if (!fg->pair_active[p] || covered[p] || !fg_pair_is_sign(&fg->pairs[p])) {
@@ -1459,11 +1470,9 @@ static int build_parity_lit(wmc_builder_t *b, const int *vars, uint32_t n_vars) 
   return parity;
 }
 
-static bool write_amp_block(FILE *file, const qsop_instance_t *qsop,
-                             const wmc_factor_graph_t *fg, bool emit_metadata,
-                             uint32_t min_side, int64_t min_savings,
-                             qsop_wmc_stats_t *stats_out,
-                             qsop_error_t *error) {
+static bool write_amp_block(FILE *file, const qsop_instance_t *qsop, const wmc_factor_graph_t *fg,
+                            bool emit_metadata, uint32_t min_side, int64_t min_savings,
+                            qsop_wmc_stats_t *stats_out, qsop_error_t *error) {
   wmc_sign_blocks_t blocks = {0};
   bool *covered = NULL;
   if (!extract_sign_blocks(fg, min_side, min_savings, &blocks, &covered, error)) {
@@ -1519,8 +1528,8 @@ static bool write_amp_block(FILE *file, const qsop_instance_t *qsop,
     for (uint32_t i = 0; i < block->b_len; i++) {
       b_dimacs[i] = var_dimacs[block->b[i]];
     }
-    parity_aux += (block->a_len > 0U ? block->a_len - 1U : 0U) +
-                  (block->b_len > 0U ? block->b_len - 1U : 0U);
+    parity_aux +=
+        (block->a_len > 0U ? block->a_len - 1U : 0U) + (block->b_len > 0U ? block->b_len - 1U : 0U);
     const int parity_a = build_parity_lit(&b, a_dimacs, block->a_len);
     const int parity_b = build_parity_lit(&b, b_dimacs, block->b_len);
     block_var[bi] = new_var(&b);
@@ -1568,8 +1577,8 @@ static bool write_amp_block(FILE *file, const qsop_instance_t *qsop,
             " nvars_after=%" PRIu32 "\n",
             blocks.len, covered_edges, n_extra, n_active_vars);
     for (size_t bi = 0; bi < blocks.len; bi++) {
-      fprintf(file, "c block sign-parity index=%zu a_size=%" PRIu32 " b_size=%" PRIu32 "\n",
-              bi, blocks.items[bi].a_len, blocks.items[bi].b_len);
+      fprintf(file, "c block sign-parity index=%zu a_size=%" PRIu32 " b_size=%" PRIu32 "\n", bi,
+              blocks.items[bi].a_len, blocks.items[bi].b_len);
     }
     fprintf(file, "c amplitude_factor %.17g+%.17gi\n", fg->global_re, fg->global_im);
     fputs("c amplitude = ganak_output * amplitude_factor\n", file);
@@ -1635,9 +1644,8 @@ static bool write_amp_block(FILE *file, const qsop_instance_t *qsop,
     stats_out->clauses_binary = 2U * ((uint32_t)blocks.len + n_extra);
     stats_out->clauses_ternary = 4U * parity_aux;
     stats_out->encoded_edges = covered_edges + n_extra;
-    stats_out->skipped_edges = qsop->nedges >= stats_out->encoded_edges
-                                   ? qsop->nedges - stats_out->encoded_edges
-                                   : 0U;
+    stats_out->skipped_edges =
+        qsop->nedges >= stats_out->encoded_edges ? qsop->nedges - stats_out->encoded_edges : 0U;
     stats_out->block_count = (uint32_t)blocks.len;
     stats_out->block_edges = covered_edges;
     for (size_t bi = 0; bi < blocks.len; bi++) {
@@ -1691,9 +1699,8 @@ bool qsop_wmc_write(FILE *file, const qsop_instance_t *qsop, const qsop_wmc_opti
     if (fg.is_zero) {
       ok = write_zero_amplitude(file, qsop, options->emit_metadata, options->stats_out, error);
     } else {
-      ok = write_amp_block(file, qsop, &fg, options->emit_metadata,
-                           options->block_min_side, options->block_min_savings,
-                           options->stats_out, error);
+      ok = write_amp_block(file, qsop, &fg, options->emit_metadata, options->block_min_side,
+                           options->block_min_savings, options->stats_out, error);
     }
     fg_free(&fg);
     return ok;
@@ -1729,13 +1736,13 @@ bool qsop_wmc_write(FILE *file, const qsop_instance_t *qsop, const qsop_wmc_opti
      * own right before it runs. */
     if (!options->fourier_all_modes && (uint64_t)options->fourier_mode >= qsop->r) {
       qsop_set_error(error, "Fourier mode %" PRIu32 " is out of range for modulus %" PRIu64,
-                options->fourier_mode, qsop->r);
+                     options->fourier_mode, qsop->r);
       return false;
     }
     if (options->fourier_all_modes && qsop->r > UINT32_MAX) {
       qsop_set_error(error,
-                "WMC residue-fourier(all-modes) encoding refuses modulus > 2^32-1; export a "
-                "single --fourier-mode instead");
+                     "WMC residue-fourier(all-modes) encoding refuses modulus > 2^32-1; export a "
+                     "single --fourier-mode instead");
       return false;
     }
     qsop_wmc_encoding_t inner = options->fourier_inner;
@@ -1805,8 +1812,8 @@ bool qsop_wmc_write(FILE *file, const qsop_instance_t *qsop, const qsop_wmc_opti
     return false;
   }
   if (!options->all_residues && (uint64_t)options->residue >= qsop->r) {
-    qsop_set_error(error, "residue %" PRIu32 " is out of range for modulus %" PRIu64, options->residue,
-              qsop->r);
+    qsop_set_error(error, "residue %" PRIu32 " is out of range for modulus %" PRIu64,
+                   options->residue, qsop->r);
     return false;
   }
 
@@ -1819,8 +1826,7 @@ bool qsop_wmc_write(FILE *file, const qsop_instance_t *qsop, const qsop_wmc_opti
   }
   if (options->stats_out != NULL) {
     wmc_stats_init(options->stats_out, qsop);
-    options->stats_out->aux_vars =
-        builder.nvars >= qsop->nvars ? builder.nvars - qsop->nvars : 0U;
+    options->stats_out->aux_vars = builder.nvars >= qsop->nvars ? builder.nvars - qsop->nvars : 0U;
     options->stats_out->active_vars = qsop->nvars;
     options->stats_out->eliminated_vars = 0U;
     options->stats_out->encoded_edges = qsop->nedges;

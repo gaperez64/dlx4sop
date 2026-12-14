@@ -407,7 +407,8 @@ int main(void) {
   }
 
   /* [omega] requires 8 | r so the r/8 phase and r/4 turns are representable; at r=4 a quarter-turn
-   * unary (r/4 == 1) is left untouched (and is not an [HH] candidate either): the pass is a no-op. */
+   * unary (r/4 == 1) is left untouched (and is not an [HH] candidate either): the pass is a no-op.
+   */
   {
     const uint64_t unary[] = {1, 1};
     const uint32_t eu[] = {0};
@@ -436,8 +437,9 @@ int main(void) {
         normalized_amplitude(q, &re1, &im1);
         if (q->r != 8U || q->unary[0] != 4U || q->unary[1] != 2U || q->constant != 1U ||
             fabs(re0 - re1) > 1e-9 || fabs(im0 - im1) > 1e-9) {
-          fprintf(stderr, "reduce_modulus: r=%" PRIu64 " u=%" PRIu64 ",%" PRIu64 " cst=%" PRIu64
-                          " amp (%.9g,%.9g)->(%.9g,%.9g)\n",
+          fprintf(stderr,
+                  "reduce_modulus: r=%" PRIu64 " u=%" PRIu64 ",%" PRIu64 " cst=%" PRIu64
+                  " amp (%.9g,%.9g)->(%.9g,%.9g)\n",
                   q->r, q->unary[0], q->unary[1], q->constant, re0, im0, re1, im1);
           rc = 1;
         }

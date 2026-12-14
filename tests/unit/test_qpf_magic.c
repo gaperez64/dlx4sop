@@ -1,8 +1,8 @@
+#include "../../src/solve/qpf_magic.h"
 #include "dlx4sop/qpf.h"
 #include "dlx4sop/qsop.h"
 #include "dlx4sop/qsop_stats.h"
 #include "dlx4sop/residue.h"
-#include "../../src/solve/qpf_magic.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -53,8 +53,7 @@ static int one_mode(const qsop_instance_t *qsop, uint32_t mode) {
     const uint64_t expected = direct_value(qsop, mode, assignment, root, order, prime);
     if (sum.value != expected) {
       fprintf(stderr,
-              "mode=%" PRIu32 " assignment=%" PRIu64 ": expected %" PRIu64 ", got %" PRIu64
-              "\n",
+              "mode=%" PRIu32 " assignment=%" PRIu64 ": expected %" PRIu64 ", got %" PRIu64 "\n",
               mode, assignment, expected, sum.value);
       qsop_qpf_term_list_free(&terms);
       return 1;
@@ -85,8 +84,7 @@ int main(void) {
 
   uint64_t unary16[] = {1};
   qsop_instance_t mod16 = {.r = 16, .nvars = 1, .unary = unary16};
-  if (qsop_magic_vertex_count(&mod16, 2U) != 1U ||
-      qsop_magic_vertex_count(&mod16, 4U) != 0U) {
+  if (qsop_magic_vertex_count(&mod16, 2U) != 1U || qsop_magic_vertex_count(&mod16, 4U) != 0U) {
     fputs("general magic predicate failed for r=16\n", stderr);
     return 1;
   }
@@ -118,8 +116,7 @@ int main(void) {
     }
     const uint64_t expected = direct_value(&t6, 1U, assignment, root, order, prime);
     if (actual.value != expected) {
-      fprintf(stderr, "T6 verifier assignment=%" PRIu64 ": expected %" PRIu64 ", got %" PRIu64
-                      "\n",
+      fprintf(stderr, "T6 verifier assignment=%" PRIu64 ": expected %" PRIu64 ", got %" PRIu64 "\n",
               assignment, expected, actual.value);
       return 1;
     }

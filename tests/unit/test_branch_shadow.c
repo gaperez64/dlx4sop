@@ -126,7 +126,9 @@ static int check_reduce(const char *name, uint32_t n, const uint32_t *eu, const 
  * Reduction cases.
  * --------------------------------------------------------------------------- */
 
-static int test_empty_graph(void) { return check_reduce("empty", 0, NULL, NULL, 0, 0); }
+static int test_empty_graph(void) {
+  return check_reduce("empty", 0, NULL, NULL, 0, 0);
+}
 
 static int test_isolated_vertex(void) {
   return check_reduce("isolated5", 5, NULL, NULL, 0, 0);

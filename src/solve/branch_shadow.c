@@ -180,7 +180,8 @@ bool branch_shadow_build(const qsop_residual_t *residual, branch_shadow_t *out,
 }
 
 bool branch_shadow_series_reduce(branch_shadow_t *shadow, qsop_error_t *error) {
-  branch_shadow_adjlist_t wl = {0}; /* growable worklist; duplicates tolerated, revalidated on pop */
+  branch_shadow_adjlist_t wl = {
+      0}; /* growable worklist; duplicates tolerated, revalidated on pop */
   for (uint32_t v = 0; v < shadow->nvars; v++) {
     if (shadow->alive[v] && shadow->adj[v].len <= 2U) {
       if (!branch_shadow_adjlist_push(&wl, v, error)) {
@@ -324,8 +325,8 @@ bool branch_shadow_score_candidate(const branch_shadow_t *reduced, uint32_t v,
  * -- cheaper when limit is small (BRANCH_SHADOW_MAX_CANDIDATE_EVALS) relative to a pool that
  * hasn't shrunk much. Returns a freshly allocated array; frees `pool` itself. */
 static uint32_t *branch_shadow_select_degree_pool(const branch_shadow_t *shadow, uint32_t *pool,
-                                                   uint32_t pool_len, uint32_t limit,
-                                                   uint32_t *out_len, qsop_error_t *error) {
+                                                  uint32_t pool_len, uint32_t limit,
+                                                  uint32_t *out_len, qsop_error_t *error) {
   uint32_t *top = malloc((size_t)limit * sizeof(*top));
   if (top == NULL) {
     free(pool);
@@ -353,8 +354,8 @@ static uint32_t *branch_shadow_select_degree_pool(const branch_shadow_t *shadow,
     while (pos > 0U) {
       const uint32_t a = top[pos];
       const uint32_t b = top[pos - 1U];
-      const bool a_better =
-          shadow->adj[a].len > shadow->adj[b].len || (shadow->adj[a].len == shadow->adj[b].len && a < b);
+      const bool a_better = shadow->adj[a].len > shadow->adj[b].len ||
+                            (shadow->adj[a].len == shadow->adj[b].len && a < b);
       if (!a_better) {
         break;
       }
@@ -378,7 +379,8 @@ bool branch_shadow_shortlist(const qsop_residual_t *residual, uint32_t limit, ui
 
   const uint32_t active_vars = qsop_residual_active_vars(residual);
   const uint32_t active_edges = qsop_residual_active_edges(residual);
-  if (active_vars > BRANCH_SHADOW_MAX_SOURCE_VARS || active_edges > BRANCH_SHADOW_MAX_SOURCE_EDGES) {
+  if (active_vars > BRANCH_SHADOW_MAX_SOURCE_VARS ||
+      active_edges > BRANCH_SHADOW_MAX_SOURCE_EDGES) {
     if (stats != NULL) {
       stats->branch_shadow_skips++;
     }

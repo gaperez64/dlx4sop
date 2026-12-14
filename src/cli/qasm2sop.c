@@ -1,8 +1,8 @@
 #define _GNU_SOURCE
 
+#include "cli_common.h"
 #include "dlx4sop/min_fill.h"
 #include "dlx4sop/qsop.h"
-#include "cli_common.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -135,13 +135,8 @@ static void set_error(qasm_importer_t *importer, const char *fmt, ...) {
 
 static void print_usage(FILE *file) {
   static const char *const core[] = {
-      "--input BITS",
-      "--output BITS",
-      "--approx EPS",
-      "--no-optimize",
-      "--version",
-      "--help",
-      "PATH|-",
+      "--input BITS", "--output BITS", "--approx EPS", "--no-optimize",
+      "--version",    "--help",        "PATH|-",
   };
   static const dlx4sop_cli_usage_section_t sections[] = {
       {.title = "Options", .items = core, .nitems = sizeof(core) / sizeof(core[0])},
@@ -278,8 +273,7 @@ static bool parse_numeric_pi_units(const char *expr, uint64_t unit_denominator,
    * dyadics round-trip at <= ~4*2^-53 relative error, so 2^-45 leaves ~250x headroom. A false
    * snap here perturbs the angle by at most pi/2^31, well below the 1e-8 amplitude epsilon
    * --approx would certify anyway. */
-  const long double relative_bound =
-      (units < 0.0L ? -units : units) * 0x1p-45L;
+  const long double relative_bound = (units < 0.0L ? -units : units) * 0x1p-45L;
   if (diff > 1e-9L && diff > relative_bound) {
     return false;
   }
@@ -337,8 +331,7 @@ static bool affine_reserve(qasm_importer_t *importer, qasm_affine_t *affine, uin
   return true;
 }
 
-static bool affine_set_singleton(qasm_importer_t *importer, qasm_affine_t *affine,
-                                 uint32_t var) {
+static bool affine_set_singleton(qasm_importer_t *importer, qasm_affine_t *affine, uint32_t var) {
   if (!affine_reserve(importer, affine, 1U)) {
     return false;
   }
@@ -819,9 +812,9 @@ static bool parse_exact_angle(const char *expr, uint64_t modulus, qasm_exact_ang
   return true;
 }
 
-static bool parse_param_exact_angle(qasm_importer_t *importer, const char *gate,
-                                    const char *prefix, const char *name,
-                                    qasm_exact_angle_t *out_angle, bool *out_matches) {
+static bool parse_param_exact_angle(qasm_importer_t *importer, const char *gate, const char *prefix,
+                                    const char *name, qasm_exact_angle_t *out_angle,
+                                    bool *out_matches) {
   const size_t prefix_len = strlen(prefix);
   const size_t gate_len = strlen(gate);
   if (strncmp(gate, prefix, prefix_len) != 0) {
@@ -866,9 +859,10 @@ static bool parse_param_phase_coeff(qasm_importer_t *importer, const char *gate,
   return true;
 }
 
-static bool parse_param_exact_angles(qasm_importer_t *importer, const char *gate, const char *prefix,
-                                     const char *name, qasm_exact_angle_t *out_angles,
-                                     size_t expected, bool *out_matches) {
+static bool parse_param_exact_angles(qasm_importer_t *importer, const char *gate,
+                                     const char *prefix, const char *name,
+                                     qasm_exact_angle_t *out_angles, size_t expected,
+                                     bool *out_matches) {
   const size_t prefix_len = strlen(prefix);
   const size_t gate_len = strlen(gate);
   if (strncmp(gate, prefix, prefix_len) != 0) {
@@ -1074,8 +1068,8 @@ static bool parse_angle_radians(const char *expr, double *out_angle) {
 }
 
 static bool parse_param_angle_radians(qasm_importer_t *importer, const char *gate,
-                                      const char *prefix, const char *name,
-                                      double *out_angle, bool *out_matches) {
+                                      const char *prefix, const char *name, double *out_angle,
+                                      bool *out_matches) {
   const size_t prefix_len = strlen(prefix);
   const size_t gate_len = strlen(gate);
   if (strncmp(gate, prefix, prefix_len) != 0) {
@@ -1121,9 +1115,9 @@ static char *find_top_level_comma(char *text) {
   return NULL;
 }
 
-static bool parse_param_radian_list(qasm_importer_t *importer, const char *gate,
-                                    const char *prefix, const char *name, double *out_angles,
-                                    size_t expected, bool *out_matches) {
+static bool parse_param_radian_list(qasm_importer_t *importer, const char *gate, const char *prefix,
+                                    const char *name, double *out_angles, size_t expected,
+                                    bool *out_matches) {
   const size_t prefix_len = strlen(prefix);
   const size_t gate_len = strlen(gate);
   if (strncmp(gate, prefix, prefix_len) != 0) {
@@ -1466,8 +1460,7 @@ static bool apply_phase_on_xor2(qasm_importer_t *importer, uint32_t left, uint32
   if (coeff % importer->modulus == 0) {
     return true;
   }
-  return apply_cx_decomposition(importer, left, right) &&
-         apply_phase(importer, right, coeff) &&
+  return apply_cx_decomposition(importer, left, right) && apply_phase(importer, right, coeff) &&
          apply_cx_decomposition(importer, left, right);
 }
 
@@ -1497,9 +1490,8 @@ static bool apply_controlled_phase(qasm_importer_t *importer, uint32_t left, uin
   }
   if (coeff % 2 != 0) {
     importer->angle_refusal = true;
-    set_error(importer,
-              "unsupported cp/cu1 angle in exact mode (must be an even multiple of the "
-              "finest representable tick); use --approx");
+    set_error(importer, "unsupported cp/cu1 angle in exact mode (must be an even multiple of the "
+                        "finest representable tick); use --approx");
     return false;
   }
   const uint64_t half_coeff = coeff / 2;
@@ -1513,9 +1505,8 @@ static bool apply_controlled_phase(qasm_importer_t *importer, uint32_t left, uin
 static bool apply_rz(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t angle) {
   if (angle.units % 2 != 0) {
     importer->angle_refusal = true;
-    set_error(importer,
-              "unsupported rz/rx/ry angle in exact mode (needs one more halving than the "
-              "current modulus provides); use --approx");
+    set_error(importer, "unsupported rz/rx/ry angle in exact mode (needs one more halving than the "
+                        "current modulus provides); use --approx");
     return false;
   }
   return add_constant(importer, coeff_from_units(importer, -half_angle_units(importer, angle))) &&
@@ -1526,9 +1517,8 @@ static bool apply_crz(qasm_importer_t *importer, uint32_t control, uint32_t targ
                       qasm_exact_angle_t angle) {
   if (angle.units % 2 != 0) {
     importer->angle_refusal = true;
-    set_error(importer,
-              "unsupported crz/cry angle in exact mode (needs one more halving than the "
-              "current modulus provides); use --approx");
+    set_error(importer, "unsupported crz/cry angle in exact mode (needs one more halving than the "
+                        "current modulus provides); use --approx");
     return false;
   }
   return apply_phase(importer, control,
@@ -1576,8 +1566,8 @@ static bool apply_ryy(qasm_importer_t *importer, uint32_t left, uint32_t right,
   return apply_phase(importer, left, coeff_from_pi_over_eight_units(importer, 12)) &&
          apply_h(importer, left) &&
          apply_phase(importer, right, coeff_from_pi_over_eight_units(importer, 12)) &&
-         apply_h(importer, right) &&
-         apply_rzz(importer, left, right, angle) && apply_h(importer, left) &&
+         apply_h(importer, right) && apply_rzz(importer, left, right, angle) &&
+         apply_h(importer, left) &&
          apply_phase(importer, left, coeff_from_pi_over_eight_units(importer, 4)) &&
          apply_h(importer, right) &&
          apply_phase(importer, right, coeff_from_pi_over_eight_units(importer, 4));
@@ -1618,8 +1608,7 @@ static bool apply_rx(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle
 
 static bool apply_ry(qasm_importer_t *importer, uint32_t qubit, qasm_exact_angle_t angle) {
   return apply_phase(importer, qubit, coeff_from_pi_over_eight_units(importer, 12)) &&
-         apply_h(importer, qubit) &&
-         apply_rz(importer, qubit, angle) && apply_h(importer, qubit) &&
+         apply_h(importer, qubit) && apply_rz(importer, qubit, angle) && apply_h(importer, qubit) &&
          apply_phase(importer, qubit, coeff_from_pi_over_eight_units(importer, 4));
 }
 
@@ -1691,8 +1680,7 @@ static uint64_t rounded_coeff_for_angle(qasm_importer_t *importer, double angle)
   const double actual_re = cos(angle);
   const double actual_im = sin(angle);
   const long double principal = atan2l((long double)actual_im, (long double)actual_re);
-  const long double scaled =
-      principal * (long double)importer->modulus / QASM_TWO_PI_L;
+  const long double scaled = principal * (long double)importer->modulus / QASM_TWO_PI_L;
   const long double nearest = nearbyintl(scaled);
   long double residue = fmodl(nearest, (long double)importer->modulus);
   if (residue < 0.0L) {
@@ -1702,8 +1690,8 @@ static uint64_t rounded_coeff_for_angle(qasm_importer_t *importer, double angle)
   const long double rounded_angle = nearest * QASM_TWO_PI_L / (long double)importer->modulus;
   const long double rounded_re = cosl(rounded_angle);
   const long double rounded_im = sinl(rounded_angle);
-  long double chord = hypotl((long double)actual_re - rounded_re,
-                             (long double)actual_im - rounded_im);
+  long double chord =
+      hypotl((long double)actual_re - rounded_re, (long double)actual_im - rounded_im);
   /* Account conservatively for the stored double unit-circle value and the long-double root.
    * This is tiny compared with the requested budgets but prevents the certificate from claiming
    * literal zero error merely because two rounded transcendental results happened to coincide. */
@@ -1790,8 +1778,8 @@ static bool apply_ryy_angle(qasm_importer_t *importer, uint32_t left, uint32_t r
   return apply_phase(importer, left, coeff_from_pi_over_eight_units(importer, 12)) &&
          apply_h(importer, left) &&
          apply_phase(importer, right, coeff_from_pi_over_eight_units(importer, 12)) &&
-         apply_h(importer, right) &&
-         apply_rzz_angle(importer, left, right, angle) && apply_h(importer, left) &&
+         apply_h(importer, right) && apply_rzz_angle(importer, left, right, angle) &&
+         apply_h(importer, left) &&
          apply_phase(importer, left, coeff_from_pi_over_eight_units(importer, 4)) &&
          apply_h(importer, right) &&
          apply_phase(importer, right, coeff_from_pi_over_eight_units(importer, 4));
@@ -1814,7 +1802,7 @@ static bool apply_u2_angle(qasm_importer_t *importer, uint32_t qubit, double phi
  * lambda=gamma=0 in every observed case, which makes this mathematically identical to
  * apply_cry_angle -- but implemented generally here, not special-cased). */
 static bool apply_cu_angle(qasm_importer_t *importer, uint32_t control, uint32_t target,
-                          double theta, double phi, double lambda, double gamma) {
+                           double theta, double phi, double lambda, double gamma) {
   return apply_phase_angle(importer, control, gamma) &&
          apply_phase_angle(importer, control, 0.5 * (lambda + phi)) &&
          apply_phase_angle(importer, target, 0.5 * (lambda - phi)) &&
@@ -1830,8 +1818,8 @@ static bool apply_cy_decomposition(qasm_importer_t *importer, uint32_t control, 
          apply_phase(importer, target, coeff_from_pi_over_eight_units(importer, 4));
 }
 
-static bool apply_csx_decomposition(qasm_importer_t *importer, uint32_t control,
-                                    uint32_t target, uint64_t phase_coeff) {
+static bool apply_csx_decomposition(qasm_importer_t *importer, uint32_t control, uint32_t target,
+                                    uint64_t phase_coeff) {
   return apply_h(importer, target) &&
          apply_controlled_phase(importer, control, target, phase_coeff) &&
          apply_h(importer, target);
@@ -1904,8 +1892,8 @@ static bool split_two_operands(qasm_importer_t *importer, char *rest, char **lef
   return true;
 }
 
-static bool split_three_operands(qasm_importer_t *importer, char *rest, char **first,
-                                 char **second, char **third) {
+static bool split_three_operands(qasm_importer_t *importer, char *rest, char **first, char **second,
+                                 char **third) {
   char *first_comma = strchr(rest, ',');
   if (first_comma == NULL) {
     set_error(importer, "three-qubit gate operands must be separated by commas");
@@ -1993,8 +1981,8 @@ static bool apply_reset_operand(qasm_importer_t *importer, char *rest) {
   return true;
 }
 
-/* `measure q -> c` with no classical feed-forward (an `if` reading c is still rejected): deferred to
- * the end of the circuit and dropped like the stripped final measurements, which coherently is
+/* `measure q -> c` with no classical feed-forward (an `if` reading c is still rejected): deferred
+ * to the end of the circuit and dropped like the stripped final measurements, which coherently is
  * Sum_m |m><m| = I -- a no-op on the amplitude. The wire keeps its current variable. We still
  * validate the quantum operand so a malformed measure is rejected; the classical target is inert
  * (cregs are declared-and-ignored), so it is only checked to be present. */
@@ -2053,8 +2041,7 @@ typedef bool (*qasm_param_three_qubit_fn)(qasm_importer_t *importer, uint32_t qu
                                           qasm_exact_angle_t theta, int64_t phi, int64_t lambda);
 
 static bool apply_param_one_qubit_operand(qasm_importer_t *importer, char *rest,
-                                          qasm_exact_angle_t angle,
-                                          qasm_param_one_qubit_fn apply) {
+                                          qasm_exact_angle_t angle, qasm_param_one_qubit_fn apply) {
   rest = trim(rest);
   if (strchr(rest, '[') != NULL) {
     uint32_t qubit = 0;
@@ -2141,14 +2128,13 @@ static bool apply_param_three_qubit_operand(qasm_importer_t *importer, char *res
   return true;
 }
 
-typedef bool (*qasm_radian_one_qubit_fn)(qasm_importer_t *importer, uint32_t qubit,
-                                         double angle);
+typedef bool (*qasm_radian_one_qubit_fn)(qasm_importer_t *importer, uint32_t qubit, double angle);
 
 typedef bool (*qasm_radian_two_param_one_qubit_fn)(qasm_importer_t *importer, uint32_t qubit,
-                                                  double first, double second);
+                                                   double first, double second);
 
 typedef bool (*qasm_radian_three_param_one_qubit_fn)(qasm_importer_t *importer, uint32_t qubit,
-                                                    double first, double second, double third);
+                                                     double first, double second, double third);
 
 static bool apply_radian_one_qubit_operand(qasm_importer_t *importer, char *rest, double angle,
                                            qasm_radian_one_qubit_fn apply) {
@@ -2179,9 +2165,9 @@ static bool apply_radian_one_qubit_operand(qasm_importer_t *importer, char *rest
   return true;
 }
 
-static bool apply_radian_two_param_one_qubit_operand(
-    qasm_importer_t *importer, char *rest, double first, double second,
-    qasm_radian_two_param_one_qubit_fn apply) {
+static bool apply_radian_two_param_one_qubit_operand(qasm_importer_t *importer, char *rest,
+                                                     double first, double second,
+                                                     qasm_radian_two_param_one_qubit_fn apply) {
   rest = trim(rest);
   if (strchr(rest, '[') != NULL) {
     uint32_t qubit = 0;
@@ -2209,9 +2195,9 @@ static bool apply_radian_two_param_one_qubit_operand(
   return true;
 }
 
-static bool apply_radian_three_param_one_qubit_operand(
-    qasm_importer_t *importer, char *rest, double first, double second, double third,
-    qasm_radian_three_param_one_qubit_fn apply) {
+static bool apply_radian_three_param_one_qubit_operand(qasm_importer_t *importer, char *rest,
+                                                       double first, double second, double third,
+                                                       qasm_radian_three_param_one_qubit_fn apply) {
   rest = trim(rest);
   if (strchr(rest, '[') != NULL) {
     uint32_t qubit = 0;
@@ -2239,8 +2225,8 @@ static bool apply_radian_three_param_one_qubit_operand(
   return true;
 }
 
-typedef bool (*qasm_angle_two_qubit_fn)(qasm_importer_t *importer, uint32_t left,
-                                        uint32_t right, qasm_exact_angle_t angle);
+typedef bool (*qasm_angle_two_qubit_fn)(qasm_importer_t *importer, uint32_t left, uint32_t right,
+                                        qasm_exact_angle_t angle);
 
 /* Matches qasm_two_value_two_qubit_fn (two int64 values) so the two-qubit fixed-enum dispatch can
  * broadcast over qreg operands through the same generic apply_two_value_two_qubit_operand the
@@ -2253,8 +2239,7 @@ static bool apply_two_qubit_op_values(qasm_importer_t *importer, uint32_t left, 
   case QASM_TWO_CPHASE:
     return apply_controlled_phase(importer, left, right, (uint64_t)phase_coeff);
   case QASM_TWO_CH:
-    return apply_h(importer, right) && apply_cz(importer, left, right) &&
-           apply_h(importer, right);
+    return apply_h(importer, right) && apply_cz(importer, left, right) && apply_h(importer, right);
   case QASM_TWO_CX:
     return apply_cx_decomposition(importer, left, right);
   case QASM_TWO_CY:
@@ -2322,9 +2307,8 @@ static bool apply_angle_two_qubit_operands(qasm_importer_t *importer, char *rest
 typedef bool (*qasm_two_value_two_qubit_fn)(qasm_importer_t *importer, uint32_t left,
                                             uint32_t right, int64_t first, int64_t second);
 
-static bool apply_two_value_two_qubit_operand(qasm_importer_t *importer, char *rest,
-                                              int64_t first, int64_t second,
-                                              qasm_two_value_two_qubit_fn apply) {
+static bool apply_two_value_two_qubit_operand(qasm_importer_t *importer, char *rest, int64_t first,
+                                              int64_t second, qasm_two_value_two_qubit_fn apply) {
   char *left_text = NULL;
   char *right_text = NULL;
   if (!split_two_operands(importer, rest, &left_text, &right_text)) {
@@ -2360,8 +2344,8 @@ static bool apply_two_value_two_qubit_operand(qasm_importer_t *importer, char *r
   return true;
 }
 
-typedef bool (*qasm_radian_two_qubit_fn)(qasm_importer_t *importer, uint32_t left,
-                                         uint32_t right, double angle);
+typedef bool (*qasm_radian_two_qubit_fn)(qasm_importer_t *importer, uint32_t left, uint32_t right,
+                                         double angle);
 
 static bool apply_radian_two_qubit_operands(qasm_importer_t *importer, char *rest, double angle,
                                             qasm_radian_two_qubit_fn apply) {
@@ -2438,8 +2422,8 @@ static bool apply_cu_two_qubit_operands(qasm_importer_t *importer, char *rest,
 }
 
 typedef bool (*qasm_radian_param_cu_two_qubit_fn)(qasm_importer_t *importer, uint32_t left,
-                                                   uint32_t right, double theta, double phi,
-                                                   double lambda, double gamma);
+                                                  uint32_t right, double theta, double phi,
+                                                  double lambda, double gamma);
 
 static bool apply_radian_param_cu_two_qubit_operand(qasm_importer_t *importer, char *rest,
                                                     double theta, double phi, double lambda,
@@ -2673,8 +2657,7 @@ static bool apply_approx_gate(qasm_importer_t *importer, char *gate, char *rest,
                                            apply_csx_angle_decomposition);
   }
 
-  if (gate[0] == 'c' && strcmp(gate, "cz") != 0 &&
-      named_phase_angle_for_gate(gate + 1, &angle)) {
+  if (gate[0] == 'c' && strcmp(gate, "cz") != 0 && named_phase_angle_for_gate(gate + 1, &angle)) {
     *out_handled = true;
     return apply_radian_two_qubit_operands(importer, rest, angle, apply_controlled_phase_angle);
   }
@@ -3290,8 +3273,8 @@ static bool write_raw_qsop(FILE *file, qasm_importer_t *importer) {
     const uint64_t coeff = output_coeff(importer, importer->edges[i].q, modulus);
     if (coeff != sign_coeff) {
       set_error(importer,
-                "unsupported non-sign quadratic phase coefficient %" PRIu64
-                " for modulus %" PRIu64 " between variables %" PRIu32 " and %" PRIu32,
+                "unsupported non-sign quadratic phase coefficient %" PRIu64 " for modulus %" PRIu64
+                " between variables %" PRIu32 " and %" PRIu32,
                 coeff, modulus, importer->edges[i].u, importer->edges[i].v);
       free(pins);
       return false;
@@ -3326,10 +3309,8 @@ static void write_approx_certificate(FILE *file, const qasm_importer_t *importer
   }
   fprintf(file, "c qasm2sop_approx epsilon %.17g\n", importer->approx_epsilon);
   fprintf(file, "c qasm2sop_approx modulus %" PRIu64 "\n", importer->modulus);
-  fprintf(file, "c qasm2sop_approx rounded_phase_ops %" PRIu64 "\n",
-          importer->approx_phase_count);
-  fprintf(file, "c qasm2sop_approx additive_amplitude_error_bound %.17g\n",
-          importer->approx_delta);
+  fprintf(file, "c qasm2sop_approx rounded_phase_ops %" PRIu64 "\n", importer->approx_phase_count);
+  fprintf(file, "c qasm2sop_approx additive_amplitude_error_bound %.17g\n", importer->approx_delta);
 }
 
 static bool canonicalize_importer(qasm_importer_t *importer, qsop_error_t *error, bool optimize,
@@ -3382,7 +3363,7 @@ static bool canonicalize_importer(qasm_importer_t *importer, qsop_error_t *error
 }
 
 static bool prefer_permutation_candidate(const qsop_instance_t *affine,
-                                    const qsop_instance_t *permutation) {
+                                         const qsop_instance_t *permutation) {
   /* First preserve both basic size measures monotonically. */
   if (affine->nvars > permutation->nvars || affine->nedges > permutation->nedges) {
     return true;
@@ -3396,18 +3377,19 @@ static bool prefer_permutation_candidate(const qsop_instance_t *affine,
   /* A smaller graph can still have a worse elimination topology. On instances where the
    * diagnostic itself is cheap, require the affine candidate to preserve both greedy width and
    * its more timing-relevant DP-work estimate. Giant QFT/qwalk graphs stay on the O(1) size guard
-   * above; running min-fill inside an importer must not turn those imports into minute-long jobs. */
+   * above; running min-fill inside an importer must not turn those imports into minute-long jobs.
+   */
   uint32_t affine_width = 0;
   uint32_t permutation_width = 0;
   uint64_t affine_work = 0;
   uint64_t permutation_work = 0;
   qsop_error_t error = {0};
   if (!qsop_min_fill_eliminate(affine->nvars, affine->edge_u, affine->edge_v, affine->nedges,
-                               QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, NULL, &affine_width,
-                               NULL, &affine_work, NULL, &error) ||
-      !qsop_min_fill_eliminate(permutation->nvars, permutation->edge_u, permutation->edge_v, permutation->nedges,
-                               QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, NULL, &permutation_width,
-                               NULL, &permutation_work, NULL, &error)) {
+                               QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, NULL, &affine_width, NULL,
+                               &affine_work, NULL, &error) ||
+      !qsop_min_fill_eliminate(permutation->nvars, permutation->edge_u, permutation->edge_v,
+                               permutation->nedges, QSOP_TREEWIDTH_ORDER_MIN_FILL, UINT32_MAX, NULL,
+                               &permutation_width, NULL, &permutation_work, NULL, &error)) {
     return false;
   }
   return affine_width > permutation_width || affine_work > permutation_work;
@@ -3501,8 +3483,7 @@ static bool estimate_approx_phase_ops(const char *source, uint64_t *out_phase_op
   uint64_t nqubits = 0;
   uint64_t phase_ops = 0;
   char *save = NULL;
-  for (char *line = strtok_r(copy, "\n", &save); line != NULL;
-       line = strtok_r(NULL, "\n", &save)) {
+  for (char *line = strtok_r(copy, "\n", &save); line != NULL; line = strtok_r(NULL, "\n", &save)) {
     char *comment = strstr(line, "//");
     if (comment != NULL) {
       *comment = '\0';

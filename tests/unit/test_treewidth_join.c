@@ -272,7 +272,8 @@ int main(void) {
                                              target_mode, native, &native_amp, &stats, NULL,
                                              &error) &&
         qsop_solve_treewidth_single_mode_f64(q, MAX_VARS + 1U, QSOP_TREEWIDTH_ORDER_MIN_FILL,
-                                             target_mode, scalar, &scalar_amp, NULL, NULL, &error) &&
+                                             target_mode, scalar, &scalar_amp, NULL, NULL,
+                                             &error) &&
         qsop_solve_treewidth_single_mode(q, MAX_VARS + 1U, QSOP_TREEWIDTH_ORDER_MIN_FILL,
                                          target_mode, &wide_amp, NULL, NULL, &error);
     if (!ok) {
@@ -289,13 +290,11 @@ int main(void) {
         stats.treewidth_pool_retained_bytes > UINT64_C(512) * UINT64_C(1024) * UINT64_C(1024) ||
         stats.treewidth_peak_live_bytes < 2U * stats.treewidth_largest_allocation_bytes) {
       fprintf(stderr,
-              "trial %" PRIu32 ": invalid bucket/accounting stats scope=%" PRIu64
-              " visits=%" PRIu64 " allocs=%" PRIu64 " peak=%" PRIu64 " retained=%" PRIu64
-              " largest=%" PRIu64 "\n",
+              "trial %" PRIu32 ": invalid bucket/accounting stats scope=%" PRIu64 " visits=%" PRIu64
+              " allocs=%" PRIu64 " peak=%" PRIu64 " retained=%" PRIu64 " largest=%" PRIu64 "\n",
               trial, stats.treewidth_factor_scope_tests, stats.treewidth_factor_bucket_visits,
               stats.treewidth_factor_allocations, stats.treewidth_peak_live_bytes,
-              stats.treewidth_pool_retained_bytes,
-              stats.treewidth_largest_allocation_bytes);
+              stats.treewidth_pool_retained_bytes, stats.treewidth_largest_allocation_bytes);
       qsop_free(q);
       return 1;
     }
@@ -321,9 +320,11 @@ int main(void) {
   }
 
   /* A join only vectorizes once a block reaches the kernel's lane count, which needs a bag well
-   * past the lane width. Without this the run above could pass entirely on the scalar recurrence. */
+   * past the lane width. Without this the run above could pass entirely on the scalar recurrence.
+   */
   if (trials < 100U || widest_bag < 4096U) {
-    fprintf(stderr, "generator too tame: %" PRIu32 " trials, widest bag table %" PRIu64 " entries\n",
+    fprintf(stderr,
+            "generator too tame: %" PRIu32 " trials, widest bag table %" PRIu64 " entries\n",
             trials, widest_bag);
     return 1;
   }

@@ -292,10 +292,10 @@ typedef struct qsop_rankwidth_decomposition_options {
   qsop_rankwidth_best_search_t best_search;
   bool even_target_mode;
   uint64_t memory_budget_bytes;
-  uint32_t oum_k; /* Zero searches k = 1, 2, ... */
+  uint32_t oum_k;     /* Zero searches k = 1, 2, ... */
   uint32_t oum_max_k; /* Inclusive search limit. Zero leaves the search uncapped. */
   struct qsop_solve_trace *oum_trace;
-  bool oum_legacy_score; /* Use the count-table forecast for Oum. */
+  bool oum_legacy_score;   /* Use the count-table forecast for Oum. */
   uint32_t exact_max_vars; /* Per-component limit for exact. Zero selects 16. */
   uint32_t strassen_crossover;
   bool strassen_crossover_set; /* False uses the precision's default. True with zero uses cubic. */
@@ -581,8 +581,8 @@ typedef struct qsop_branch_solve_options {
   qsop_branch_policy_t policy;       /* all-zero fields take built-in defaults */
   /* Maximum stabilizer/QPF terms for the pre-width-probe terminal. Zero selects 4096. */
   uint64_t qpf_max_terms;
-  qsop_backend_stats_sink_t *sink;   /* NULL to disable JSONL sink */
-  qsop_solve_trace_t *trace;         /* NULL to disable tracing */
+  qsop_backend_stats_sink_t *sink; /* NULL to disable JSONL sink */
+  qsop_solve_trace_t *trace;       /* NULL to disable tracing */
 } qsop_branch_solve_options_t;
 
 bool qsop_solve_branch(const qsop_instance_t *qsop, uint32_t max_vars,

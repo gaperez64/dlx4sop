@@ -32,8 +32,8 @@ static void *generate_left_deep(void *opaque) {
   };
   qsop_rankwidth_decomposition_t *decomposition = NULL;
   qsop_error_t error = {0};
-  result->ok = qsop_rankwidth_decomposition_generate(
-      &qsop, QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP, &decomposition, &error);
+  result->ok = qsop_rankwidth_decomposition_generate(&qsop, QSOP_RANKWIDTH_GENERATOR_LEFT_DEEP,
+                                                     &decomposition, &error);
   if (!result->ok) {
     snprintf(result->error, sizeof(result->error), "%s", error.message);
   }
@@ -278,7 +278,8 @@ static bool test_exact_work_budget(void) {
   for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
     qsop_work_budget_t work = {.left = limits[i]};
     qsop_error_t error = {0};
-    qsop_rankwidth_decomposition_t *tree = rw_generate_exact(&qsop, n, 0, NULL, NULL, &work, &error);
+    qsop_rankwidth_decomposition_t *tree =
+        rw_generate_exact(&qsop, n, 0, NULL, NULL, &work, &error);
     const bool passed =
         tree == NULL && work.exhausted && work.left < 3U && error.message[0] == '\0';
     qsop_rankwidth_decomposition_free(tree);
@@ -288,14 +289,16 @@ static bool test_exact_work_budget(void) {
     }
   }
   const qsop_rankwidth_decomposition_options_t options = {.exact_max_vars = n};
-  const rw_decomposition_score_t incumbent = {.cutrank_width = 1U, .single_predicted_ns = 10000000U};
+  const rw_decomposition_score_t incumbent = {.cutrank_width = 1U,
+                                              .single_predicted_ns = 10000000U};
   rw_best_plan_t plan = {.left_ns = 4096U};
   rw_best_trial_t trial;
   size_t next = 0;
-  const bool admitted = rw_decomposition_best_next(&qsop, &options, incumbent, &next, &plan, &trial);
+  const bool admitted =
+      rw_decomposition_best_next(&qsop, &options, incumbent, &next, &plan, &trial);
   rw_exact_graph_free(trial.exact);
-  if (admitted ||
-      plan.candidates != 0U || plan.estimated_ns == 0U || plan.left_ns + plan.estimated_ns != 4096U) {
+  if (admitted || plan.candidates != 0U || plan.estimated_ns == 0U ||
+      plan.left_ns + plan.estimated_ns != 4096U) {
     fprintf(stderr, "expected the refused K16 exact preflight to debit the work budget\n");
     return false;
   }
@@ -444,7 +447,7 @@ static bool test_best_preparation_budget(void) {
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
     const qsop_instance_t qsop = {.r = 8, .nvars = cases[i].n};
     const rw_best_trial_t trial = {.generator = cases[i].generator,
-                                    .estimate_ns = cases[i].limit_ns};
+                                   .estimate_ns = cases[i].limit_ns};
     rw_best_plan_t plan = {.left_ns = cases[i].limit_ns};
     rw_decomposition_score_t score = {0};
     qsop_error_t error = {0};

@@ -14,8 +14,8 @@ static int expect_counts(const char *name, uint32_t r, const uint64_t *actual,
                          const uint64_t *expected) {
   for (uint32_t i = 0; i < r; i++) {
     if (actual[i] != expected[i]) {
-      fprintf(stderr, "%s: residue %" PRIu32 " expected %" PRIu64 " got %" PRIu64 "\n", name,
-              i, expected[i], actual[i]);
+      fprintf(stderr, "%s: residue %" PRIu32 " expected %" PRIu64 " got %" PRIu64 "\n", name, i,
+              expected[i], actual[i]);
       return 1;
     }
   }
@@ -143,8 +143,7 @@ static int test_fourier_helpers(void) {
     fprintf(stderr, "fourier_find_order_root failed: %s\n", error.message);
     return 1;
   }
-  if (qsop_mod_pow_u64(root, r, prime) != 1 ||
-      qsop_mod_pow_u64(root, r / 2U, prime) == 1) {
+  if (qsop_mod_pow_u64(root, r, prime) != 1 || qsop_mod_pow_u64(root, r / 2U, prime) == 1) {
     fprintf(stderr, "fourier root does not have exact order %" PRIu32 "\n", r);
     return 1;
   }
@@ -162,8 +161,8 @@ static int test_fourier_helpers(void) {
     for (uint32_t residue = 0; residue < r; residue++) {
       const uint64_t expected = qsop_mod_pow_u64(root, ((uint64_t)mode * residue) % r, prime);
       if (powers[(size_t)mode * r + residue] != expected) {
-        fprintf(stderr, "fourier power mismatch at mode %" PRIu32 " residue %" PRIu32 "\n",
-                mode, residue);
+        fprintf(stderr, "fourier power mismatch at mode %" PRIu32 " residue %" PRIu32 "\n", mode,
+                residue);
         free(powers);
         free(inv_powers);
         return 1;
@@ -184,8 +183,8 @@ static int test_fourier_helpers(void) {
   for (uint32_t residue = 0; residue < r; residue++) {
     const uint64_t expected = residue == 3 ? 2 : (residue == 5 ? 1 : 0);
     if (counts[residue] != expected) {
-      fprintf(stderr, "fourier inverse mismatch at residue %" PRIu32 ": got %" PRIu64 "\n",
-              residue, counts[residue]);
+      fprintf(stderr, "fourier inverse mismatch at residue %" PRIu32 ": got %" PRIu64 "\n", residue,
+              counts[residue]);
       free(powers);
       free(inv_powers);
       return 1;

@@ -21,23 +21,22 @@ static bool solve_complete_single(const qsop_instance_t *q,
  * so branch_try_root_treewidth_fast_path returns immediately with root_handled=false,
  * which lets the main branch_solve_counts_once path run on every test call. */
 static qsop_instance_t make_tiny(void) {
-  static uint64_t unary[]  = {1, 2, 5};
+  static uint64_t unary[] = {1, 2, 5};
   static uint32_t edge_u[] = {0, 1};
   static uint32_t edge_v[] = {1, 2};
   return (qsop_instance_t){
-      .r        = 8,
-      .nvars    = 3,
-      .norm_h   = 4,
+      .r = 8,
+      .nvars = 3,
+      .norm_h = 4,
       .constant = 7,
-      .unary    = unary,
-      .nedges   = 2,
-      .edge_u   = edge_u,
-      .edge_v   = edge_v,
+      .unary = unary,
+      .nedges = 2,
+      .edge_u = edge_u,
+      .edge_v = edge_v,
   };
 }
 
-static qsop_instance_t make_k10_10(uint64_t unary[20], uint32_t edge_u[100],
-                                   uint32_t edge_v[100]) {
+static qsop_instance_t make_k10_10(uint64_t unary[20], uint32_t edge_u[100], uint32_t edge_v[100]) {
   for (uint32_t i = 0; i < 20; ++i) {
     unary[i] = 0;
   }
@@ -50,25 +49,24 @@ static qsop_instance_t make_k10_10(uint64_t unary[20], uint32_t edge_u[100],
     }
   }
   return (qsop_instance_t){
-      .r        = 8,
-      .nvars    = 20,
-      .norm_h   = 0,
+      .r = 8,
+      .nvars = 20,
+      .norm_h = 0,
       .constant = 0,
-      .unary    = unary,
-      .nedges   = 100,
-      .edge_u   = edge_u,
-      .edge_v   = edge_v,
+      .unary = unary,
+      .nedges = 100,
+      .edge_u = edge_u,
+      .edge_v = edge_v,
   };
 }
 
 /* qsop_solve_branch with NULL options — zero-init defaults (split, auto, count-table). */
 static int test_null_options(void) {
   qsop_instance_t inst = make_tiny();
-  qsop_result_t  *res  = NULL;
-  qsop_error_t    err  = {0};
+  qsop_result_t *res = NULL;
+  qsop_error_t err = {0};
   if (!qsop_solve_branch(&inst, 64, NULL, &res, NULL, &err)) {
-    fprintf(stderr, "FAIL null_options: %s\n",
-            err.message[0] ? err.message : "(no message)");
+    fprintf(stderr, "FAIL null_options: %s\n", err.message[0] ? err.message : "(no message)");
     return 1;
   }
   qsop_result_free(res);
@@ -78,13 +76,12 @@ static int test_null_options(void) {
 
 /* qsop_solve_branch with explicit stats. */
 static int test_with_stats(void) {
-  qsop_instance_t    inst  = make_tiny();
-  qsop_result_t     *res   = NULL;
+  qsop_instance_t inst = make_tiny();
+  qsop_result_t *res = NULL;
   qsop_solve_stats_t stats = {0};
-  qsop_error_t       err   = {0};
+  qsop_error_t err = {0};
   if (!qsop_solve_branch(&inst, 64, NULL, &res, &stats, &err)) {
-    fprintf(stderr, "FAIL with_stats: %s\n",
-            err.message[0] ? err.message : "(no message)");
+    fprintf(stderr, "FAIL with_stats: %s\n", err.message[0] ? err.message : "(no message)");
     return 1;
   }
   qsop_result_free(res);
@@ -95,17 +92,16 @@ static int test_with_stats(void) {
 /* qsop_solve_branch with rw_source=none (no rankwidth delegation). */
 static int test_rw_source_none(void) {
   qsop_instance_t inst = make_tiny();
-  qsop_result_t  *res  = NULL;
-  qsop_error_t    err  = {0};
+  qsop_result_t *res = NULL;
+  qsop_error_t err = {0};
   if (!qsop_solve_branch(&inst, 64,
                          &(qsop_branch_solve_options_t){
                              .heuristic = QSOP_BRANCH_HEURISTIC_SPLIT,
                              .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
-                             .mode      = QSOP_SOLVE_MODE_COUNT_TABLE,
+                             .mode = QSOP_SOLVE_MODE_COUNT_TABLE,
                          },
                          &res, NULL, &err)) {
-    fprintf(stderr, "FAIL rw_source_none: %s\n",
-            err.message[0] ? err.message : "(no message)");
+    fprintf(stderr, "FAIL rw_source_none: %s\n", err.message[0] ? err.message : "(no message)");
     return 1;
   }
   qsop_result_free(res);
@@ -118,15 +114,15 @@ static int test_rw_source_none_treewidth_delegate(void) {
   uint64_t unary[20];
   uint32_t edge_u[100];
   uint32_t edge_v[100];
-  qsop_instance_t    inst  = make_k10_10(unary, edge_u, edge_v);
-  qsop_result_t     *res   = NULL;
+  qsop_instance_t inst = make_k10_10(unary, edge_u, edge_v);
+  qsop_result_t *res = NULL;
   qsop_solve_stats_t stats = {0};
-  qsop_error_t       err   = {0};
+  qsop_error_t err = {0};
   if (!qsop_solve_branch(&inst, 64,
                          &(qsop_branch_solve_options_t){
                              .heuristic = QSOP_BRANCH_HEURISTIC_SPLIT,
                              .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
-                             .mode      = QSOP_SOLVE_MODE_COUNT_TABLE,
+                             .mode = QSOP_SOLVE_MODE_COUNT_TABLE,
                          },
                          &res, &stats, &err)) {
     fprintf(stderr, "FAIL rw_source_none_treewidth_delegate: %s\n",
@@ -136,10 +132,10 @@ static int test_rw_source_none_treewidth_delegate(void) {
   if (stats.treewidth_delegations != 1 || stats.rankwidth_delegations != 0 ||
       stats.branch_fallthroughs != 0 || stats.max_residual_vars != 20) {
     fprintf(stderr,
-            "FAIL rw_source_none_treewidth_delegate: tw=%" PRIu64
-            " rw=%" PRIu64 " fallthrough=%" PRIu64 " max_vars=%" PRIu32 "\n",
-            stats.treewidth_delegations, stats.rankwidth_delegations,
-            stats.branch_fallthroughs, stats.max_residual_vars);
+            "FAIL rw_source_none_treewidth_delegate: tw=%" PRIu64 " rw=%" PRIu64
+            " fallthrough=%" PRIu64 " max_vars=%" PRIu32 "\n",
+            stats.treewidth_delegations, stats.rankwidth_delegations, stats.branch_fallthroughs,
+            stats.max_residual_vars);
     qsop_result_free(res);
     return 1;
   }
@@ -151,7 +147,7 @@ static int test_rw_source_none_treewidth_delegate(void) {
 /* Error path: out == NULL must be rejected. */
 static int test_null_out_rejected(void) {
   qsop_instance_t inst = make_tiny();
-  qsop_error_t    err  = {0};
+  qsop_error_t err = {0};
   if (qsop_solve_branch(&inst, 64, NULL, NULL, NULL, &err)) {
     fprintf(stderr, "FAIL null_out_rejected: expected false\n");
     return 1;
@@ -163,8 +159,8 @@ static int test_null_out_rejected(void) {
 /* Error path: nvars > max_vars must be rejected. */
 static int test_nvars_exceeds_max(void) {
   qsop_instance_t inst = make_tiny(); /* nvars = 3 */
-  qsop_result_t  *res  = NULL;
-  qsop_error_t    err  = {0};
+  qsop_result_t *res = NULL;
+  qsop_error_t err = {0};
   if (qsop_solve_branch(&inst, 2, NULL, &res, NULL, &err)) {
     fprintf(stderr, "FAIL nvars_exceeds_max: expected false\n");
     return 1;
@@ -176,7 +172,7 @@ static int test_nvars_exceeds_max(void) {
 /* Error path: null out with explicit options. */
 static int test_null_out_with_options(void) {
   qsop_instance_t inst = make_tiny();
-  qsop_error_t    err  = {0};
+  qsop_error_t err = {0};
   if (qsop_solve_branch(&inst, 64,
                         &(qsop_branch_solve_options_t){
                             .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
@@ -192,7 +188,7 @@ static int test_null_out_with_options(void) {
 /* Error path: qsop == NULL must be rejected after the result pointer is validated. */
 static int test_null_qsop_rejected(void) {
   qsop_result_t *res = NULL;
-  qsop_error_t   err = {0};
+  qsop_error_t err = {0};
   if (qsop_solve_branch(NULL, 64, NULL, &res, NULL, &err)) {
     fprintf(stderr, "FAIL null_qsop_rejected: expected false\n");
     qsop_result_free(res);
@@ -205,8 +201,8 @@ static int test_null_qsop_rejected(void) {
 /* Error path: unsupported residual solve modes must be rejected before search starts. */
 static int test_unsupported_mode_rejected(void) {
   qsop_instance_t inst = make_tiny();
-  qsop_result_t  *res  = NULL;
-  qsop_error_t    err  = {0};
+  qsop_result_t *res = NULL;
+  qsop_error_t err = {0};
   if (qsop_solve_branch(&inst, 64,
                         &(qsop_branch_solve_options_t){
                             .mode = (qsop_solve_mode_t)99,
@@ -239,7 +235,8 @@ static int solve_single_k10(uint64_t dp_work_budget, qsop_amplitude_t *amp,
           .max_fallback_vars = 64,
           .rankwidth_delegate_max_width = 1, /* rw_source defaults to none; keep rankwidth out */
           .treewidth_delegate_max_dp_work = dp_work_budget,
-          .policy.qpf_disabled = true, /* isolate the treewidth gate: K10,10 is otherwise QPF's niche */
+          .policy.qpf_disabled =
+              true, /* isolate the treewidth gate: K10,10 is otherwise QPF's niche */
       },
       amp, stats, &err);
 }
@@ -255,14 +252,13 @@ static int test_single_mode_qpf_cost_axis(void) {
   qsop_amplitude_t qpf_amp = {0};
   qsop_solve_stats_t qpf_stats = {0};
   qsop_error_t error = {0};
-  if (!qsop_solve_branch_single_mode(
-          inst, 64U, 1U,
-          &(qsop_branch_single_mode_options_t){
-              .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
-              .fallback = QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY,
-              .treewidth_delegate_max_memory_mib = 64U,
-          },
-          &qpf_amp, &qpf_stats, &error)) {
+  if (!qsop_solve_branch_single_mode(inst, 64U, 1U,
+                                     &(qsop_branch_single_mode_options_t){
+                                         .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
+                                         .fallback = QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY,
+                                         .treewidth_delegate_max_memory_mib = 64U,
+                                     },
+                                     &qpf_amp, &qpf_stats, &error)) {
     fprintf(stderr, "FAIL single_mode_qpf_cost_axis: QPF solve failed: %s\n", error.message);
     qsop_free(inst);
     return 1;
@@ -270,25 +266,24 @@ static int test_single_mode_qpf_cost_axis(void) {
   if (qpf_stats.qpf_decompositions == 0U || qpf_stats.qpf_max_terms == 0U ||
       qpf_stats.treewidth_delegations != 0U || qpf_stats.rankwidth_delegations != 0U) {
     fprintf(stderr,
-            "FAIL single_mode_qpf_cost_axis: qpf=%" PRIu64 " max_terms=%" PRIu64
-            " tw=%" PRIu64 " rw=%" PRIu64 "\n",
-            qpf_stats.qpf_decompositions, qpf_stats.qpf_max_terms,
-            qpf_stats.treewidth_delegations, qpf_stats.rankwidth_delegations);
+            "FAIL single_mode_qpf_cost_axis: qpf=%" PRIu64 " max_terms=%" PRIu64 " tw=%" PRIu64
+            " rw=%" PRIu64 "\n",
+            qpf_stats.qpf_decompositions, qpf_stats.qpf_max_terms, qpf_stats.treewidth_delegations,
+            qpf_stats.rankwidth_delegations);
     qsop_free(inst);
     return 1;
   }
 
   qsop_amplitude_t treewidth_amp = {0};
   qsop_solve_stats_t treewidth_stats = {0};
-  if (!solve_complete_single(
-          inst,
-          &(qsop_branch_single_mode_options_t){
-              .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
-              .fallback = QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY,
-              .treewidth_delegate_max_dp_work = UINT64_MAX,
-              .treewidth_delegate_max_memory_mib = 64U,
-          },
-          &treewidth_amp, &treewidth_stats, &error)) {
+  if (!solve_complete_single(inst,
+                             &(qsop_branch_single_mode_options_t){
+                                 .rw_source = QSOP_BRANCH_RW_SOURCE_NONE,
+                                 .fallback = QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY,
+                                 .treewidth_delegate_max_dp_work = UINT64_MAX,
+                                 .treewidth_delegate_max_memory_mib = 64U,
+                             },
+                             &treewidth_amp, &treewidth_stats, &error)) {
     fprintf(stderr, "FAIL single_mode_qpf_cost_axis: treewidth reference failed\n");
     qsop_free(inst);
     return 1;
@@ -310,8 +305,8 @@ static int test_single_mode_qpf_cost_axis(void) {
 }
 
 static int test_single_mode_dp_work_gate(void) {
-  qsop_amplitude_t   amp_wide = {0};
-  qsop_solve_stats_t wide     = {0};
+  qsop_amplitude_t amp_wide = {0};
+  qsop_solve_stats_t wide = {0};
   if (!solve_single_k10(UINT64_MAX, &amp_wide, &wide)) {
     fprintf(stderr, "FAIL single_mode_dp_work_gate: generous-budget solve failed\n");
     return 1;
@@ -324,8 +319,8 @@ static int test_single_mode_dp_work_gate(void) {
     return 1;
   }
 
-  qsop_amplitude_t   amp_tight = {0};
-  qsop_solve_stats_t tight     = {0};
+  qsop_amplitude_t amp_tight = {0};
+  qsop_solve_stats_t tight = {0};
   if (!solve_single_k10(1U, &amp_tight, &tight)) {
     fprintf(stderr, "FAIL single_mode_dp_work_gate: tight-budget solve failed\n");
     return 1;
@@ -365,7 +360,8 @@ static int test_single_mode_memory_gate(void) {
       .max_fallback_vars = 64U,
       .treewidth_delegate_max_dp_work = UINT64_MAX,
       .treewidth_delegate_max_memory_mib = 64U, /* >= 2 MiB forecast */
-      .policy.qpf_disabled = true, /* isolate the treewidth memory gate: K15 is otherwise QPF's niche */
+      .policy.qpf_disabled =
+          true, /* isolate the treewidth memory gate: K15 is otherwise QPF's niche */
   };
   qsop_amplitude_t amp_wide = {0};
   qsop_solve_stats_t wide = {0};
@@ -428,8 +424,8 @@ static int test_single_mode_memory_gate(void) {
 
 static int expect_treewidth_preference(const char *name, uint32_t prefix_cut_rank, uint32_t nvars,
                                        uint64_t dp_work, bool expected) {
-  const bool actual = qsop_branch_single_treewidth_clearly_preferred(
-      prefix_cut_rank, nvars, dp_work, NULL);
+  const bool actual =
+      qsop_branch_single_treewidth_clearly_preferred(prefix_cut_rank, nvars, dp_work, NULL);
   if (actual != expected) {
     fprintf(stderr,
             "FAIL policy_%s: prefix=%" PRIu32 " nvars=%" PRIu32 " dp_work=%" PRIu64
@@ -445,14 +441,13 @@ static int expect_treewidth_preference(const char *name, uint32_t prefix_cut_ran
  * intentionally only a zero/nonzero signal here: the InferQ graph's natural order has rank 21,
  * but the generated decomposition has width 10. Conversely, the two huge Shor graphs remain cheap
  * enough for treewidth that the O(n^2 * words) probe cost excludes rankwidth even at best-case
- * generated width one. The complete-bipartite win and cheap treewidth cases pin the old boundaries. */
+ * generated width one. The complete-bipartite win and cheap treewidth cases pin the old boundaries.
+ */
 static int test_rankwidth_preprobe_policy(void) {
   int failures = 0;
   failures += expect_treewidth_preference("inferq_472592", 21U, 123U, UINT64_C(4206906), false);
-  failures +=
-      expect_treewidth_preference("shor_15_4", 11U, 23768U, UINT64_C(53768770), true);
-  failures +=
-      expect_treewidth_preference("shor_9_4", 11U, 25992U, UINT64_C(99438302), true);
+  failures += expect_treewidth_preference("shor_15_4", 11U, 23768U, UINT64_C(53768770), true);
+  failures += expect_treewidth_preference("shor_9_4", 11U, 25992U, UINT64_C(99438302), true);
   failures += expect_treewidth_preference("k12_12", 1U, 24U, UINT64_C(106494), false);
   failures += expect_treewidth_preference("path32", 1U, 32U, UINT64_C(126), true);
   failures += expect_treewidth_preference("grid6", 6U, 36U, UINT64_C(1374), true);
@@ -547,11 +542,10 @@ static int test_materialized_cutset(void) {
         got_stats.branch_materialized_degree2_merges == 0U ||
         got_stats.branch_max_cutset_depth != 1U) {
       fprintf(stderr,
-              "FAIL materialized_cutset result/counters: nodes=%" PRIu64
-              " lookaheads=%" PRIu64 " merges=%" PRIu64 " depth=%" PRIu32 "\n",
+              "FAIL materialized_cutset result/counters: nodes=%" PRIu64 " lookaheads=%" PRIu64
+              " merges=%" PRIu64 " depth=%" PRIu32 "\n",
               got_stats.branch_conditioning_nodes, got_stats.branch_conditioning_lookaheads,
-              got_stats.branch_materialized_degree2_merges,
-              got_stats.branch_max_cutset_depth);
+              got_stats.branch_materialized_degree2_merges, got_stats.branch_max_cutset_depth);
       failures++;
     }
   }
@@ -653,9 +647,8 @@ static int test_cutset_differential(void) {
     const long double cr = ldexpl(cutset.re, cutset.scale_exp2);
     const long double ci = ldexpl(cutset.im, cutset.scale_exp2);
     if (fabsl(rr - cr) > 1e-8L || fabsl(ri - ci) > 1e-8L) {
-      fprintf(stderr,
-              "FAIL cutset differential trial %" PRIu32 ": (%Lg,%Lg) != (%Lg,%Lg)\n",
-              trial, rr, ri, cr, ci);
+      fprintf(stderr, "FAIL cutset differential trial %" PRIu32 ": (%Lg,%Lg) != (%Lg,%Lg)\n", trial,
+              rr, ri, cr, ci);
       qsop_free(q);
       return 1;
     }

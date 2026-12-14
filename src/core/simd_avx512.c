@@ -118,8 +118,9 @@ static void simd_avx512_complex_mul_assign_f64(double *restrict out_re, double *
 }
 
 static void simd_avx512_complex_scale_f64(double *restrict out_re, double *restrict out_im,
-                                          const double *restrict in_re, const double *restrict in_im,
-                                          double scale_re, double scale_im, size_t n) {
+                                          const double *restrict in_re,
+                                          const double *restrict in_im, double scale_re,
+                                          double scale_im, size_t n) {
   const __m512d sre = _mm512_set1_pd(scale_re);
   const __m512d sim = _mm512_set1_pd(scale_im);
   size_t i = 0;

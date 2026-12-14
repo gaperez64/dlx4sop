@@ -1,10 +1,10 @@
+#include "../core/qsop_internal.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/min_fill.h"
 #include "dlx4sop/qsop_solve.h"
 #include "dlx4sop/residue.h"
 #include "dlx4sop/simd.h"
 #include "trace.h"
-#include "../core/qsop_internal.h"
 
 #include <assert.h>
 #include <float.h>
@@ -176,7 +176,6 @@ typedef struct tw_complex64_context {
   qsop_solve_trace_t *trace;
   tw_pool_t pool;
 } tw_complex64_context_t;
-
 
 /* Count-table / all-modes-Fourier paths below allocate O(r) or O(r^2) structures per bag, so
  * their entry points refuse a modulus that would not fit uint32_t rather than silently
@@ -1350,7 +1349,8 @@ static bool append_unary_factor_complex(const qsop_instance_t *qsop, uint32_t va
   }
   factor.re[0] = 1.0L;
   factor.im[0] = 0.0L;
-  qsop_root_of_unity_l(qsop->r, target_mode, qsop->unary[var] % qsop->r, &factor.re[1], &factor.im[1]);
+  qsop_root_of_unity_l(qsop->r, target_mode, qsop->unary[var] % qsop->r, &factor.re[1],
+                       &factor.im[1]);
   factor.bound = tw_phase_bound(qsop->r, target_mode, qsop->unary[var] % qsop->r, factor.re[1],
                                 factor.im[1], LDBL_EPSILON);
   if (!factor_complex_list_push_take(list, &factor, error)) {
@@ -1633,8 +1633,7 @@ static void tw_pool_give(tw_pool_t *pool, uint32_t arity, double *buffer) {
     pool->active_bytes -= bytes;
   }
   if (pool != NULL && arity < TW_POOL_BUCKETS && pool->counts[arity] < TW_POOL_DEPTH &&
-      bytes <= TW_POOL_BUDGET_BYTES / 2U &&
-      pool->retained_bytes <= TW_POOL_BUDGET_BYTES - bytes) {
+      bytes <= TW_POOL_BUDGET_BYTES / 2U && pool->retained_bytes <= TW_POOL_BUDGET_BYTES - bytes) {
     pool->slots[arity][pool->counts[arity]++] = buffer;
     qsop_add_saturating_u64(&pool->retained_bytes, bytes);
     if (pool->stats != NULL && pool->retained_bytes > pool->stats->treewidth_pool_retained_bytes) {
@@ -1840,7 +1839,8 @@ static void tw_projection_build(tw_projection_t *p, const uint32_t *positions, u
  * turns on and every lower bit down to log_block turns off, exactly as in a binary counter. The
  * result is a signed delta held in a size_t, so a base that decreases relies on unsigned wraparound
  * -- which is well defined, and exact, since the true base never leaves range. */
-static inline size_t tw_projection_step(const tw_projection_t *p, uint32_t pos, uint32_t log_block) {
+static inline size_t tw_projection_step(const tw_projection_t *p, uint32_t pos,
+                                        uint32_t log_block) {
   return p->proj[pos] - (p->pref[pos] - p->pref[log_block]);
 }
 
@@ -1979,16 +1979,15 @@ static bool factor_multiply_complex64(const tw_factor_complex64_t *left,
   free(right_positions);
   if (ctx->stats != NULL) {
     ctx->stats->treewidth_factor_multiplications++;
-    qsop_add_saturating_u64(&ctx->stats->treewidth_numeric_join_ns,
-                            qsop_trace_elapsed_ns(start));
+    qsop_add_saturating_u64(&ctx->stats->treewidth_numeric_join_ns, qsop_trace_elapsed_ns(start));
     qsop_add_saturating_u64(&ctx->stats->simd_vectorized_ops, vectorized);
     qsop_add_saturating_u64(&ctx->stats->simd_scalar_fallback_ops, scalar);
     qsop_add_saturating_u64(&ctx->stats->join_pairs, (uint64_t)out->assignments);
   }
   out->bound.error = tw_product_error(left->bound, right->bound, DBL_EPSILON, DBL_TRUE_MIN);
   note_complex64_factor_table(ctx, out);
-  qsop_trace_emit_elapsed(ctx->trace, "treewidth.single_mode_multiply_f64", arity,
-                          out->assignments, start);
+  qsop_trace_emit_elapsed(ctx->trace, "treewidth.single_mode_multiply_f64", arity, out->assignments,
+                          start);
   return true;
 }
 
@@ -2021,8 +2020,7 @@ static bool factor_sum_out_complex64(tw_factor_complex64_t *factor, uint32_t var
   factor->bound.error = tw_sum_error(factor->bound, DBL_EPSILON, DBL_TRUE_MIN);
   note_complex64_factor_table(ctx, factor);
   if (ctx->stats != NULL) {
-    qsop_add_saturating_u64(&ctx->stats->treewidth_sum_out_ns,
-                            qsop_trace_elapsed_ns(start));
+    qsop_add_saturating_u64(&ctx->stats->treewidth_sum_out_ns, qsop_trace_elapsed_ns(start));
   }
   qsop_trace_emit_elapsed(ctx->trace, "treewidth.single_mode_sum_out_f64", factor->arity,
                           factor->assignments, start);
@@ -2110,7 +2108,7 @@ static bool append_unary_factor_complex64(const qsop_instance_t *qsop, uint32_t 
   factor.re[0] = 1.0;
   factor.im[0] = 0.0;
   qsop_root_of_unity_f64(qsop->r, target_mode, qsop->unary[var] % qsop->r, &factor.re[1],
-                       &factor.im[1]);
+                         &factor.im[1]);
   factor.bound = tw_phase_bound(qsop->r, target_mode, qsop->unary[var] % qsop->r, factor.re[1],
                                 factor.im[1], DBL_EPSILON);
   if (!factor_complex64_list_push_take(list, &factor, error)) {
@@ -2159,8 +2157,7 @@ static bool append_edge_factor_complex64(const qsop_instance_t *qsop, uint32_t e
  * vectorized before this. */
 static bool build_initial_factors_complex64(const qsop_instance_t *qsop, const uint32_t *relabel,
                                             uint32_t target_mode, tw_pool_t *pool,
-                                            tw_factor_complex64_list_t *list,
-                                            qsop_error_t *error) {
+                                            tw_factor_complex64_list_t *list, qsop_error_t *error) {
   for (uint32_t v = 0; v < qsop->nvars; v++) {
     if (!append_unary_factor_complex64(qsop, v, relabel, target_mode, pool, list, error)) {
       return false;
@@ -2213,13 +2210,11 @@ static bool schedule_initial_factors_complex64(tw_factor_complex64_list_t *initi
 }
 
 static bool eliminate_variable_bucket_complex64(tw_factor_complex64_list_t *buckets,
-                                                tw_factor_complex64_list_t *scalars,
-                                                uint32_t var, tw_complex64_context_t *ctx,
-                                                qsop_error_t *error) {
+                                                tw_factor_complex64_list_t *scalars, uint32_t var,
+                                                tw_complex64_context_t *ctx, qsop_error_t *error) {
   tw_factor_complex64_list_t *bucket = &buckets[var];
   const uint64_t elimination_start = ctx->stats != NULL ? qsop_trace_now_ns() : 0U;
-  const uint64_t joins_before =
-      ctx->stats != NULL ? ctx->stats->treewidth_numeric_join_ns : 0U;
+  const uint64_t joins_before = ctx->stats != NULL ? ctx->stats->treewidth_numeric_join_ns : 0U;
   const uint64_t sum_out_before = ctx->stats != NULL ? ctx->stats->treewidth_sum_out_ns : 0U;
   if (ctx->stats != NULL) {
     qsop_add_saturating_u64(&ctx->stats->treewidth_factor_bucket_visits, (uint64_t)bucket->len);
@@ -2677,7 +2672,8 @@ static bool solve_treewidth_single_mode_once(const qsop_instance_t *qsop, uint32
   if (final.arity != 0) {
     factor_complex_list_free(&factors);
     factor_complex_free(&final);
-    qsop_set_error(error, "internal error: treewidth single-mode solve left an uneliminated factor");
+    qsop_set_error(error,
+                   "internal error: treewidth single-mode solve left an uneliminated factor");
     return false;
   }
 
@@ -2780,8 +2776,7 @@ static bool solve_treewidth_single_mode_once_f64(
   free(relabel);
   factor_complex64_list_free(&initial);
   qsop_trace_emit_elapsed(trace, "treewidth.single_mode_initial_factors_f64", 0,
-                          (uint64_t)qsop->nvars + qsop->nedges,
-                          factors_start);
+                          (uint64_t)qsop->nvars + qsop->nedges, factors_start);
 
   for (uint32_t pos = 0; pos < qsop->nvars; pos++) {
     if (!eliminate_variable_bucket_complex64(buckets, &scalars, qsop->nvars - 1U - pos, &ctx,
@@ -2805,8 +2800,8 @@ static bool solve_treewidth_single_mode_once_f64(
     factor_complex64_list_free(&scalars);
     factor_complex64_free(&final);
     tw_pool_drain(&ctx.pool);
-    qsop_set_error(error,
-              "internal error: treewidth double single-mode solve left an uneliminated factor");
+    qsop_set_error(
+        error, "internal error: treewidth double single-mode solve left an uneliminated factor");
     return false;
   }
 
@@ -3270,7 +3265,8 @@ bool qsop_solve_treewidth_precomputed_order_single_mode(
   }
   *out = (qsop_amplitude_t){0};
   if (qsop == NULL || order == NULL) {
-    qsop_set_error(error, "internal error: null treewidth precomputed-order single-mode solve argument");
+    qsop_set_error(error,
+                   "internal error: null treewidth precomputed-order single-mode solve argument");
     return false;
   }
   if (qsop->r == 0) {
@@ -3304,8 +3300,9 @@ bool qsop_solve_treewidth_precomputed_order_single_mode_f64(
   }
   *out = (qsop_amplitude_t){0};
   if (qsop == NULL || order == NULL) {
-    qsop_set_error(error,
-              "internal error: null treewidth precomputed-order double single-mode solve argument");
+    qsop_set_error(
+        error,
+        "internal error: null treewidth precomputed-order double single-mode solve argument");
     return false;
   }
   if (qsop->r == 0) {
@@ -3334,7 +3331,8 @@ bool qsop_solve_treewidth_precomputed_order_count_mod_stats(
     uint64_t count_modulus, uint64_t *counts, qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
     qsop_error_t *error) {
   if (qsop == NULL || order == NULL || counts == NULL) {
-    qsop_set_error(error, "internal error: null treewidth precomputed-order modular solve argument");
+    qsop_set_error(error,
+                   "internal error: null treewidth precomputed-order modular solve argument");
     return false;
   }
   if (!treewidth_refuse_large_modulus(qsop, error)) {

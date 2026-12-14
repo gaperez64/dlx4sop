@@ -172,16 +172,17 @@ static void print_usage_mode(FILE *file, bool advanced) {
       {.title = "Tuning", .items = tuning, .nitems = sizeof(tuning) / sizeof(tuning[0])},
   };
   if (advanced) {
-    dlx4sop_cli_print_usage(file,
-                            "usage: sop-solve [--format amplitude|residue-vector|stats] "
-                            "[--backend branch|qpf|treewidth|rankwidth] [--solve-mode MODE] [PATH|-]",
-                            advanced_sections,
-                            sizeof(advanced_sections) / sizeof(advanced_sections[0]));
+    dlx4sop_cli_print_usage(
+        file,
+        "usage: sop-solve [--format amplitude|residue-vector|stats] "
+        "[--backend branch|qpf|treewidth|rankwidth] [--solve-mode MODE] [PATH|-]",
+        advanced_sections, sizeof(advanced_sections) / sizeof(advanced_sections[0]));
   } else {
-    dlx4sop_cli_print_usage(file,
-                            "usage: sop-solve [--format amplitude|residue-vector|stats] "
-                            "[--backend branch|qpf|treewidth|rankwidth] [--solve-mode MODE] [PATH|-]",
-                            short_sections, sizeof(short_sections) / sizeof(short_sections[0]));
+    dlx4sop_cli_print_usage(
+        file,
+        "usage: sop-solve [--format amplitude|residue-vector|stats] "
+        "[--backend branch|qpf|treewidth|rankwidth] [--solve-mode MODE] [PATH|-]",
+        short_sections, sizeof(short_sections) / sizeof(short_sections[0]));
   }
 }
 
@@ -951,9 +952,8 @@ static bool write_solver_stats(FILE *file, solve_backend_t backend, const qsop_s
     fprintf(file, "join_pairs: %" PRIu64 "\n", stats->join_pairs);
   }
 
-  if (backend == SOLVE_BACKEND_QPF || stats->qpf_decompositions != 0U ||
-      stats->qpf_terms != 0U || stats->qpf_rebuilds != 0U || stats->qpf_joins != 0U ||
-      stats->qpf_collapses != 0U) {
+  if (backend == SOLVE_BACKEND_QPF || stats->qpf_decompositions != 0U || stats->qpf_terms != 0U ||
+      stats->qpf_rebuilds != 0U || stats->qpf_joins != 0U || stats->qpf_collapses != 0U) {
     fprintf(file, "qpf_decompositions: %" PRIu64 "\n", stats->qpf_decompositions);
     fprintf(file, "qpf_terms: %" PRIu64 "\n", stats->qpf_terms);
     fprintf(file, "qpf_max_terms: %" PRIu64 "\n", stats->qpf_max_terms);
@@ -1447,7 +1447,7 @@ int main(int argc, char **argv) {
   qsop_rankwidth_fourier_kernel_t rw_fourier_kernel = QSOP_RANKWIDTH_FOURIER_KERNEL_AUTO;
   bool rw_fourier_kernel_set = false;
   uint64_t rw_materialize_join_max_pairs = 0; /* 0 = use built-in default */
-  uint64_t qpf_max_terms = 0; /* 0 = use built-in default */
+  uint64_t qpf_max_terms = 0;                 /* 0 = use built-in default */
   solve_output_format_t format = SOLVE_FORMAT_AMPLITUDE;
   solve_trace_format_t trace_format = SOLVE_TRACE_NONE;
 
@@ -1543,8 +1543,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       uint64_t mib;
-      if (!parse_u64_arg("--rankwidth-memory-budget-mib", argv[++i], &mib))
+      if (!parse_u64_arg("--rankwidth-memory-budget-mib", argv[++i], &mib)) {
         return 2;
+      }
       rw_memory_budget_bytes = mib * 1024ULL * 1024ULL;
       continue;
     }
@@ -1553,8 +1554,9 @@ int main(int argc, char **argv) {
         fputs("error: --rankwidth-memory-budget-bytes requires an integer value\n", stderr);
         return 2;
       }
-      if (!parse_u64_arg("--rankwidth-memory-budget-bytes", argv[++i], &rw_memory_budget_bytes))
+      if (!parse_u64_arg("--rankwidth-memory-budget-bytes", argv[++i], &rw_memory_budget_bytes)) {
         return 2;
+      }
       continue;
     }
     if (strcmp(argv[i], "--rankwidth-memory-policy") == 0) {
@@ -1601,8 +1603,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--rankwidth-materialize-join-max-pairs", argv[++i],
-                         &rw_materialize_join_max_pairs))
+                         &rw_materialize_join_max_pairs)) {
         return 2;
+      }
       continue;
     }
     if (strcmp(argv[i], "--rankwidth-strassen-crossover") == 0) {
@@ -1752,8 +1755,9 @@ int main(int argc, char **argv) {
         fputs("error: --branch-rw-min-speedup requires a value\n", stderr);
         return 2;
       }
-      if (!parse_double_arg("--branch-rw-min-speedup", argv[++i], &branch_policy.rw_min_speedup))
+      if (!parse_double_arg("--branch-rw-min-speedup", argv[++i], &branch_policy.rw_min_speedup)) {
         return 2;
+      }
       continue;
     }
     if (strcmp(argv[i], "--branch-rw-fixed-overhead-ns") == 0) {
@@ -1762,8 +1766,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-rw-fixed-overhead-ns", argv[++i],
-                         &branch_policy.rw_fixed_overhead_ns))
+                         &branch_policy.rw_fixed_overhead_ns)) {
         return 2;
+      }
       continue;
     }
     if (strcmp(argv[i], "--branch-tw-fixed-overhead-ns") == 0) {
@@ -1772,8 +1777,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-tw-fixed-overhead-ns", argv[++i],
-                         &branch_policy.tw_fixed_overhead_ns))
+                         &branch_policy.tw_fixed_overhead_ns)) {
         return 2;
+      }
       continue;
     }
     if (strcmp(argv[i], "--branch-rw-memory-penalty-ns") == 0) {
@@ -1782,8 +1788,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-rw-memory-penalty-ns", argv[++i],
-                         &branch_policy.rw_memory_penalty_ns))
+                         &branch_policy.rw_memory_penalty_ns)) {
         return 2;
+      }
       continue;
     }
     if (strcmp(argv[i], "--branch-single-propagate") == 0) {
@@ -1838,8 +1845,9 @@ int main(int argc, char **argv) {
         fputs("error: --branch-single-cutset-depth requires a value\n", stderr);
         return 2;
       }
-      if (!parse_u32_arg("--branch-single-cutset-depth", argv[++i], &branch_single_cutset_depth))
+      if (!parse_u32_arg("--branch-single-cutset-depth", argv[++i], &branch_single_cutset_depth)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1849,8 +1857,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u32_arg("--branch-single-lookahead-candidates", argv[++i],
-                         &branch_single_lookahead_candidates))
+                         &branch_single_lookahead_candidates)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1860,8 +1869,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-single-max-conditioning-nodes", argv[++i],
-                         &branch_single_max_conditioning_nodes))
+                         &branch_single_max_conditioning_nodes)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1871,8 +1881,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u32_arg("--branch-single-delegate-reprobe-interval", argv[++i],
-                         &branch_single_delegate_reprobe_interval))
+                         &branch_single_delegate_reprobe_interval)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1882,8 +1893,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u32_arg("--branch-single-max-stagnant-levels", argv[++i],
-                         &branch_single_max_stagnant_levels))
+                         &branch_single_max_stagnant_levels)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1917,8 +1929,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u32_arg("--branch-single-max-fallback-vars", argv[++i],
-                         &branch_single_max_fallback_vars))
+                         &branch_single_max_fallback_vars)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1928,8 +1941,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-single-delegate-max-dp-work", argv[++i],
-                         &branch_single_max_dp_work))
+                         &branch_single_max_dp_work)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1939,8 +1953,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-single-cutset-delegate-max-dp-work", argv[++i],
-                         &branch_single_cutset_max_dp_work))
+                         &branch_single_cutset_max_dp_work)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1950,8 +1965,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u32_arg("--branch-single-delegate-max-width", argv[++i],
-                         &branch_single_delegate_max_width))
+                         &branch_single_delegate_max_width)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1961,8 +1977,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-single-delegate-max-memory-mib", argv[++i],
-                         &branch_single_delegate_max_memory_mib))
+                         &branch_single_delegate_max_memory_mib)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1972,8 +1989,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-single-max-search-nodes", argv[++i],
-                         &branch_single_max_search_nodes))
+                         &branch_single_max_search_nodes)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1983,8 +2001,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u64_arg("--branch-single-cache-budget-mib", argv[++i],
-                         &branch_single_cache_budget_mib))
+                         &branch_single_cache_budget_mib)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -1994,8 +2013,9 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!parse_u32_arg("--branch-single-cache-min-vars", argv[++i],
-                         &branch_single_cache_min_vars))
+                         &branch_single_cache_min_vars)) {
         return 2;
+      }
       branch_single_option_set = true;
       continue;
     }
@@ -2071,8 +2091,7 @@ int main(int argc, char **argv) {
       rankwidth_decomposition_label = "explicit";
       continue;
     }
-    if (strcmp(argv[i], "--rankwidth-dump") == 0 ||
-        strcmp(argv[i], "--rankwidth-dump-only") == 0) {
+    if (strcmp(argv[i], "--rankwidth-dump") == 0 || strcmp(argv[i], "--rankwidth-dump-only") == 0) {
       if (i + 1 >= argc) {
         fprintf(stderr, "error: %s requires a path\n", argv[i]);
         return 2;
@@ -2118,7 +2137,8 @@ int main(int argc, char **argv) {
     if (strcmp(argv[i], "--rankwidth-oum-k") == 0 ||
         strcmp(argv[i], "--rankwidth-oum-max-k") == 0) {
       const char *flag = argv[i];
-      uint32_t *k = strcmp(flag, "--rankwidth-oum-k") == 0 ? &rankwidth_oum_k : &rankwidth_oum_max_k;
+      uint32_t *k =
+          strcmp(flag, "--rankwidth-oum-k") == 0 ? &rankwidth_oum_k : &rankwidth_oum_max_k;
       if (i + 1 >= argc || !parse_u32_arg(flag, argv[i + 1], k) || *k == 0) {
         fprintf(stderr, "error: %s requires a positive integer\n", flag);
         return 2;
@@ -2455,7 +2475,8 @@ int main(int argc, char **argv) {
   if (rw_strassen_crossover_set &&
       (backend != SOLVE_BACKEND_RANKWIDTH || (!single_fourier_mode && !rankwidth_auto))) {
     fputs("error: --rankwidth-strassen-crossover requires --backend rankwidth "
-          "and --solve-mode single-fourier\n", stderr);
+          "and --solve-mode single-fourier\n",
+          stderr);
     return 2;
   }
   if (single_mode_precision_set && !branch_single_precision_set) {
@@ -2665,8 +2686,9 @@ int main(int argc, char **argv) {
           single_mode_precision == SINGLE_MODE_PRECISION_LONG_DOUBLE
               ? QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE
               : QSOP_RANKWIDTH_SINGLE_PRECISION_F64;
-      const uint32_t crossover = rw_strassen_crossover_set ? rw_strassen_crossover
-                                                          : rw_strassen_default_crossover(precision);
+      const uint32_t crossover = rw_strassen_crossover_set
+                                     ? rw_strassen_crossover
+                                     : rw_strassen_default_crossover(precision);
       const uint64_t decomposition_start = qsop_trace_begin(trace_ptr);
       if (rankwidth_decomposition_path != NULL) {
         FILE *decomposition_file = fopen(rankwidth_decomposition_path, "r");
@@ -2697,9 +2719,9 @@ int main(int argc, char **argv) {
             .strassen_crossover_set = true,
         };
         if (rankwidth_generator_set) {
-          ok = qsop_rankwidth_decomposition_generate_options(
-              qsop, rankwidth_generator, &decomposition_options, &single_mode_decomposition,
-              &error);
+          ok = qsop_rankwidth_decomposition_generate_options(qsop, rankwidth_generator,
+                                                             &decomposition_options,
+                                                             &single_mode_decomposition, &error);
         } else {
           bool used_best;
           ok = rw_decomposition_generate_single_default(
@@ -3005,9 +3027,9 @@ int main(int argc, char **argv) {
         ok = qsop_rankwidth_decomposition_generate_options(
             qsop, rankwidth_generator,
             &(qsop_rankwidth_decomposition_options_t){.oum_k = rankwidth_oum_k,
-                                                       .oum_max_k = rankwidth_oum_max_k,
-                                                       .oum_trace = trace_ptr,
-                                                       .oum_legacy_score = true},
+                                                      .oum_max_k = rankwidth_oum_max_k,
+                                                      .oum_trace = trace_ptr,
+                                                      .oum_legacy_score = true},
             &rankwidth_decomposition, &error);
       } else if (rankwidth_generator == QSOP_RANKWIDTH_GENERATOR_EXACT) {
         const qsop_rankwidth_decomposition_options_t decomposition_options = {

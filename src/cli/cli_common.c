@@ -17,8 +17,7 @@ void dlx4sop_cli_print_version(FILE *file, const char *program) {
 }
 
 void dlx4sop_cli_print_usage(FILE *file, const char *usage,
-                             const dlx4sop_cli_usage_section_t *sections,
-                             size_t nsections) {
+                             const dlx4sop_cli_usage_section_t *sections, size_t nsections) {
   fputs(usage, file);
   fputc('\n', file);
   for (size_t i = 0; i < nsections; i++) {

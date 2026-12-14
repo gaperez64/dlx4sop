@@ -36,8 +36,8 @@ static void sort_component_edges(uint32_t nedges, uint32_t *edge_u, uint32_t *ed
 
 static int compare_component_arrays(uint32_t nvars, uint32_t nedges, const uint64_t *lhs_unary,
                                     const uint32_t *lhs_edge_u, const uint32_t *lhs_edge_v,
-                                    const uint64_t *rhs_unary,
-                                    const uint32_t *rhs_edge_u, const uint32_t *rhs_edge_v) {
+                                    const uint64_t *rhs_unary, const uint32_t *rhs_edge_u,
+                                    const uint32_t *rhs_edge_v) {
   for (uint32_t v = 0; v < nvars; v++) {
     if (lhs_unary[v] != rhs_unary[v]) {
       return lhs_unary[v] < rhs_unary[v] ? -1 : 1;
@@ -85,8 +85,8 @@ static void consider_component_permutation(small_component_canonicalizer_t *ctx)
 
   if (ctx->have_best &&
       compare_component_arrays(sub->nvars, sub->nedges, ctx->candidate_unary, ctx->candidate_edge_u,
-                               ctx->candidate_edge_v, ctx->best_unary,
-                               ctx->best_edge_u, ctx->best_edge_v) >= 0) {
+                               ctx->candidate_edge_v, ctx->best_unary, ctx->best_edge_u,
+                               ctx->best_edge_v) >= 0) {
     return;
   }
 
@@ -96,8 +96,7 @@ static void consider_component_permutation(small_component_canonicalizer_t *ctx)
   ctx->have_best = true;
 }
 
-static void enumerate_component_permutations(small_component_canonicalizer_t *ctx,
-                                             uint32_t depth) {
+static void enumerate_component_permutations(small_component_canonicalizer_t *ctx, uint32_t depth) {
   if (depth == ctx->sub->nvars) {
     consider_component_permutation(ctx);
     return;
@@ -134,8 +133,8 @@ bool qsop_canonicalize_small_component(qsop_instance_t *sub, uint32_t max_nvars,
       .best_edge_v = malloc(nedges_alloc * sizeof(uint32_t)),
   };
   if (ctx.perm == NULL || ctx.used == NULL || ctx.candidate_unary == NULL ||
-      ctx.candidate_edge_u == NULL || ctx.candidate_edge_v == NULL ||
-      ctx.best_unary == NULL || ctx.best_edge_u == NULL || ctx.best_edge_v == NULL) {
+      ctx.candidate_edge_u == NULL || ctx.candidate_edge_v == NULL || ctx.best_unary == NULL ||
+      ctx.best_edge_u == NULL || ctx.best_edge_v == NULL) {
     free(ctx.perm);
     free(ctx.used);
     free(ctx.candidate_unary);

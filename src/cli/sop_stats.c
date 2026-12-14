@@ -1,6 +1,6 @@
+#include "cli_common.h"
 #include "dlx4sop/qsop.h"
 #include "dlx4sop/qsop_stats.h"
-#include "cli_common.h"
 
 #include <errno.h>
 #include <stdbool.h>
@@ -16,22 +16,18 @@ typedef enum stats_format {
 
 static void print_usage(FILE *file) {
   static const char *const core[] = {
-      "--json",
-      "--format text|json",
-      "--exact-widths",
-      "--exact-width-max-vars N",
-      "--version",
-      "--help",
+      "--json",         "--format text|json",
+      "--exact-widths", "--exact-width-max-vars N",
+      "--version",      "--help",
       "PATH|-",
   };
   static const dlx4sop_cli_usage_section_t sections[] = {
       {.title = "Options", .items = core, .nitems = sizeof(core) / sizeof(core[0])},
   };
-  dlx4sop_cli_print_usage(
-      file,
-      "usage: sop-stats [--json|--format text|json] [--exact-widths] "
-      "[--exact-width-max-vars N] [PATH|-]",
-      sections, sizeof(sections) / sizeof(sections[0]));
+  dlx4sop_cli_print_usage(file,
+                          "usage: sop-stats [--json|--format text|json] [--exact-widths] "
+                          "[--exact-width-max-vars N] [PATH|-]",
+                          sections, sizeof(sections) / sizeof(sections[0]));
 }
 
 static void print_error(const qsop_error_t *error, const char *fallback_path) {
@@ -40,8 +36,7 @@ static void print_error(const qsop_error_t *error, const char *fallback_path) {
     path = "<input>";
   }
   if (error->line > 0) {
-    fprintf(stderr, "error: %s:%zu:%zu: %s\n", path, error->line, error->column,
-            error->message);
+    fprintf(stderr, "error: %s:%zu:%zu: %s\n", path, error->line, error->column, error->message);
   } else {
     fprintf(stderr, "error: %s: %s\n", path, error->message);
   }
@@ -91,7 +86,7 @@ int main(int argc, char **argv) {
         return 2;
       }
       if (!dlx4sop_cli_parse_u32("--exact-width-max-vars", argv[++i],
-                                  &options.exact_width_max_vars)) {
+                                 &options.exact_width_max_vars)) {
         return 2;
       }
       continue;

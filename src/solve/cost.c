@@ -717,26 +717,36 @@ bool qsop_rankwidth_decomposition_forecast(const qsop_instance_t *qsop,
   20000UL /* Fill every zero field with its built-in default so callers read fields directly. */
 qsop_branch_policy_t branch_policy_normalize(const qsop_branch_policy_t *in) {
   qsop_branch_policy_t p = in != NULL ? *in : (qsop_branch_policy_t){0};
-  if (!p.rw_fixed_overhead_ns)
+  if (!p.rw_fixed_overhead_ns) {
     p.rw_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_RW_FIXED_OVERHEAD_NS;
-  if (!p.tw_fixed_overhead_ns)
+  }
+  if (!p.tw_fixed_overhead_ns) {
     p.tw_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_TW_FIXED_OVERHEAD_NS;
-  if (!p.C_rw_table)
+  }
+  if (!p.C_rw_table) {
     p.C_rw_table = BRANCH_POLICY_DEFAULT_C_RW_TABLE;
-  if (!p.C_rw_join)
+  }
+  if (!p.C_rw_join) {
     p.C_rw_join = BRANCH_POLICY_DEFAULT_C_RW_JOIN;
-  if (!p.C_rw_sig)
+  }
+  if (!p.C_rw_sig) {
     p.C_rw_sig = BRANCH_POLICY_DEFAULT_C_RW_SIG;
-  if (!p.C_tw_table)
+  }
+  if (!p.C_tw_table) {
     p.C_tw_table = BRANCH_POLICY_DEFAULT_C_TW_TABLE;
-  if (!p.C_rw_probe)
+  }
+  if (!p.C_rw_probe) {
     p.C_rw_probe = BRANCH_POLICY_DEFAULT_C_RW_PROBE;
-  if (p.rw_min_speedup <= 0.0)
+  }
+  if (p.rw_min_speedup <= 0.0) {
     p.rw_min_speedup = BRANCH_POLICY_DEFAULT_RW_MIN_SPEEDUP;
-  if (!p.C_qpf_term_ns)
+  }
+  if (!p.C_qpf_term_ns) {
     p.C_qpf_term_ns = BRANCH_POLICY_DEFAULT_C_QPF_TERM_NS;
-  if (!p.qpf_fixed_overhead_ns)
+  }
+  if (!p.qpf_fixed_overhead_ns) {
     p.qpf_fixed_overhead_ns = BRANCH_POLICY_DEFAULT_QPF_FIXED_OVERHEAD_NS;
+  }
   return p;
 }
 

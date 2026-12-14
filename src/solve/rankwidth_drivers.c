@@ -39,9 +39,9 @@ static bool rankwidth_qpf_count_affordable(const qsop_instance_t *qsop, uint64_t
 
 static bool rankwidth_try_qpf_single(const qsop_instance_t *qsop,
                                      const qsop_rankwidth_decomposition_t *decomposition,
-                                     uint32_t target_mode, uint64_t max_terms,
-                                     bool *out_handled, qsop_amplitude_t *out,
-                                     qsop_solve_stats_t *stats, qsop_error_t *error) {
+                                     uint32_t target_mode, uint64_t max_terms, bool *out_handled,
+                                     qsop_amplitude_t *out, qsop_solve_stats_t *stats,
+                                     qsop_error_t *error) {
   *out_handled = false;
   if (!qsop_qpf_phase_order_supported(qsop->r, UINT32_MAX)) {
     return true;
@@ -54,7 +54,7 @@ static bool rankwidth_try_qpf_single(const qsop_instance_t *qsop,
     }
   }
   const bool ok = rw_qpf_hybrid_single_mode(qsop, decomposition, adj, target_mode, max_terms,
-                                             out_handled, out, stats, error);
+                                            out_handled, out, stats, error);
   free(adj);
   return ok;
 }
@@ -236,7 +236,7 @@ static bool configure_strassen(const qsop_rankwidth_single_mode_options_t *optio
                                qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
                                qsop_error_t *error) {
   *crossover = options->strassen_crossover_set ? options->strassen_crossover
-                                             : rw_strassen_default_crossover(precision);
+                                               : rw_strassen_default_crossover(precision);
   if (!rw_strassen_crossover_valid(*crossover)) {
     qsop_set_error(error, "invalid rankwidth Strassen crossover");
     return false;
@@ -248,11 +248,13 @@ static bool configure_strassen(const qsop_rankwidth_single_mode_options_t *optio
   return true;
 }
 
-static bool solve_rankwidth_single_mode(
-    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
-    uint32_t max_vars, uint32_t target_mode, const qsop_rankwidth_single_mode_options_t *options,
-    qsop_rankwidth_single_precision_t precision, qsop_amplitude_t *out, qsop_solve_stats_t *stats,
-    qsop_solve_trace_t *trace, qsop_error_t *error) {
+static bool solve_rankwidth_single_mode(const qsop_instance_t *qsop,
+                                        const qsop_rankwidth_decomposition_t *decomposition,
+                                        uint32_t max_vars, uint32_t target_mode,
+                                        const qsop_rankwidth_single_mode_options_t *options,
+                                        qsop_rankwidth_single_precision_t precision,
+                                        qsop_amplitude_t *out, qsop_solve_stats_t *stats,
+                                        qsop_solve_trace_t *trace, qsop_error_t *error) {
   if (stats != NULL) {
     *stats = (qsop_solve_stats_t){0};
   }
@@ -281,8 +283,8 @@ static bool solve_rankwidth_single_mode(
   }
   if (qsop->nvars > max_vars) {
     bool handled = false;
-    if (!rankwidth_try_qpf_single(qsop, decomposition, target_mode, o.qpf_max_terms, &handled,
-                                  out, stats, error)) {
+    if (!rankwidth_try_qpf_single(qsop, decomposition, target_mode, o.qpf_max_terms, &handled, out,
+                                  stats, error)) {
       return false;
     }
     if (handled) {
@@ -320,10 +322,10 @@ static bool solve_rankwidth_single_mode(
           &amplitude.numeric_error_bound, o.kernel, o.materialize_join_max_pairs,
           o.memory_budget_bytes, crossover, &used_strassen, o.simd, stats, trace, error);
     } else {
-      ok = rw_solve_single_mode_once(
-          qsop, decomposition, adj, target_mode, &scale_exp2, &amplitude.re, &amplitude.im,
-          &amplitude.numeric_error_bound, o.kernel, o.materialize_join_max_pairs,
-          o.memory_budget_bytes, crossover, &used_strassen, stats, trace, error);
+      ok = rw_solve_single_mode_once(qsop, decomposition, adj, target_mode, &scale_exp2,
+                                     &amplitude.re, &amplitude.im, &amplitude.numeric_error_bound,
+                                     o.kernel, o.materialize_join_max_pairs, o.memory_budget_bytes,
+                                     crossover, &used_strassen, stats, trace, error);
     }
     if (!ok) {
       break;
@@ -355,8 +357,8 @@ bool qsop_solve_rankwidth_single_mode_options(const qsop_instance_t *qsop,
                                               qsop_amplitude_t *out, qsop_solve_stats_t *stats,
                                               qsop_solve_trace_t *trace, qsop_error_t *error) {
   return solve_rankwidth_single_mode(qsop, decomposition, max_vars, target_mode, options,
-                                      QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE, out, stats,
-                                      trace, error);
+                                     QSOP_RANKWIDTH_SINGLE_PRECISION_LONG_DOUBLE, out, stats, trace,
+                                     error);
 }
 bool qsop_solve_rankwidth_single_mode(const qsop_instance_t *qsop,
                                       const qsop_rankwidth_decomposition_t *decomposition,
@@ -372,8 +374,7 @@ bool qsop_solve_rankwidth_single_mode_f64_options(
     qsop_amplitude_t *out, qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
     qsop_error_t *error) {
   return solve_rankwidth_single_mode(qsop, decomposition, max_vars, target_mode, options,
-                                      QSOP_RANKWIDTH_SINGLE_PRECISION_F64, out, stats, trace,
-                                      error);
+                                     QSOP_RANKWIDTH_SINGLE_PRECISION_F64, out, stats, trace, error);
 }
 bool qsop_solve_rankwidth_single_mode_f64(const qsop_instance_t *qsop,
                                           const qsop_rankwidth_decomposition_t *decomposition,

@@ -980,12 +980,15 @@ static uint64_t residual_cache_key_bytes(const residual_cache_t *cache) {
   uint64_t bytes = 0;
   for (size_t i = 0; i < cache->len; i++) {
     const residual_cache_key_t *key = &cache->entries[i].key;
-    qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->active_var)));
+    qsop_add_saturating_u64(
+        &bytes, qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->active_var)));
+    qsop_add_saturating_u64(
+        &bytes, qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->active_edge)));
     qsop_add_saturating_u64(&bytes,
-                       qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->active_edge)));
-    qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->unary)));
-    qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64(qsop_saturating_mul_u64((uint64_t)key->nedges, 3U),
-                                                  sizeof(*key->edge_u)));
+                            qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->unary)));
+    qsop_add_saturating_u64(
+        &bytes, qsop_saturating_mul_u64(qsop_saturating_mul_u64((uint64_t)key->nedges, 3U),
+                                        sizeof(*key->edge_u)));
   }
   return bytes;
 }
@@ -994,15 +997,15 @@ static uint64_t residual_cache_count_bytes(const residual_cache_t *cache) {
   uint64_t bytes = 0;
   for (size_t i = 0; i < cache->len; i++) {
     qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)cache->entries[i].key.r,
-                                                  sizeof(*cache->entries[i].counts)));
+                                                            sizeof(*cache->entries[i].counts)));
   }
   return bytes;
 }
 
 static uint64_t residual_cache_estimated_bytes(const residual_cache_t *cache) {
   uint64_t bytes = qsop_saturating_mul_u64((uint64_t)cache->cap, sizeof(*cache->entries));
-  qsop_add_saturating_u64(&bytes,
-                     qsop_saturating_mul_u64((uint64_t)cache->bucket_count, sizeof(*cache->buckets)));
+  qsop_add_saturating_u64(
+      &bytes, qsop_saturating_mul_u64((uint64_t)cache->bucket_count, sizeof(*cache->buckets)));
   qsop_add_saturating_u64(&bytes, residual_cache_key_bytes(cache));
   qsop_add_saturating_u64(&bytes, residual_cache_count_bytes(cache));
   return bytes;
@@ -1263,13 +1266,15 @@ typedef struct {
 /* Keep QPF's correctness and resource conditions separate from route pricing. Count-table solves
  * are excluded, the phase order must be supported, and every requested Fourier mode must fit the
  * stabilizer-term budget. Magic vertices affect the bound rather than acting as a separate gate. */
-static branch_qpf_applicability_t branch_qpf_applicability(
-    const qsop_instance_t *sub, const qsop_branch_policy_t *pol, uint64_t count_modulus,
-    bool all_modes, uint64_t target_mode, uint64_t max_terms) {
+static branch_qpf_applicability_t branch_qpf_applicability(const qsop_instance_t *sub,
+                                                           const qsop_branch_policy_t *pol,
+                                                           uint64_t count_modulus, bool all_modes,
+                                                           uint64_t target_mode,
+                                                           uint64_t max_terms) {
   branch_qpf_applicability_t result = {0};
-  result.applicable = !pol->qpf_disabled && count_modulus == 0U &&
-                      qsop_qpf_phase_order_supported((uint64_t)sub->r,
-                                                     QSOP_QPF_CYCLOTOMIC_MAX_ORDER);
+  result.applicable =
+      !pol->qpf_disabled && count_modulus == 0U &&
+      qsop_qpf_phase_order_supported((uint64_t)sub->r, QSOP_QPF_CYCLOTOMIC_MAX_ORDER);
   if (!result.applicable) {
     return result;
   }
@@ -1437,7 +1442,8 @@ static bool branch_try_rankwidth_delegate(
    * discarded and the caller proceeds with treewidth. */
   bool adopt = true;
   /* Diagnostic only: the peak-2^(width+1) table/join forecasts are emitted for the trace but no
-   * longer feed the decision, which prices treewidth by its real min-fill DP work (tw_est below). */
+   * longer feed the decision, which prices treewidth by its real min-fill DP work (tw_est below).
+   */
   if (treewidth_available) {
     branch_trace_event(stats, "branch.treewidth_table_forecast",
                        treewidth_table_forecast(treewidth_width, (uint32_t)sub->r));
@@ -1559,15 +1565,13 @@ static bool branch_try_rankwidth_delegate(
     return true;
   }
   const bool ok =
-      use_fourier
-          ? rw_solve_with_decomposition_score(sub, decomposition, sub->nvars,
-                                              QSOP_RANKWIDTH_SOLVE_FOURIER, NULL, &score,
-                                              &part_result, &delegated, stats->trace, NULL, 0,
-                                              error)
-          : (qsop_counts_alloc((uint32_t)sub->r, &part_counts, error) &&
-             rw_solve_count_mod_with_decomposition_score(sub, decomposition, &score,
-                                                         stats->count_modulus, part_counts,
-                                                         &delegated, stats->trace, error));
+      use_fourier ? rw_solve_with_decomposition_score(
+                        sub, decomposition, sub->nvars, QSOP_RANKWIDTH_SOLVE_FOURIER, NULL, &score,
+                        &part_result, &delegated, stats->trace, NULL, 0, error)
+                  : (qsop_counts_alloc((uint32_t)sub->r, &part_counts, error) &&
+                     rw_solve_count_mod_with_decomposition_score(sub, decomposition, &score,
+                                                                 stats->count_modulus, part_counts,
+                                                                 &delegated, stats->trace, error));
   qsop_trace_emit_elapsed(stats->trace, "branch.rankwidth_delegate", stats->depth, sub->nvars,
                           solve_start);
   qsop_rankwidth_decomposition_free(decomposition);
@@ -1737,8 +1741,7 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
   }
   const branch_qpf_applicability_t qpf = branch_qpf_applicability(
       &sub, &stats->policy, stats->count_modulus, true, 0, stats->qpf_max_terms);
-  const uint64_t qpf_est =
-      qsop_cost_qpf_ns(&stats->policy, qpf.applicable, qpf.term_sum);
+  const uint64_t qpf_est = qsop_cost_qpf_ns(&stats->policy, qpf.applicable, qpf.term_sum);
   const bool tw_usable = sub_stats.width_diagnostics_available &&
                          sub_stats.min_fill_width <= BRANCH_TREEWIDTH_DELEGATE_MAX_WIDTH;
   const uint64_t tw_est_local =
@@ -1859,8 +1862,9 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
       } else {
         tw_cal_width = 0;
       }
-      if (cal_order_owned)
+      if (cal_order_owned) {
         free(cal_order);
+      }
     }
     if (recording) {
       const uint64_t tw_fe =
@@ -1878,8 +1882,7 @@ static bool branch_try_dp_delegate(qsop_residual_t *residual, uint64_t *counts,
   }
 
   /* Rankwidth declined above. Choose uniformly between the remaining applicable terminals. */
-  if (branch_choose_route(tw_est_local, UINT64_MAX, qpf_est, &stats->policy) ==
-      BRANCH_ROUTE_QPF) {
+  if (branch_choose_route(tw_est_local, UINT64_MAX, qpf_est, &stats->policy) == BRANCH_ROUTE_QPF) {
     bool ok_qpf = false;
     if (stats->retry == NULL) {
       ok_qpf = branch_run_qpf_on_sub(&sub, (uint32_t)qsop_residual_constant(residual), counts,
@@ -2106,7 +2109,8 @@ static bool branch_solve_counts_once(const qsop_instance_t *qsop, uint64_t count
     stats->cache_canonical_stores = search.cache_canonical_stores;
     stats->cache_entries = (uint64_t)search.cache.len;
     stats->cache_canonical_entries = residual_cache_canonical_entries(&search.cache);
-    stats->cache_stored_residue_slots = qsop_saturating_mul_u64((uint64_t)search.cache.len, qsop->r);
+    stats->cache_stored_residue_slots =
+        qsop_saturating_mul_u64((uint64_t)search.cache.len, qsop->r);
     stats->cache_key_bytes = residual_cache_key_bytes(&search.cache);
     stats->cache_count_bytes = residual_cache_count_bytes(&search.cache);
     stats->cache_estimated_bytes = residual_cache_estimated_bytes(&search.cache);
@@ -3486,8 +3490,8 @@ static bool branch_cutset_score_better(const branch_cutset_candidate_t *a,
   if (a_zero != b_zero) {
     return a_zero > b_zero;
   }
-#define WORST(field, x) ((x)->child[0].field > (x)->child[1].field ? (x)->child[0].field          \
-                                                                    : (x)->child[1].field)
+#define WORST(field, x)                                                                            \
+  ((x)->child[0].field > (x)->child[1].field ? (x)->child[0].field : (x)->child[1].field)
   if (WORST(largest_component, a) != WORST(largest_component, b)) {
     return WORST(largest_component, a) < WORST(largest_component, b);
   }
@@ -3520,8 +3524,8 @@ static void branch_emit_conditioning_record(const branch_single_mode_state_t *st
           ",\"candidate_variable\":%" PRIu32 ",\"value\":%u"
           ",\"active_vars_before\":%" PRIu32 ",\"active_vars_after\":%" PRIu32
           ",\"active_edges_after\":%" PRIu32 ",\"component_count\":%" PRIu32
-          ",\"largest_component\":%" PRIu32 ",\"doublings\":%" PRIu32
-          ",\"degree2_merges\":%" PRIu32 ",\"exact_zero\":%s}\n",
+          ",\"largest_component\":%" PRIu32 ",\"doublings\":%" PRIu32 ",\"degree2_merges\":%" PRIu32
+          ",\"exact_zero\":%s}\n",
           candidate->var, (unsigned)value, before_vars, child->active_vars, child->active_edges,
           child->components, child->largest_component, child->doublings, child->degree2_merges,
           child->zero ? "true" : "false");
@@ -3529,9 +3533,9 @@ static void branch_emit_conditioning_record(const branch_single_mode_state_t *st
 }
 
 static bool branch_cutset_lookahead_child(qsop_residual_t *residual,
-                                         branch_single_mode_state_t *state, uint32_t parent_vars,
-                                         uint32_t var, uint8_t value, bool full_simplify,
-                                         branch_cutset_child_t *out, qsop_error_t *error) {
+                                          branch_single_mode_state_t *state, uint32_t parent_vars,
+                                          uint32_t var, uint8_t value, bool full_simplify,
+                                          branch_cutset_child_t *out, qsop_error_t *error) {
   *out = (branch_cutset_child_t){0};
   const size_t checkpoint = qsop_residual_checkpoint(residual);
   bool ok = qsop_residual_branch(residual, var, value, error);
@@ -3561,11 +3565,10 @@ static bool branch_cutset_lookahead_child(qsop_residual_t *residual,
       out->zero = propagated_zero || materialized.zero;
       out->active_vars = out->reduced.nvars;
       out->active_edges = out->reduced.nedges;
-      out->extra_reductions = parent_vars > out->active_vars + 1U
-                                  ? parent_vars - 1U - out->active_vars
-                                  : 0U;
-      ok = branch_measure_instance_shape(&out->reduced, &out->components,
-                                         &out->largest_component, error);
+      out->extra_reductions =
+          parent_vars > out->active_vars + 1U ? parent_vars - 1U - out->active_vars : 0U;
+      ok = branch_measure_instance_shape(&out->reduced, &out->components, &out->largest_component,
+                                         error);
     }
   }
   free_subinstance(&materialized.reduced);
@@ -3586,18 +3589,16 @@ static bool branch_cutset_lookahead_child(qsop_residual_t *residual,
  * shortlist-driven candidate loops in branch_choose_cutset_candidate below, so the shadow graph can
  * only ever change *which* variables get this expensive real-residual lookahead, never how a
  * candidate is scored once evaluated. */
-static bool branch_evaluate_cutset_candidate_real(qsop_residual_t *residual,
-                                                   branch_single_mode_state_t *state,
-                                                   bool diagnostic_full_simplify,
-                                                   uint32_t parent_vars, uint32_t var,
-                                                   branch_cutset_candidate_t *out,
-                                                   qsop_error_t *error) {
+static bool branch_evaluate_cutset_candidate_real(
+    qsop_residual_t *residual, branch_single_mode_state_t *state, bool diagnostic_full_simplify,
+    uint32_t parent_vars, uint32_t var, branch_cutset_candidate_t *out, qsop_error_t *error) {
   *out = (branch_cutset_candidate_t){.var = var};
   for (uint8_t value = 0; value <= 1U; value++) {
-    if (!branch_cutset_lookahead_child(residual, state, parent_vars, var, value,
-                                       state->hadamard_reduction_exact &&
-                                           (diagnostic_full_simplify || state->materialized_reduction),
-                                       &out->child[value], error)) {
+    if (!branch_cutset_lookahead_child(
+            residual, state, parent_vars, var, value,
+            state->hadamard_reduction_exact &&
+                (diagnostic_full_simplify || state->materialized_reduction),
+            &out->child[value], error)) {
       branch_cutset_candidate_free(out);
       return false;
     }
@@ -3618,8 +3619,8 @@ static bool branch_cutset_consider_candidate(qsop_residual_t *residual,
                                              branch_cutset_candidate_t *out, bool *have_best,
                                              bool *winner_is_shadow, qsop_error_t *error) {
   branch_cutset_candidate_t candidate = {0};
-  if (!branch_evaluate_cutset_candidate_real(residual, state, diagnostic_full_simplify,
-                                             parent_vars, var, &candidate, error)) {
+  if (!branch_evaluate_cutset_candidate_real(residual, state, diagnostic_full_simplify, parent_vars,
+                                             var, &candidate, error)) {
     branch_cutset_candidate_free(out);
     return false;
   }
@@ -3638,16 +3639,16 @@ static bool branch_cutset_consider_candidate(qsop_residual_t *residual,
  *
  * branch_cutset_score_better is a one-step-greedy comparator: it scores a candidate by the
  * shape of its own two children, with no visibility into what a candidate sets up two or three
- * branches later. unlock3/unlock4 (the Hadamard-unlock shortlist's heuristic) is tuned to exploit exactly
- * that: a nonzero count means some neighbour is one pin away from qualifying for the exact [HH]
- * materialized-reduction cascade, the dominant source of real one-step progress in this
+ * branches later. unlock3/unlock4 (the Hadamard-unlock shortlist's heuristic) is tuned to exploit
+ * exactly that: a nonzero count means some neighbour is one pin away from qualifying for the exact
+ * [HH] materialized-reduction cascade, the dominant source of real one-step progress in this
  * recursion, so whenever that signal exists a Hadamard-unlock candidate reliably outscores a shadow
  * candidate chosen for its multi-step structural payoff -- shadow doesn't see coefficients at
  * all, by design. Two designs were tried and rejected empirically before this one:
  *
  *   - Shadow *replacing* the shortlist unconditionally regressed a real mqt2040
- *     qnn_indep_qiskit fixture (1430-variable component): the Hadamard-unlock shortlist alone solved it in 3
- *     conditioning nodes, shadow-only stalled into the stagnant-level budget.
+ *     qnn_indep_qiskit fixture (1430-variable component): the Hadamard-unlock shortlist alone
+ * solved it in 3 conditioning nodes, shadow-only stalled into the stagnant-level budget.
  *   - Shadow candidates *merged* into the same real-child comparison alongside the Hadamard-unlock
  *     shortlist's, always,
  *     neutralized shadow's own benefit on a synthetic gadget-chain fixture built with no unary
@@ -3664,10 +3665,10 @@ static bool branch_cutset_consider_candidate(qsop_residual_t *residual,
  * feature existed. When it doesn't (a gadget-chain-heavy component whose coefficients don't
  * align with any exact rule -- what this feature targets), let shadow's own remove-and-rereduce
  * scoring pick the shortlist instead, competing only against itself, so its multi-step judgement
- * isn't drowned out by a Hadamard-unlock fallback pick the one-step comparator can't fairly rank against
- * it either. Either way, the actual winner is still chosen by the same real branch + materialized
- * reduction + branch_cutset_score_better used throughout this file -- shadow only ever changes
- * which variables are worth that treatment, never the treatment itself. */
+ * isn't drowned out by a Hadamard-unlock fallback pick the one-step comparator can't fairly rank
+ * against it either. Either way, the actual winner is still chosen by the same real branch +
+ * materialized reduction + branch_cutset_score_better used throughout this file -- shadow only ever
+ * changes which variables are worth that treatment, never the treatment itself. */
 static bool branch_choose_cutset_candidate(qsop_residual_t *residual,
                                            branch_single_mode_state_t *state,
                                            bool diagnostic_full_simplify,
@@ -3686,8 +3687,8 @@ static bool branch_choose_cutset_candidate(qsop_residual_t *residual,
   bool try_shadow = !hadamard_unlock_signal && state->shadow_mode == QSOP_BRANCH_SHADOW_ON;
   if (!hadamard_unlock_signal && state->shadow_mode == QSOP_BRANCH_SHADOW_AUTO) {
     const uint32_t active_edges = qsop_residual_active_edges(residual);
-    try_shadow = parent_vars >= BRANCH_SHADOW_AUTO_TRIGGER_MIN_VARS &&
-                active_edges >= 2U * parent_vars;
+    try_shadow =
+        parent_vars >= BRANCH_SHADOW_AUTO_TRIGGER_MIN_VARS && active_edges >= 2U * parent_vars;
   }
 
   *out = (branch_cutset_candidate_t){0};
@@ -3702,8 +3703,8 @@ static bool branch_choose_cutset_candidate(qsop_residual_t *residual,
                                  state->stats, error);
     for (uint32_t i = 0; ok && i < shadow_len; i++) {
       ok = branch_cutset_consider_candidate(residual, state, diagnostic_full_simplify, parent_vars,
-                                            shadow_vars[i], true, out, &have_best, &winner_is_shadow,
-                                            error);
+                                            shadow_vars[i], true, out, &have_best,
+                                            &winner_is_shadow, error);
     }
     free(shadow_vars);
   }
@@ -3843,11 +3844,16 @@ static branch_c64_t branch_phase_lookup(branch_phase_cache_t *cache, uint64_t re
 
 static uint64_t residual_key_estimated_bytes(const residual_cache_key_t *key) {
   uint64_t bytes = sizeof(*key);
-  qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->active_var)));
-  qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->active_edge)));
-  qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->unary)));
-  qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->edge_u)));
-  qsop_add_saturating_u64(&bytes, qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->edge_v)));
+  qsop_add_saturating_u64(&bytes,
+                          qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->active_var)));
+  qsop_add_saturating_u64(
+      &bytes, qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->active_edge)));
+  qsop_add_saturating_u64(&bytes,
+                          qsop_saturating_mul_u64((uint64_t)key->nvars, sizeof(*key->unary)));
+  qsop_add_saturating_u64(&bytes,
+                          qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->edge_u)));
+  qsop_add_saturating_u64(&bytes,
+                          qsop_saturating_mul_u64((uint64_t)key->nedges, sizeof(*key->edge_v)));
   return bytes;
 }
 
@@ -4063,8 +4069,7 @@ static void merge_single_mode_stats(qsop_solve_stats_t *stats,
                           delegated->treewidth_factor_allocations);
   qsop_add_saturating_u64(&stats->treewidth_factor_discovery_ns,
                           delegated->treewidth_factor_discovery_ns);
-  qsop_add_saturating_u64(&stats->treewidth_numeric_join_ns,
-                          delegated->treewidth_numeric_join_ns);
+  qsop_add_saturating_u64(&stats->treewidth_numeric_join_ns, delegated->treewidth_numeric_join_ns);
   qsop_add_saturating_u64(&stats->treewidth_sum_out_ns, delegated->treewidth_sum_out_ns);
   if (delegated->treewidth_peak_live_bytes > stats->treewidth_peak_live_bytes) {
     stats->treewidth_peak_live_bytes = delegated->treewidth_peak_live_bytes;
@@ -4072,10 +4077,8 @@ static void merge_single_mode_stats(qsop_solve_stats_t *stats,
   if (delegated->treewidth_pool_retained_bytes > stats->treewidth_pool_retained_bytes) {
     stats->treewidth_pool_retained_bytes = delegated->treewidth_pool_retained_bytes;
   }
-  if (delegated->treewidth_largest_allocation_bytes >
-      stats->treewidth_largest_allocation_bytes) {
-    stats->treewidth_largest_allocation_bytes =
-        delegated->treewidth_largest_allocation_bytes;
+  if (delegated->treewidth_largest_allocation_bytes > stats->treewidth_largest_allocation_bytes) {
+    stats->treewidth_largest_allocation_bytes = delegated->treewidth_largest_allocation_bytes;
   }
 }
 
@@ -4652,10 +4655,9 @@ static bool branch_single_mode_state_init(branch_single_mode_state_t *state,
       .cutset_treewidth_delegate_max_dp_work = o.cutset_treewidth_delegate_max_dp_work,
       .treewidth_delegate_max_memory_mib = o.treewidth_delegate_max_memory_mib,
       .qpf_max_terms = qsop_qpf_term_budget(o.qpf_max_terms),
-      .materialized_reduction = o.materialized_reduction && qsop->r >= 2U &&
-                                (qsop->r % 2U) == 0U && (target_mode % 2U) == 1U,
-      .hadamard_reduction_exact = qsop->r >= 2U && (qsop->r % 2U) == 0U &&
-                                  (target_mode % 2U) == 1U,
+      .materialized_reduction = o.materialized_reduction && qsop->r >= 2U && (qsop->r % 2U) == 0U &&
+                                (target_mode % 2U) == 1U,
+      .hadamard_reduction_exact = qsop->r >= 2U && (qsop->r % 2U) == 0U && (target_mode % 2U) == 1U,
       .diagnose_conditioning = o.diagnose_conditioning,
       .max_cutset_depth = o.max_cutset_depth,
       .lookahead_candidates = o.lookahead_candidates != 0
@@ -4667,9 +4669,8 @@ static bool branch_single_mode_state_init(branch_single_mode_state_t *state,
       .delegate_reprobe_interval = o.delegate_reprobe_interval != 0
                                        ? o.delegate_reprobe_interval
                                        : BRANCH_SINGLE_DEFAULT_DELEGATE_REPROBE_INTERVAL,
-      .max_stagnant_levels = o.max_stagnant_levels != 0
-                                 ? o.max_stagnant_levels
-                                 : BRANCH_SINGLE_DEFAULT_MAX_STAGNANT_LEVELS,
+      .max_stagnant_levels = o.max_stagnant_levels != 0 ? o.max_stagnant_levels
+                                                        : BRANCH_SINGLE_DEFAULT_MAX_STAGNANT_LEVELS,
       /* The rule rests on omega^(r/2) = -1 raised to an odd power; an even target mode turns
        * (-1)^(t*(s+S)) into 1 and the constraint disappears, so refuse rather than mis-fold. */
       .propagate = o.propagate != QSOP_BRANCH_SINGLE_PROPAGATE_OFF && qsop->r >= 2U &&
@@ -4850,8 +4851,7 @@ static bool branch_try_qpf_terminal_single_mode(qsop_residual_t *residual,
   const uint32_t active_vars = qsop_residual_active_vars(residual);
   const uint32_t active_edges = qsop_residual_active_edges(residual);
   if (state->fallback != QSOP_BRANCH_SINGLE_FALLBACK_AUTO ||
-      state->shadow_mode != QSOP_BRANCH_SHADOW_OFF ||
-      state->max_cutset_depth != 0U ||
+      state->shadow_mode != QSOP_BRANCH_SHADOW_OFF || state->max_cutset_depth != 0U ||
       active_vars <= state->max_fallback_vars || active_vars < 12U || active_edges < active_vars ||
       !qsop_qpf_phase_order_supported(qsop_residual_modulus(residual), UINT32_MAX)) {
     return true;
@@ -4871,7 +4871,7 @@ static bool branch_try_qpf_terminal_single_mode(qsop_residual_t *residual,
   qsop_amplitude_t amplitude = {0};
   qsop_solve_stats_t qpf_stats = {0};
   const bool ok = qsop_solve_qpf_single_mode(&sub, state->target_mode, state->qpf_max_terms,
-                                              &amplitude, &qpf_stats, error);
+                                             &amplitude, &qpf_stats, error);
   free_subinstance(&sub);
   if (!ok) {
     return false;
@@ -4932,8 +4932,7 @@ static bool branch_try_single_mode_delegate(qsop_residual_t *residual,
   /* Diagnostic mode must inspect a legal delegate miss even under delegate-only policy.  The
    * recursive caller emits the probe and then restores the ordinary NO_DELEGATE refusal. */
   const bool fail_on_refusal =
-      state->fallback == QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY &&
-      !state->diagnose_conditioning;
+      state->fallback == QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY && !state->diagnose_conditioning;
   const qsop_rankwidth_single_kernel_t rankwidth_kernel =
       state->legacy_rankwidth ? RW_SINGLE_KERNEL_LEGACY_AUTO : QSOP_RANKWIDTH_SINGLE_KERNEL_AUTO;
   bool used_tripartite;
@@ -5015,14 +5014,14 @@ static bool branch_delegate_probe_due(const qsop_residual_t *residual,
 
 static bool branch_cutset_level_productive(const branch_cutset_candidate_t *candidate,
                                            uint32_t parent_vars, uint32_t parent_edges) {
-  const uint32_t worst_extra = candidate->child[0].extra_reductions <
-                                       candidate->child[1].extra_reductions
-                                   ? candidate->child[0].extra_reductions
-                                   : candidate->child[1].extra_reductions;
-  const uint32_t worst_largest = candidate->child[0].largest_component >
-                                         candidate->child[1].largest_component
-                                     ? candidate->child[0].largest_component
-                                     : candidate->child[1].largest_component;
+  const uint32_t worst_extra =
+      candidate->child[0].extra_reductions < candidate->child[1].extra_reductions
+          ? candidate->child[0].extra_reductions
+          : candidate->child[1].extra_reductions;
+  const uint32_t worst_largest =
+      candidate->child[0].largest_component > candidate->child[1].largest_component
+          ? candidate->child[0].largest_component
+          : candidate->child[1].largest_component;
   const uint32_t worst_vars = candidate->child[0].active_vars > candidate->child[1].active_vars
                                   ? candidate->child[0].active_vars
                                   : candidate->child[1].active_vars;
@@ -5036,8 +5035,7 @@ static bool branch_cutset_level_productive(const branch_cutset_candidate_t *cand
   return worst_extra > 0U || split || worst_largest + 1U < parent_vars || zero || substantial;
 }
 
-static bool branch_solve_cutset_node(qsop_residual_t *residual,
-                                     branch_single_mode_state_t *state,
+static bool branch_solve_cutset_node(qsop_residual_t *residual, branch_single_mode_state_t *state,
                                      branch_cutset_frame_t frame, branch_c64_t *out,
                                      qsop_error_t *error) {
   const uint32_t parent_vars = qsop_residual_active_vars(residual);
@@ -5057,8 +5055,7 @@ static bool branch_solve_cutset_node(qsop_residual_t *residual,
     qsop_set_error(error,
                    "branch single-Fourier cutset budget exhausted at depth %" PRIu32
                    " after %" PRIu64 " conditioning nodes",
-                   frame.depth,
-                   state->conditioning_nodes);
+                   frame.depth, state->conditioning_nodes);
     return false;
   }
   state->conditioning_nodes++;
@@ -5083,10 +5080,9 @@ static bool branch_solve_cutset_node(qsop_residual_t *residual,
     branch_cutset_candidate_free(&candidate);
     branch_single_mode_set_failure(state, residual, QSOP_SOLVE_TERMINATION_CUTSET_BUDGET,
                                    stagnant_levels);
-    qsop_set_error(error,
-                   "branch single-Fourier cutset budget exhausted after %" PRIu32
-                   " stagnant levels",
-                   stagnant_levels);
+    qsop_set_error(
+        error, "branch single-Fourier cutset budget exhausted after %" PRIu32 " stagnant levels",
+        stagnant_levels);
     return false;
   }
 
@@ -5175,8 +5171,7 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
         state->stats->branch_delegate_probe_skips++;
       }
       if (ok && !delegated) {
-        const bool delegate_only =
-            state->fallback == QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY;
+        const bool delegate_only = state->fallback == QSOP_BRANCH_SINGLE_FALLBACK_DELEGATE_ONLY;
         const bool too_large = qsop_residual_active_vars(residual) > state->max_fallback_vars;
         if ((too_large || delegate_only) && state->diagnose_conditioning &&
             !state->conditioning_diagnosed) {
@@ -5198,9 +5193,8 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
             ok = branch_solve_cutset_node(residual, state, frame, out, error);
           } else {
             if (ok) {
-              branch_single_mode_set_failure(state, residual,
-                                             QSOP_SOLVE_TERMINATION_MAX_FALLBACK_VARS,
-                                             frame.stagnant_levels);
+              branch_single_mode_set_failure(
+                  state, residual, QSOP_SOLVE_TERMINATION_MAX_FALLBACK_VARS, frame.stagnant_levels);
               qsop_refuse(error,
                           "branch single-Fourier fallback refused component with %" PRIu32
                           " active vars: residual fallback cap %" PRIu32
@@ -5212,7 +5206,7 @@ static bool branch_sum_rec_single_mode_node(qsop_residual_t *residual,
           }
         } else if (state->precision == QSOP_BRANCH_SINGLE_PRECISION_LONG_DOUBLE) {
           qsop_set_error(error, "branch single-Fourier residual fallback does not implement "
-                           "--branch-single-precision long-double yet");
+                                "--branch-single-precision long-double yet");
           ok = false;
         } else {
           state->branch_fallthroughs++;
@@ -5295,8 +5289,7 @@ static bool branch_sum_rec_single_mode(qsop_residual_t *residual, branch_single_
                                        bool may_materialize, branch_cutset_frame_t frame,
                                        branch_c64_t *out, qsop_error_t *error) {
   if (state->max_recursion_depth != 0 && state->depth > state->max_recursion_depth) {
-    branch_single_mode_set_failure(state, residual,
-                                   QSOP_SOLVE_TERMINATION_MAX_RECURSION_DEPTH,
+    branch_single_mode_set_failure(state, residual, QSOP_SOLVE_TERMINATION_MAX_RECURSION_DEPTH,
                                    frame.stagnant_levels);
     qsop_refuse(error, "branch single-Fourier recursion-depth cap exceeded");
     return false;

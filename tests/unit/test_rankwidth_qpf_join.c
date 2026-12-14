@@ -1,9 +1,9 @@
-#include "dlx4sop/bitset.h"
 #include "../../src/solve/rankwidth_internal.h"
+#include "dlx4sop/bitset.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <math.h>
 
 static uint64_t random_state = UINT64_C(0x83a42d150b6ce917);
 
@@ -14,9 +14,8 @@ static uint64_t random_u64(void) {
   return random_state;
 }
 
-static void signature_of(const qsop_instance_t *qsop, const uint64_t *adj,
-                         const uint64_t *node_set, const uint64_t *assignment, size_t words,
-                         uint64_t *signature) {
+static void signature_of(const qsop_instance_t *qsop, const uint64_t *adj, const uint64_t *node_set,
+                         const uint64_t *assignment, size_t words, uint64_t *signature) {
   qsop_bitset_zero(signature, words);
   for (uint32_t v = 0; v < qsop->nvars; v++) {
     if (!qsop_bitset_get(assignment, v)) {
@@ -27,14 +26,14 @@ static void signature_of(const qsop_instance_t *qsop, const uint64_t *adj,
   qsop_bitset_and_not(signature, node_set, words);
 }
 
-static uint32_t cross_parity(const qsop_instance_t *qsop, const uint64_t *adj,
-                             const uint64_t *left, const uint64_t *right, size_t words) {
+static uint32_t cross_parity(const qsop_instance_t *qsop, const uint64_t *adj, const uint64_t *left,
+                             const uint64_t *right, size_t words) {
   uint32_t parity = 0;
   for (uint32_t v = 0; v < qsop->nvars; v++) {
     if (qsop_bitset_get(left, v)) {
-      parity ^= qsop_bitset_popcount_intersection(
-                    qsop_bitset_const_row(adj, words, v), right, words) &
-                1U;
+      parity ^=
+          qsop_bitset_popcount_intersection(qsop_bitset_const_row(adj, words, v), right, words) &
+          1U;
     }
   }
   return parity;
@@ -96,7 +95,7 @@ int main(void) {
   qsop_error_t error = {0};
   qsop_rankwidth_decomposition_t *decomposition = NULL;
   if (!qsop_rankwidth_decomposition_generate(&qsop, QSOP_RANKWIDTH_GENERATOR_BALANCED,
-                                              &decomposition, &error)) {
+                                             &decomposition, &error)) {
     fprintf(stderr, "decomposition: %s\n", error.message);
     return 1;
   }
@@ -119,20 +118,17 @@ int main(void) {
     for (uint32_t trial = 0; trial < 200U; trial++) {
       qsop_bitset_zero(assignment, words);
       for (uint32_t v = 0; v < qsop.nvars; v++) {
-        if (qsop_bitset_get(node_vars_const(decomposition, node), v) &&
-            (random_u64() & 1U) != 0U) {
+        if (qsop_bitset_get(node_vars_const(decomposition, node), v) && (random_u64() & 1U) != 0U) {
           qsop_bitset_set(assignment, v);
         }
       }
-      signature_of(&qsop, adj, node_vars_const(decomposition, node), assignment, words,
-                   signature);
+      signature_of(&qsop, adj, node_vars_const(decomposition, node), assignment, words, signature);
       if (!rw_linear_section_coord(&section, signature, coord, &error)) {
         fprintf(stderr, "coord: %s\n", error.message);
         return 1;
       }
       rw_linear_section_apply(&section, coord, recovered);
-      signature_of(&qsop, adj, node_vars_const(decomposition, node), recovered, words,
-                   assignment);
+      signature_of(&qsop, adj, node_vars_const(decomposition, node), recovered, words, assignment);
       if (!qsop_bitset_equal(signature, assignment, words)) {
         fprintf(stderr, "linear section is not a right inverse at node %u\n", node);
         return 1;
@@ -156,10 +152,10 @@ int main(void) {
       uint64_t *left_assignment = calloc(words, sizeof(*left_assignment));
       uint64_t *right_assignment = calloc(words, sizeof(*right_assignment));
       for (uint32_t trial = 0; trial < 200U; trial++) {
-        left_coord[0] = left.dim == 64U ? random_u64()
-                                            : random_u64() & ((UINT64_C(1) << left.dim) - 1U);
-        right_coord[0] = right.dim == 64U ? random_u64()
-                                               : random_u64() & ((UINT64_C(1) << right.dim) - 1U);
+        left_coord[0] =
+            left.dim == 64U ? random_u64() : random_u64() & ((UINT64_C(1) << left.dim) - 1U);
+        right_coord[0] =
+            right.dim == 64U ? random_u64() : random_u64() & ((UINT64_C(1) << right.dim) - 1U);
         rw_linear_section_apply(&left, left_coord, left_assignment);
         rw_linear_section_apply(&right, right_coord, right_assignment);
         uint32_t from_matrix = 0;
@@ -227,8 +223,8 @@ int main(void) {
     }
     const long double rescued_re = ldexpl(rescued.re, rescued.scale_exp2);
     const long double rescued_im = ldexpl(rescued.im, rescued.scale_exp2);
-    if (fabsl(expected_re - rescued_re) > 1e-12L ||
-        fabsl(expected_im - rescued_im) > 1e-12L || rescued_stats.qpf_collapses == 0U) {
+    if (fabsl(expected_re - rescued_re) > 1e-12L || fabsl(expected_im - rescued_im) > 1e-12L ||
+        rescued_stats.qpf_collapses == 0U) {
       fprintf(stderr, "rankwidth QPF refusal rescue mismatch in mode %u\n", mode);
       return 1;
     }
@@ -237,13 +233,13 @@ int main(void) {
   qsop_result_t *point_counts = NULL;
   qsop_result_t *rescued_counts = NULL;
   qsop_solve_stats_t count_stats = {0};
-  if (!qsop_solve_rankwidth_options_mode_trace_stats(
-          &qsop, decomposition, qsop.nvars, QSOP_RANKWIDTH_SOLVE_COUNT_TABLE, NULL,
-          &point_counts, NULL, NULL, &error) ||
+  if (!qsop_solve_rankwidth_options_mode_trace_stats(&qsop, decomposition, qsop.nvars,
+                                                     QSOP_RANKWIDTH_SOLVE_COUNT_TABLE, NULL,
+                                                     &point_counts, NULL, NULL, &error) ||
       !qsop_solve_rankwidth_options_mode_trace_stats(
           &qsop, decomposition, qsop.nvars - 1U, QSOP_RANKWIDTH_SOLVE_COUNT_TABLE,
-          &(qsop_rankwidth_solve_options_t){.qpf_max_terms = 4096U}, &rescued_counts,
-          &count_stats, NULL, &error)) {
+          &(qsop_rankwidth_solve_options_t){.qpf_max_terms = 4096U}, &rescued_counts, &count_stats,
+          NULL, &error)) {
     fprintf(stderr, "rankwidth QPF exact-count rescue: %s\n", error.message);
     return 1;
   }
