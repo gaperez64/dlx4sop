@@ -1,5 +1,5 @@
-#include "dlx4sop/qsop.h"
 #include "cli_common.h"
+#include "dlx4sop/qsop.h"
 
 #include <errno.h>
 #include <stdbool.h>
@@ -9,24 +9,19 @@
 
 static void print_usage(FILE *file) {
   static const char *const core[] = {
-      "--quiet",
-      "--output PATH",
-      "--version",
-      "--help",
-      "PATH|-",
+      "--quiet", "--output PATH", "--version", "--help", "PATH|-",
   };
   static const dlx4sop_cli_usage_section_t sections[] = {
       {.title = "Options", .items = core, .nitems = sizeof(core) / sizeof(core[0])},
   };
-  dlx4sop_cli_print_usage(file, "usage: sop-check [--quiet] [--output PATH] [PATH|-]",
-                          sections, sizeof(sections) / sizeof(sections[0]));
+  dlx4sop_cli_print_usage(file, "usage: sop-check [--quiet] [--output PATH] [PATH|-]", sections,
+                          sizeof(sections) / sizeof(sections[0]));
 }
 
 static void print_error(const qsop_error_t *error) {
   const char *path = error->path == NULL ? "<input>" : error->path;
   if (error->line > 0) {
-    fprintf(stderr, "error: %s:%zu:%zu: %s\n", path, error->line, error->column,
-            error->message);
+    fprintf(stderr, "error: %s:%zu:%zu: %s\n", path, error->line, error->column, error->message);
   } else {
     fprintf(stderr, "error: %s: %s\n", path, error->message);
   }

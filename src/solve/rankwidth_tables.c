@@ -39,8 +39,9 @@ const uint64_t *rw_signature_bits(const rw_signature_pool_t *pool, uint32_t sign
 static bool rw_sig_ht_build(rw_sig_ht_t *ht, const uint64_t *fingerprints, uint32_t n,
                             qsop_error_t *error) {
   size_t cap = 64U;
-  while (cap < (size_t)n * 2U + 1U)
+  while (cap < (size_t)n * 2U + 1U) {
     cap *= 2U;
+  }
   uint32_t *slots = malloc(cap * sizeof(*slots));
   uint64_t *keys = malloc(cap * sizeof(*keys));
   if (slots == NULL || keys == NULL) {
@@ -54,8 +55,9 @@ static bool rw_sig_ht_build(rw_sig_ht_t *ht, const uint64_t *fingerprints, uint3
   for (uint32_t i = 0; i < n; i++) {
     uint64_t fp = fingerprints[i];
     uint32_t h = (uint32_t)(fp ^ (fp >> 32U)) & mask;
-    while (slots[h] != UINT32_MAX)
+    while (slots[h] != UINT32_MAX) {
       h = (h + 1U) & mask;
+    }
     slots[h] = i;
     keys[h] = fp;
   }
@@ -140,8 +142,9 @@ bool rw_signature_pool_intern(rw_signature_pool_t *pool, const uint64_t *bits, u
     /* Hash table fast path: O(1) expected lookup */
     uint32_t h = (uint32_t)(fingerprint ^ (fingerprint >> 32U)) & ht->mask;
     for (;;) {
-      if (ht->slots[h] == UINT32_MAX)
+      if (ht->slots[h] == UINT32_MAX) {
         break; /* empty: not found */
+      }
       if (ht->keys[h] == fingerprint &&
           qsop_bitset_equal(rw_signature_bits(pool, ht->slots[h]), bits, pool->words)) {
         *out = ht->slots[h];
@@ -151,18 +154,21 @@ bool rw_signature_pool_intern(rw_signature_pool_t *pool, const uint64_t *bits, u
     }
     /* h is the insertion slot; rebuild ht if load would exceed 50% */
     if (pool->len + 1U > (size_t)(ht->mask + 1U) / 2U) {
-      if (!rw_sig_ht_build(ht, pool->fingerprints, (uint32_t)pool->len, error))
+      if (!rw_sig_ht_build(ht, pool->fingerprints, (uint32_t)pool->len, error)) {
         return false;
+      }
       h = (uint32_t)(fingerprint ^ (fingerprint >> 32U)) & ht->mask;
-      while (ht->slots[h] != UINT32_MAX)
+      while (ht->slots[h] != UINT32_MAX) {
         h = (h + 1U) & ht->mask;
+      }
     }
     if (pool->len > UINT32_MAX) {
       qsop_delegate_refuse(error, "rankwidth signature pool exceeds uint32 ids");
       return false;
     }
-    if (!rw_signature_pool_reserve(pool, pool->len + 1U, error))
+    if (!rw_signature_pool_reserve(pool, pool->len + 1U, error)) {
       return false;
+    }
     uint64_t *dst = qsop_bitset_row(pool->bits, pool->words, (uint32_t)pool->len);
     qsop_bitset_copy(dst, bits, pool->words);
     pool->fingerprints[pool->len] = fingerprint;
@@ -185,8 +191,9 @@ bool rw_signature_pool_intern(rw_signature_pool_t *pool, const uint64_t *bits, u
     qsop_delegate_refuse(error, "rankwidth signature pool exceeds uint32 ids");
     return false;
   }
-  if (!rw_signature_pool_reserve(pool, pool->len + 1U, error))
+  if (!rw_signature_pool_reserve(pool, pool->len + 1U, error)) {
     return false;
+  }
   uint64_t *dst = qsop_bitset_row(pool->bits, pool->words, (uint32_t)pool->len);
   qsop_bitset_copy(dst, bits, pool->words);
   pool->fingerprints[pool->len] = fingerprint;

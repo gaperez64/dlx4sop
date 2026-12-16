@@ -107,8 +107,7 @@ static bool miller_rabin_witness(uint64_t n, uint64_t base, uint64_t d, uint32_t
 }
 
 bool qsop_mod_is_prime_u64(uint64_t n) {
-  static const uint32_t small_primes[] = {2,  3,  5,  7,  11, 13,
-                                          17, 19, 23, 29, 31, 37};
+  static const uint32_t small_primes[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
   if (n < 2) {
     return false;
   }
@@ -129,8 +128,7 @@ bool qsop_mod_is_prime_u64(uint64_t n) {
     s++;
   }
 
-  static const uint64_t bases[] = {2,      325,     9375,      28178,
-                                   450775, 9780504, 1795265022};
+  static const uint64_t bases[] = {2, 325, 9375, 28178, 450775, 9780504, 1795265022};
   for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
     if (miller_rabin_witness(n, bases[i], d, s)) {
       return false;
@@ -237,8 +235,8 @@ static bool big_uint_mul_u64(big_uint_t *value, uint64_t multiplier, qsop_error_
   return true;
 }
 
-static bool big_uint_add_mul_u64(big_uint_t *value, const big_uint_t *addend,
-                                 uint64_t multiplier, qsop_error_t *error) {
+static bool big_uint_add_mul_u64(big_uint_t *value, const big_uint_t *addend, uint64_t multiplier,
+                                 qsop_error_t *error) {
   static const uint64_t base = UINT64_C(1000000000);
   __extension__ typedef unsigned __int128 uint128_t;
   if (addend->len == 0 || multiplier == 0) {
@@ -256,8 +254,7 @@ static bool big_uint_add_mul_u64(big_uint_t *value, const big_uint_t *addend,
   uint128_t carry = 0;
   size_t i = 0;
   for (; i < addend->len; i++) {
-    const uint128_t sum =
-        (uint128_t)addend->limbs[i] * multiplier + value->limbs[i] + carry;
+    const uint128_t sum = (uint128_t)addend->limbs[i] * multiplier + value->limbs[i] + carry;
     value->limbs[i] = (uint32_t)(sum % base);
     carry = sum / base;
   }
@@ -301,8 +298,8 @@ static char *big_uint_to_string(const big_uint_t *value, qsop_error_t *error) {
   return text;
 }
 
-bool qsop_crt_reconstruct_decimal(const uint64_t *residues, const uint64_t *primes,
-                                  size_t nprimes, char **out, qsop_error_t *error) {
+bool qsop_crt_reconstruct_decimal(const uint64_t *residues, const uint64_t *primes, size_t nprimes,
+                                  char **out, qsop_error_t *error) {
   if (residues == NULL || primes == NULL || out == NULL) {
     qsop_set_error(error, "internal error: invalid CRT reconstruction argument");
     return false;
@@ -426,15 +423,15 @@ static uint32_t factor_u32(uint32_t value, uint32_t *factors, uint32_t cap) {
   return len;
 }
 
-bool qsop_fourier_find_ntt_prime(uint32_t r, uint32_t nvars, uint64_t *prime,
-                                 qsop_error_t *error) {
+bool qsop_fourier_find_ntt_prime(uint32_t r, uint32_t nvars, uint64_t *prime, qsop_error_t *error) {
   if (prime == NULL) {
     qsop_set_error(error, "internal error: null Fourier prime output");
     return false;
   }
   *prime = 0;
   if (r == 0 || nvars >= 64U) {
-    qsop_set_error(error, "Fourier NTT prime search requires nonzero modulus and fewer than 64 variables");
+    qsop_set_error(error,
+                   "Fourier NTT prime search requires nonzero modulus and fewer than 64 variables");
     return false;
   }
   const uint64_t count_bound = UINT64_C(1) << nvars;
@@ -506,8 +503,7 @@ bool qsop_fourier_find_ntt_primes_for_nvars(uint32_t r, uint32_t nvars, uint64_t
   return true;
 }
 
-bool qsop_fourier_find_order_root(uint64_t prime, uint32_t r, uint64_t *root,
-                                  qsop_error_t *error) {
+bool qsop_fourier_find_order_root(uint64_t prime, uint32_t r, uint64_t *root, qsop_error_t *error) {
   if (root == NULL) {
     qsop_set_error(error, "internal error: null Fourier root output");
     return false;
@@ -541,8 +537,8 @@ bool qsop_fourier_find_order_root(uint64_t prime, uint32_t r, uint64_t *root,
   return false;
 }
 
-bool qsop_fourier_make_root_powers(uint32_t r, uint64_t root, uint64_t prime,
-                                   uint64_t **out, qsop_error_t *error) {
+bool qsop_fourier_make_root_powers(uint32_t r, uint64_t root, uint64_t prime, uint64_t **out,
+                                   qsop_error_t *error) {
   if (out == NULL) {
     qsop_set_error(error, "internal error: null Fourier powers output");
     return false;
@@ -568,8 +564,8 @@ bool qsop_fourier_make_root_powers(uint32_t r, uint64_t root, uint64_t prime,
 }
 
 bool qsop_fourier_inverse_counts(uint32_t r, const uint64_t *modes, uint32_t shift,
-                                 const uint64_t *powers, const uint64_t *inv_powers,
-                                 uint64_t prime, uint64_t *counts, qsop_error_t *error) {
+                                 const uint64_t *powers, const uint64_t *inv_powers, uint64_t prime,
+                                 uint64_t *counts, qsop_error_t *error) {
   if (r == 0 || modes == NULL || powers == NULL || inv_powers == NULL || counts == NULL) {
     qsop_set_error(error, "internal error: null Fourier inverse argument");
     return false;
@@ -603,8 +599,8 @@ void qsop_counts_shift_add(uint32_t r, uint64_t *dst, const uint64_t *src, uint3
   }
 }
 
-bool qsop_counts_shift_add_checked(uint32_t r, uint64_t *dst, const uint64_t *src,
-                                   uint32_t shift, qsop_error_t *error) {
+bool qsop_counts_shift_add_checked(uint32_t r, uint64_t *dst, const uint64_t *src, uint32_t shift,
+                                   qsop_error_t *error) {
   if (r == 0 || dst == NULL || src == NULL) {
     qsop_set_error(error, "internal error: invalid residue shift-add argument");
     return false;
@@ -623,8 +619,8 @@ bool qsop_counts_shift_add_checked(uint32_t r, uint64_t *dst, const uint64_t *sr
   return true;
 }
 
-bool qsop_counts_convolve(uint32_t r, uint64_t *dst, const uint64_t *left,
-                          const uint64_t *right, qsop_error_t *error) {
+bool qsop_counts_convolve(uint32_t r, uint64_t *dst, const uint64_t *left, const uint64_t *right,
+                          qsop_error_t *error) {
   if (r == 0 || dst == NULL || left == NULL || right == NULL) {
     qsop_set_error(error, "internal error: invalid residue convolution argument");
     return false;

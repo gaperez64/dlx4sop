@@ -1,11 +1,11 @@
-#include "dlx4sop/residual.h"
 #include "dlx4sop/bitset.h"
+#include "dlx4sop/residual.h"
 #include "dlx4sop/simd.h"
 
 #include <inttypes.h>
-#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int expect_u32(const char *name, uint32_t actual, uint32_t expected) {
   if (actual != expected) {
@@ -461,8 +461,8 @@ static int test_large_residual_values(void) {
   }
   const uint64_t expected_neighbor = (r - 2ULL + r / 2ULL) % r;
   if (expect_u64("large branched constant", qsop_residual_constant(residual), 14ULL) != 0 ||
-      expect_u64("large neighbor unary", qsop_residual_unary(residual, 1),
-                 expected_neighbor) != 0) {
+      expect_u64("large neighbor unary", qsop_residual_unary(residual, 1), expected_neighbor) !=
+          0) {
     qsop_residual_free(residual);
     return 1;
   }
@@ -574,8 +574,9 @@ static int test_gf2_rank_differential(void) {
 
     if (expect_u32("gf2 rank scalar vs naive", scalar_rank, want) != 0 ||
         expect_u32("gf2 rank native vs naive", native_rank, want) != 0) {
-      fprintf(stderr, "trial %" PRIu32 ": nrows=%" PRIu32 " ncols=%" PRIu32 " density=%" PRIu32 "\n",
-              trial, nrows, ncols, density);
+      fprintf(stderr,
+              "trial %" PRIu32 ": nrows=%" PRIu32 " ncols=%" PRIu32 " density=%" PRIu32 "\n", trial,
+              nrows, ncols, density);
       return 1;
     }
   }

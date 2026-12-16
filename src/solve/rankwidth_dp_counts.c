@@ -649,10 +649,9 @@ static uint32_t cross_parity_selected_rows(uint32_t nvars, const uint64_t *adj,
   return parity;
 }
 static uint32_t __attribute__((unused))
-cross_parity_bitsets_weighted(uint32_t nvars, const uint64_t *adj,
-                              const uint64_t *left_assignment, uint32_t left_count,
-                              const uint64_t *right_assignment, uint32_t right_count,
-                              size_t words) {
+cross_parity_bitsets_weighted(uint32_t nvars, const uint64_t *adj, const uint64_t *left_assignment,
+                              uint32_t left_count, const uint64_t *right_assignment,
+                              uint32_t right_count, size_t words) {
   if (left_count == 0 || right_count == 0) {
     return 0;
   }
@@ -1207,9 +1206,8 @@ bool rw_compute_join_transition_sign(uint32_t nvars, const uint64_t *adj, rw_sig
   if (plan != NULL && plan->active) {
     /* The coordinate memo interns each distinct signature once. */
     parity = rw_join_plan_parity(plan, plan_i, plan_j);
-    assert(parity == cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep,
-                                         right_weight, rw_signature_bits(pool, right_signature),
-                                         words, simd));
+    assert(parity == cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep, right_weight,
+                                         rw_signature_bits(pool, right_signature), words, simd));
     memo = &plan->sig_memo[rw_join_plan_parent_coord(plan, plan_i, plan_j)];
   } else {
     parity = cross_parity_cached(nvars, adj, left_rep, left_weight, right_rep, right_weight,
@@ -1269,8 +1267,9 @@ static bool rw_transition_csr_build_sign(
         free(counts);
         return false;
       }
-      if (!eval.valid)
+      if (!eval.valid) {
         continue;
+      }
       qsop_bitset_copy(scratch_sig, lrep, words);
       qsop_bitset_or_simd(scratch_sig, rrep, words, simd);
       uint32_t parent_rep = 0;
@@ -1281,8 +1280,9 @@ static bool rw_transition_csr_build_sign(
       }
       counts[i]++;
       total++;
-      if (parent_rep > max_parent_rep)
+      if (parent_rep > max_parent_rep) {
         max_parent_rep = parent_rep;
+      }
     }
   }
 
@@ -1292,12 +1292,14 @@ static bool rw_transition_csr_build_sign(
   if (left_rep_count <= UINT16_MAX && rreps <= UINT16_MAX && max_parent_rep <= UINT16_MAX &&
       r <= UINT16_MAX) {
     kind = RW_TRANSITION_LAYOUT_U16;
-    if (u16_events != NULL)
+    if (u16_events != NULL) {
       (*u16_events)++;
+    }
   } else {
     kind = RW_TRANSITION_LAYOUT_U32;
-    if (u32_events != NULL)
+    if (u32_events != NULL) {
       (*u32_events)++;
+    }
   }
 
   /* Build offsets from counts. */
@@ -1352,8 +1354,9 @@ static bool rw_transition_csr_build_sign(
         free(cursors);
         return false;
       }
-      if (!eval.valid)
+      if (!eval.valid) {
         continue;
+      }
       uint32_t parent_rep = 0;
       if (!rw_table_find_rep_index(parent, eval.parent_signature, &parent_rep)) {
         free(offsets);
@@ -1436,12 +1439,10 @@ static bool rw_execute_csr_join_sign(const qsop_instance_t *qsop, const rw_trans
         qsop_set_error(error, "internal error: compact rankwidth transition row is invalid");
         return false;
       }
-      const size_t r_start = ws->right_starts[right_rep] != UINT32_MAX
-                                 ? ws->right_starts[right_rep]
-                                 : 0;
-      const size_t r_end = ws->right_starts[right_rep] != UINT32_MAX
-                               ? ws->right_ends[right_rep]
-                               : 0;
+      const size_t r_start =
+          ws->right_starts[right_rep] != UINT32_MAX ? ws->right_starts[right_rep] : 0;
+      const size_t r_end =
+          ws->right_starts[right_rep] != UINT32_MAX ? ws->right_ends[right_rep] : 0;
 
       for (size_t i = l_start; i < l_end; i++) {
         const uint32_t l_res = left->entries[i].residue;
@@ -1464,8 +1465,9 @@ static bool rw_execute_csr_join_sign(const qsop_instance_t *qsop, const rw_trans
     return false;
   }
 
-  if (join_pairs_out != NULL)
+  if (join_pairs_out != NULL) {
     *join_pairs_out += join_pairs;
+  }
   return true;
 }
 static bool rw_join_count_table_streaming_sign(
@@ -1510,8 +1512,9 @@ static bool rw_join_count_table_streaming_sign(
                                            scratch_sig, &eval, error)) {
         return false;
       }
-      if (!eval.valid)
+      if (!eval.valid) {
         continue;
+      }
       emitted_pairs++;
 
       const uint32_t shift = eval.residue_shift;
@@ -1551,10 +1554,12 @@ static bool rw_join_count_table_streaming_sign(
   if (!join_workspace_flush(ws, out, r, error)) {
     return false;
   }
-  if (candidate_pairs_out != NULL)
+  if (candidate_pairs_out != NULL) {
     *candidate_pairs_out += candidate_pairs;
-  if (emitted_pairs_out != NULL)
+  }
+  if (emitted_pairs_out != NULL) {
     *emitted_pairs_out += emitted_pairs;
+  }
   return true;
 }
 /* Enumerate all join pairs, filling index-mode map entries and populating the parent table's
@@ -1610,8 +1615,7 @@ static bool join_map_fill(const qsop_instance_t *qsop, const uint64_t *adj,
           }
           qsop_bitset_copy(witness_scratch, left_rep, words);
           qsop_bitset_or_simd(witness_scratch, right_rep, words, simd);
-          if (!rw_table_rep_index(parent, parent_sig, witness_scratch, words, &parent_rep,
-                                  error)) {
+          if (!rw_table_rep_index(parent, parent_sig, witness_scratch, words, &parent_rep, error)) {
             goto cleanup;
           }
           coord_memo[pcoord] = parent_rep;
@@ -1634,10 +1638,9 @@ static bool join_map_fill(const qsop_instance_t *qsop, const uint64_t *adj,
 #endif
       } else {
         /* Extrinsic fallback: realized span beyond the plan cap. */
-        parity = cross_parity_cached(qsop->nvars, adj, left_rep, left->rep_weights[i], right_rep,
-                                     right->rep_weights[j],
-                                     rw_signature_bits(pool, right->reps[j].signature), words,
-                                     simd);
+        parity = cross_parity_cached(
+            qsop->nvars, adj, left_rep, left->rep_weights[i], right_rep, right->rep_weights[j],
+            rw_signature_bits(pool, right->reps[j].signature), words, simd);
         qsop_bitset_copy(sig_scratch, rw_signature_bits(pool, left->reps[i].signature), words);
         qsop_bitset_xor_simd(sig_scratch, rw_signature_bits(pool, right->reps[j].signature), words,
                              simd);
@@ -1843,18 +1846,14 @@ static bool solve_join_acc_mod(const qsop_instance_t *qsop, const rw_join_map_t 
       qsop_set_error(error, "internal error: modular join map references missing representative");
       return false;
     }
-    const size_t l_start = ws->left_starts[me->left_rep] != UINT32_MAX
-                               ? ws->left_starts[me->left_rep]
-                               : 0;
-    const size_t l_end = ws->left_starts[me->left_rep] != UINT32_MAX
-                             ? ws->left_ends[me->left_rep]
-                             : 0;
-    const size_t r_start = ws->right_starts[me->right_rep] != UINT32_MAX
-                               ? ws->right_starts[me->right_rep]
-                               : 0;
-    const size_t r_end = ws->right_starts[me->right_rep] != UINT32_MAX
-                             ? ws->right_ends[me->right_rep]
-                             : 0;
+    const size_t l_start =
+        ws->left_starts[me->left_rep] != UINT32_MAX ? ws->left_starts[me->left_rep] : 0;
+    const size_t l_end =
+        ws->left_starts[me->left_rep] != UINT32_MAX ? ws->left_ends[me->left_rep] : 0;
+    const size_t r_start =
+        ws->right_starts[me->right_rep] != UINT32_MAX ? ws->right_starts[me->right_rep] : 0;
+    const size_t r_end =
+        ws->right_starts[me->right_rep] != UINT32_MAX ? ws->right_ends[me->right_rep] : 0;
     for (size_t i = l_start; i < l_end; i++) {
       const uint32_t l_res = left->entries[i].residue;
       const uint64_t l_cnt = left->entries[i].count;
@@ -2189,8 +2188,8 @@ static bool solve_fourier_join_streaming(const qsop_instance_t *qsop, const uint
       const uint64_t *right_rep = rw_fourier_assignment(right, j, words);
       rw_transition_eval_t eval;
       if (!rw_compute_join_transition_sign(
-              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i],
-              left_rep, left->assignment_weights[i], right->signatures[j], right_rep,
+              qsop->nvars, adj, pool, &plan, i, j, outside, words, r, left->signatures[i], left_rep,
+              left->assignment_weights[i], right->signatures[j], right_rep,
               right->assignment_weights[j], scratch_sig, &eval, error)) {
         rw_join_plan_free(&plan);
         return false;
@@ -2526,8 +2525,8 @@ static bool solve_sign_edge_crt_use_maps(const qsop_instance_t *qsop,
     const rw_node_t *node = &decomposition->nodes[node_id];
     bool ok = false;
     if (node->kind == RW_NODE_LEAF) {
-      ok = solve_leaf_mod_indexed(qsop, adj, node, decomposition->words, modulus,
-                                  &tables[node_id], leaf_scratch, error);
+      ok = solve_leaf_mod_indexed(qsop, adj, node, decomposition->words, modulus, &tables[node_id],
+                                  leaf_scratch, error);
     } else {
       ok = rw_table_prepopulate_reps_indexed(&tables[node_id], maps[node_id].parent_len, error) &&
            solve_join_acc_mod(qsop, &maps[node_id], &tables[node->left], &tables[node->right],
@@ -2827,8 +2826,9 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
   const size_t w = decomposition->words == 0 ? 1U : decomposition->words;
   uint64_t *scratch = calloc(3U * w, sizeof(*scratch));
   if (scratch == NULL) {
-    for (uint32_t t = 0; t < decomposition->nnodes; t++)
+    for (uint32_t t = 0; t < decomposition->nnodes; t++) {
       rw_table_free(&tables[t]);
+    }
     free(tables);
     rw_signature_pool_free(&pool);
     qsop_result_free(result);
@@ -2848,8 +2848,9 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
   if (outside == NULL) {
     join_workspace_free(&join_ws);
     free(scratch);
-    for (uint32_t t = 0; t < decomposition->nnodes; t++)
+    for (uint32_t t = 0; t < decomposition->nnodes; t++) {
       rw_table_free(&tables[t]);
+    }
     free(tables);
     rw_signature_pool_free(&pool);
     qsop_result_free(result);
@@ -2948,8 +2949,9 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
       join_workspace_free(&join_ws);
       free(scratch);
       free(outside);
-      for (uint32_t t = 0; t < decomposition->nnodes; t++)
+      for (uint32_t t = 0; t < decomposition->nnodes; t++) {
         rw_table_free(&tables[t]);
+      }
       free(tables);
       rw_signature_pool_free(&pool);
       qsop_result_free(result);
@@ -2958,10 +2960,12 @@ bool rw_solve_count_table(const qsop_instance_t *qsop,
     rw_table_sort(&tables[node_id]);
     table_entries += tables[node_id].len;
     signature_entries += tables[node_id].reps_len;
-    if (tables[node_id].len > max_table_entries)
+    if (tables[node_id].len > max_table_entries) {
       max_table_entries = tables[node_id].len;
-    if (tables[node_id].reps_len > max_signature_entries)
+    }
+    if (tables[node_id].reps_len > max_signature_entries) {
       max_signature_entries = tables[node_id].reps_len;
+    }
     if (node->kind == RW_NODE_JOIN) {
       rw_table_free(&tables[node->left]);
       if (node->right != node->left) {

@@ -14,7 +14,7 @@ typedef qsop_qpf_i128_t qpf_i128_t;
 static atomic_uint cyclotomic_cache_state = 0;
 static uint32_t cyclotomic_degrees[QSOP_QPF_CYCLOTOMIC_MAX_ORDER + 1U];
 static int64_t cyclotomic_polynomials[QSOP_QPF_CYCLOTOMIC_MAX_ORDER + 1U]
-                                      [QSOP_QPF_CYCLOTOMIC_MAX_ORDER + 1U];
+                                     [QSOP_QPF_CYCLOTOMIC_MAX_ORDER + 1U];
 
 static void cyclotomic_cache_build(void) {
   for (uint32_t n = 1; n <= QSOP_QPF_CYCLOTOMIC_MAX_ORDER; n++) {
@@ -32,8 +32,7 @@ static void cyclotomic_cache_build(void) {
         const int64_t leading = polynomial[k];
         quotient[k - divisor_degree] = leading;
         for (uint32_t j = 0; j <= divisor_degree; j++) {
-          polynomial[k - divisor_degree + j] -=
-              leading * cyclotomic_polynomials[divisor][j];
+          polynomial[k - divisor_degree + j] -= leading * cyclotomic_polynomials[divisor][j];
         }
       }
       degree -= divisor_degree;
@@ -55,8 +54,7 @@ static void cyclotomic_cache_ensure(void) {
   }
 }
 
-static bool i128_add(qpf_i128_t left, qpf_i128_t right, qpf_i128_t *out,
-                     qsop_error_t *error) {
+static bool i128_add(qpf_i128_t left, qpf_i128_t right, qpf_i128_t *out, qsop_error_t *error) {
   if (__builtin_add_overflow(left, right, out)) {
     qsop_set_error(error, "exact QPF cyclotomic coefficient overflow");
     return false;
@@ -64,8 +62,7 @@ static bool i128_add(qpf_i128_t left, qpf_i128_t right, qpf_i128_t *out,
   return true;
 }
 
-static bool i128_mul(qpf_i128_t left, qpf_i128_t right, qpf_i128_t *out,
-                     qsop_error_t *error) {
+static bool i128_mul(qpf_i128_t left, qpf_i128_t right, qpf_i128_t *out, qsop_error_t *error) {
   if (__builtin_mul_overflow(left, right, out)) {
     qsop_set_error(error, "exact QPF cyclotomic coefficient overflow");
     return false;
@@ -73,8 +70,7 @@ static bool i128_mul(qpf_i128_t left, qpf_i128_t right, qpf_i128_t *out,
   return true;
 }
 
-static bool i128_shift(qpf_i128_t value, uint32_t shift, qpf_i128_t *out,
-                       qsop_error_t *error) {
+static bool i128_shift(qpf_i128_t value, uint32_t shift, qpf_i128_t *out, qsop_error_t *error) {
   if (value == 0) {
     *out = 0;
     return true;
@@ -115,8 +111,7 @@ static bool cyclotomic_reduce(uint32_t order, qpf_i128_t *polynomial, uint32_t m
     for (uint32_t j = 0; j < degree; j++) {
       qpf_i128_t product = 0;
       qpf_i128_t updated = 0;
-      if (!i128_mul(leading, (qpf_i128_t)cyclotomic_polynomials[order][j], &product,
-                    error) ||
+      if (!i128_mul(leading, (qpf_i128_t)cyclotomic_polynomials[order][j], &product, error) ||
           !i128_add(polynomial[k - degree + j], -product, &updated, error)) {
         return false;
       }
@@ -245,8 +240,8 @@ bool qsop_qpf_scalar_cyclotomic(qsop_qpf_scalar_t *out, uint32_t order, uint32_t
   return true;
 }
 
-static bool scalar_compatible(const qsop_qpf_scalar_t *left,
-                              const qsop_qpf_scalar_t *right, qsop_error_t *error) {
+static bool scalar_compatible(const qsop_qpf_scalar_t *left, const qsop_qpf_scalar_t *right,
+                              qsop_error_t *error) {
   if (left->backend != right->backend || left->order != right->order ||
       (left->backend == QSOP_QPF_SCALAR_MODULAR &&
        (left->modulus != right->modulus || left->root != right->root)) ||
@@ -365,8 +360,7 @@ bool qsop_qpf_scalar_mul(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src,
   return true;
 }
 
-bool qsop_qpf_scalar_mul_root(qsop_qpf_scalar_t *scalar, uint64_t exponent,
-                              qsop_error_t *error) {
+bool qsop_qpf_scalar_mul_root(qsop_qpf_scalar_t *scalar, uint64_t exponent, qsop_error_t *error) {
   if (scalar == NULL || scalar->order == 0) {
     qsop_set_error(error, "invalid QPF root-of-unity scalar");
     return false;
@@ -464,8 +458,7 @@ bool qsop_qpf_scalar_is_zero(const qsop_qpf_scalar_t *scalar) {
   return true;
 }
 
-bool qsop_qpf_init(qsop_qpf_t *qpf, uint32_t m, const qsop_qpf_scalar_t *eps,
-                   qsop_error_t *error) {
+bool qsop_qpf_init(qsop_qpf_t *qpf, uint32_t m, const qsop_qpf_scalar_t *eps, qsop_error_t *error) {
   if (qpf == NULL || eps == NULL || eps->order == 0 || eps->order % 4U != 0) {
     qsop_set_error(error, "invalid QPF initialization argument");
     return false;
@@ -581,8 +574,8 @@ bool qsop_qpf_add_constraint(qsop_qpf_t *qpf, const uint64_t *row, uint64_t rhs,
   return true;
 }
 
-bool qsop_qpf_eval(const qsop_qpf_t *qpf, const uint64_t *assignment,
-                   qsop_qpf_scalar_t *out, qsop_error_t *error) {
+bool qsop_qpf_eval(const qsop_qpf_t *qpf, const uint64_t *assignment, qsop_qpf_scalar_t *out,
+                   qsop_error_t *error) {
   if (qpf == NULL || out == NULL || (qpf->words != 0 && assignment == NULL)) {
     qsop_set_error(error, "invalid QPF evaluation argument");
     return false;
@@ -645,15 +638,14 @@ static void add_product_phase(uint8_t *ell, uint64_t *quad, size_t words, uint32
     *constant_phase ^= 2U;
   }
   for (uint32_t i = 0; i < m; i++) {
-    bool coefficient = (left_constant && bit_get(right, i)) ^
-                       (right_constant && bit_get(left, i)) ^
+    bool coefficient = (left_constant && bit_get(right, i)) ^ (right_constant && bit_get(left, i)) ^
                        (bit_get(left, i) && bit_get(right, i));
     if (coefficient) {
       ell[i] ^= 2U;
     }
     for (uint32_t j = i + 1U; j < m; j++) {
-      coefficient = (bit_get(left, i) && bit_get(right, j)) ^
-                    (bit_get(left, j) && bit_get(right, i));
+      coefficient =
+          (bit_get(left, i) && bit_get(right, j)) ^ (bit_get(left, j) && bit_get(right, i));
       if (coefficient) {
         bit_toggle(quad + (size_t)i * words, j);
       }
@@ -686,8 +678,7 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
   uint32_t rank = 0;
   for (uint32_t column = 0; column < old_m && rank < qpf->aff_len; column++) {
     uint32_t pivot = rank;
-    while (pivot < qpf->aff_len &&
-           !bit_get(matrix + (size_t)pivot * old_words, column)) {
+    while (pivot < qpf->aff_len && !bit_get(matrix + (size_t)pivot * old_words, column)) {
       pivot++;
     }
     if (pivot == qpf->aff_len) {
@@ -710,8 +701,7 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
         continue;
       }
       for (size_t word = 0; word < old_words; word++) {
-        matrix[(size_t)row * old_words + word] ^=
-            matrix[(size_t)rank * old_words + word];
+        matrix[(size_t)row * old_words + word] ^= matrix[(size_t)rank * old_words + word];
       }
       rhs[row] ^= rhs[rank];
     }
@@ -741,9 +731,8 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
   const uint32_t free_m = old_m - rank;
   const size_t free_words = qpf_words(free_m);
   uint32_t *free_columns = malloc((size_t)(free_m == 0 ? 1U : free_m) * sizeof(*free_columns));
-  uint64_t *preimages = calloc((size_t)(old_m == 0 ? 1U : old_m) *
-                                   (free_words == 0 ? 1U : free_words),
-                               sizeof(*preimages));
+  uint64_t *preimages = calloc(
+      (size_t)(old_m == 0 ? 1U : old_m) * (free_words == 0 ? 1U : free_words), sizeof(*preimages));
   bool *constants = calloc(old_m == 0 ? 1U : old_m, sizeof(*constants));
   if (free_columns == NULL || preimages == NULL || constants == NULL) {
     free(matrix);
@@ -780,10 +769,8 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
   }
 
   uint8_t *new_ell = calloc(free_m == 0 ? 1U : free_m, sizeof(*new_ell));
-  uint64_t *new_quad = calloc(free_m == 0 || free_words == 0
-                                  ? 1U
-                                  : (size_t)free_m * free_words,
-                              sizeof(*new_quad));
+  uint64_t *new_quad =
+      calloc(free_m == 0 || free_words == 0 ? 1U : (size_t)free_m * free_words, sizeof(*new_quad));
   if (new_ell == NULL || new_quad == NULL) {
     free(matrix);
     free(rhs);
@@ -809,8 +796,8 @@ static bool qpf_parameterize(qsop_qpf_t *qpf, qsop_error_t *error) {
       }
     }
   }
-  const bool phase_ok = qsop_qpf_scalar_mul_root(
-      &qpf->eps, (uint64_t)constant_phase * (qpf->eps.order / 4U), error);
+  const bool phase_ok =
+      qsop_qpf_scalar_mul_root(&qpf->eps, (uint64_t)constant_phase * (qpf->eps.order / 4U), error);
   if (phase_ok) {
     free(qpf->ell);
     free(qpf->quad);
@@ -841,8 +828,8 @@ static bool qpf_shrink_last(qsop_qpf_t *qpf, qsop_error_t *error) {
   const uint32_t new_m = qpf->m - 1U;
   const size_t new_words = qpf_words(new_m);
   uint8_t *ell = calloc(new_m == 0 ? 1U : new_m, sizeof(*ell));
-  uint64_t *quad = calloc(new_m == 0 || new_words == 0 ? 1U : (size_t)new_m * new_words,
-                          sizeof(*quad));
+  uint64_t *quad =
+      calloc(new_m == 0 || new_words == 0 ? 1U : (size_t)new_m * new_words, sizeof(*quad));
   if (ell == NULL || quad == NULL) {
     free(ell);
     free(quad);
@@ -887,9 +874,9 @@ static bool scalar_mul_elimination_factor(qsop_qpf_scalar_t *scalar, uint8_t coe
     factor = *scalar;
     if (factor.backend == QSOP_QPF_SCALAR_MODULAR) {
       const uint64_t i_value = qsop_mod_pow_u64(factor.root, factor.order / 4U, factor.modulus);
-      factor.value = coefficient == 1U ? qsop_mod_add_u64(1U, i_value, factor.modulus)
-                                       : qsop_mod_add_u64(1U, factor.modulus - i_value,
-                                                          factor.modulus);
+      factor.value = coefficient == 1U
+                         ? qsop_mod_add_u64(1U, i_value, factor.modulus)
+                         : qsop_mod_add_u64(1U, factor.modulus - i_value, factor.modulus);
     } else if (factor.backend == QSOP_QPF_SCALAR_COMPLEX) {
       factor.re = 1.0L;
       factor.im = coefficient == 1U ? 1.0L : -1.0L;
@@ -912,8 +899,7 @@ static bool scalar_mul_elimination_factor(qsop_qpf_scalar_t *scalar, uint8_t coe
   return qsop_qpf_scalar_mul(scalar, &factor, error);
 }
 
-bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out,
-                        qsop_error_t *error) {
+bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out, qsop_error_t *error) {
   if (qpf == NULL || out == NULL) {
     qsop_set_error(error, "invalid QPF total-sum argument");
     return false;
@@ -953,8 +939,7 @@ bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out,
     if ((coefficient & 1U) != 0) {
       const uint8_t mu = coefficient == 1U ? 3U : 1U;
       uint32_t constant_phase = 0;
-      add_affine_phase(work.ell, work.quad, work.words, work.m, mu, false, lambda,
-                       &constant_phase);
+      add_affine_phase(work.ell, work.quad, work.words, work.m, mu, false, lambda, &constant_phase);
     } else {
       bool nonzero = false;
       for (size_t word = 0; word < lambda_words; word++) {

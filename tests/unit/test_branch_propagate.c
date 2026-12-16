@@ -90,8 +90,7 @@ static qsop_instance_t *random_instance(uint64_t *seed, uint64_t r, uint32_t n) 
 
 static bool solve(const qsop_instance_t *q, uint32_t target_mode,
                   qsop_branch_single_propagate_t propagate, bool materialized,
-                  qsop_amplitude_t *amp,
-                  qsop_solve_stats_t *stats) {
+                  qsop_amplitude_t *amp, qsop_solve_stats_t *stats) {
   const qsop_branch_single_mode_options_t options = {
       .fallback = QSOP_BRANCH_SINGLE_FALLBACK_ALWAYS,
       .propagate = propagate,

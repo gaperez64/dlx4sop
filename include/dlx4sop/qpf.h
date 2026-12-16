@@ -56,30 +56,24 @@ void qsop_qpf_scalar_modular(qsop_qpf_scalar_t *out, uint32_t order, uint64_t mo
 void qsop_qpf_scalar_complex(qsop_qpf_scalar_t *out, uint32_t order, uint32_t exponent);
 bool qsop_qpf_scalar_cyclotomic(qsop_qpf_scalar_t *out, uint32_t order, uint32_t exponent,
                                 qsop_error_t *error);
-bool qsop_qpf_scalar_add(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src,
-                         qsop_error_t *error);
-bool qsop_qpf_scalar_mul(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src,
-                         qsop_error_t *error);
-bool qsop_qpf_scalar_mul_root(qsop_qpf_scalar_t *scalar, uint64_t exponent,
-                              qsop_error_t *error);
+bool qsop_qpf_scalar_add(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src, qsop_error_t *error);
+bool qsop_qpf_scalar_mul(qsop_qpf_scalar_t *dst, const qsop_qpf_scalar_t *src, qsop_error_t *error);
+bool qsop_qpf_scalar_mul_root(qsop_qpf_scalar_t *scalar, uint64_t exponent, qsop_error_t *error);
 bool qsop_qpf_scalar_negate(qsop_qpf_scalar_t *scalar, qsop_error_t *error);
-bool qsop_qpf_scalar_divide_pow2(qsop_qpf_scalar_t *scalar, uint32_t exponent,
-                                 qsop_error_t *error);
+bool qsop_qpf_scalar_divide_pow2(qsop_qpf_scalar_t *scalar, uint32_t exponent, qsop_error_t *error);
 bool qsop_qpf_scalar_divide_u64_exact(qsop_qpf_scalar_t *scalar, uint64_t divisor,
                                       qsop_error_t *error);
 bool qsop_qpf_scalar_is_zero(const qsop_qpf_scalar_t *scalar);
 
-bool qsop_qpf_init(qsop_qpf_t *qpf, uint32_t m, const qsop_qpf_scalar_t *eps,
-                   qsop_error_t *error);
+bool qsop_qpf_init(qsop_qpf_t *qpf, uint32_t m, const qsop_qpf_scalar_t *eps, qsop_error_t *error);
 void qsop_qpf_free(qsop_qpf_t *qpf);
 bool qsop_qpf_clone(const qsop_qpf_t *source, qsop_qpf_t *out, qsop_error_t *error);
 void qsop_qpf_set_linear(qsop_qpf_t *qpf, uint32_t variable, uint8_t coefficient);
 void qsop_qpf_toggle_quadratic(qsop_qpf_t *qpf, uint32_t left, uint32_t right);
 bool qsop_qpf_add_constraint(qsop_qpf_t *qpf, const uint64_t *row, uint64_t rhs,
                              qsop_error_t *error);
-bool qsop_qpf_eval(const qsop_qpf_t *qpf, const uint64_t *assignment,
-                   qsop_qpf_scalar_t *out, qsop_error_t *error);
-bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out,
-                        qsop_error_t *error);
+bool qsop_qpf_eval(const qsop_qpf_t *qpf, const uint64_t *assignment, qsop_qpf_scalar_t *out,
+                   qsop_error_t *error);
+bool qsop_qpf_total_sum(const qsop_qpf_t *qpf, qsop_qpf_scalar_t *out, qsop_error_t *error);
 
 #endif

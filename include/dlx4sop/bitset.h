@@ -37,13 +37,12 @@ uint32_t qsop_bitset_popcount(const uint64_t *bits, size_t words);
 uint32_t qsop_bitset_popcount_intersection(const uint64_t *left, const uint64_t *right,
                                            size_t words);
 uint32_t qsop_bitset_popcount_intersection_simd(const uint64_t *left, const uint64_t *right,
-                                                size_t words,
-                                                const qsop_simd_vtable_t *simd);
-uint32_t qsop_bitset_popcount_andnot_simd(const uint64_t *left, const uint64_t *right,
-                                          size_t words, const qsop_simd_vtable_t *simd);
+                                                size_t words, const qsop_simd_vtable_t *simd);
+uint32_t qsop_bitset_popcount_andnot_simd(const uint64_t *left, const uint64_t *right, size_t words,
+                                          const qsop_simd_vtable_t *simd);
 uint64_t qsop_bitset_fingerprint(const uint64_t *bits, size_t words);
 uint32_t qsop_gf2_rank_bitsets(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words);
-uint32_t qsop_gf2_rank_bitsets_simd(uint64_t *rows, uint32_t nrows, uint32_t ncols,
-                                    size_t words, const qsop_simd_vtable_t *simd);
+uint32_t qsop_gf2_rank_bitsets_simd(uint64_t *rows, uint32_t nrows, uint32_t ncols, size_t words,
+                                    const qsop_simd_vtable_t *simd);
 
 #endif

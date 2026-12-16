@@ -1,9 +1,9 @@
+#include "../core/qsop_internal.h"
 #include "cost.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/qpf.h"
-#include "rankwidth_internal.h"
 #include "qpf_magic.h"
-#include "../core/qsop_internal.h"
+#include "rankwidth_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -62,9 +62,8 @@ void rw_linear_section_free(rw_linear_section_t *section) {
 }
 
 bool rw_linear_section_build(const qsop_instance_t *qsop,
-                             const qsop_rankwidth_decomposition_t *decomposition,
-                             uint32_t node, const uint64_t *adj, rw_linear_section_t *out,
-                             qsop_error_t *error) {
+                             const qsop_rankwidth_decomposition_t *decomposition, uint32_t node,
+                             const uint64_t *adj, rw_linear_section_t *out, qsop_error_t *error) {
   if (qsop == NULL || decomposition == NULL || out == NULL || node >= decomposition->nnodes ||
       (qsop->nedges != 0U && adj == NULL)) {
     qsop_set_error(error, "invalid rankwidth linear-section argument");
@@ -72,11 +71,11 @@ bool rw_linear_section_build(const qsop_instance_t *qsop,
   }
   *out = (rw_linear_section_t){.nbits = qsop->nvars, .words = decomposition->words};
   const size_t words = decomposition->words;
-  const size_t rows_size = (size_t)(qsop->nvars == 0 ? 1U : qsop->nvars) *
-                           (words == 0 ? 1U : words);
+  const size_t rows_size =
+      (size_t)(qsop->nvars == 0 ? 1U : qsop->nvars) * (words == 0 ? 1U : words);
   out->pivots = calloc(qsop->nvars == 0 ? 1U : qsop->nvars, sizeof(*out->pivots));
-  out->pivot_to_index = malloc((size_t)(qsop->nvars == 0 ? 1U : qsop->nvars) *
-                               sizeof(*out->pivot_to_index));
+  out->pivot_to_index =
+      malloc((size_t)(qsop->nvars == 0 ? 1U : qsop->nvars) * sizeof(*out->pivot_to_index));
   out->basis = calloc(rows_size, sizeof(*out->basis));
   out->preimages = calloc(rows_size, sizeof(*out->preimages));
   uint64_t *outside = calloc(words == 0 ? 1U : words, sizeof(*outside));
@@ -173,8 +172,7 @@ void rw_linear_section_apply(const rw_linear_section_t *section, const uint64_t 
   qsop_bitset_zero(assignment, section->words);
   for (uint32_t i = 0; i < section->dim; i++) {
     if (qsop_bitset_get(coord, i)) {
-      qsop_bitset_xor(assignment, section->preimages + (size_t)i * section->words,
-                      section->words);
+      qsop_bitset_xor(assignment, section->preimages + (size_t)i * section->words, section->words);
     }
   }
 }
@@ -189,17 +187,16 @@ static uint32_t crossing_parity(uint32_t nvars, const uint64_t *adj, const uint6
       if (v >= nvars) {
         break;
       }
-      parity ^= qsop_bitset_popcount_intersection(
-                    qsop_bitset_const_row(adj, words, v), right, words) &
-                1U;
+      parity ^=
+          qsop_bitset_popcount_intersection(qsop_bitset_const_row(adj, words, v), right, words) &
+          1U;
       bits &= bits - 1U;
     }
   }
   return parity & 1U;
 }
 
-bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop,
-                            const rw_linear_section_t *left,
+bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop, const rw_linear_section_t *left,
                             const rw_linear_section_t *right, const uint64_t *adj,
                             uint64_t **out_rows, size_t *out_words, qsop_error_t *error) {
   if (qsop == NULL || left == NULL || right == NULL || out_rows == NULL || out_words == NULL ||
@@ -210,8 +207,8 @@ bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop,
   *out_rows = NULL;
   *out_words = ((size_t)right->dim + 63U) / 64U;
   const size_t allocation_words = *out_words == 0 ? 1U : *out_words;
-  uint64_t *rows = calloc((size_t)(left->dim == 0 ? 1U : left->dim) * allocation_words,
-                          sizeof(*rows));
+  uint64_t *rows =
+      calloc((size_t)(left->dim == 0 ? 1U : left->dim) * allocation_words, sizeof(*rows));
   if (rows == NULL) {
     qsop_delegate_refuse(error, "out of memory while allocating a rankwidth QPF crossing matrix");
     return false;
@@ -219,8 +216,7 @@ bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop,
   if (adj != NULL) {
     for (uint32_t i = 0; i < left->dim; i++) {
       for (uint32_t j = 0; j < right->dim; j++) {
-        if (crossing_parity(qsop->nvars, adj,
-                            left->preimages + (size_t)i * left->words,
+        if (crossing_parity(qsop->nvars, adj, left->preimages + (size_t)i * left->words,
                             right->preimages + (size_t)j * right->words, left->words)) {
           qsop_bitset_set(rows + (size_t)i * allocation_words, j);
         }
@@ -288,8 +284,8 @@ static bool build_induced_instance(const qsop_instance_t *qsop, const uint64_t *
       nedges++;
     }
   }
-  *sub = (qsop_instance_t){.r = qsop->r, .nvars = nvars, .norm_h = 0U, .constant = 0U,
-                           .nedges = nedges};
+  *sub = (qsop_instance_t){
+      .r = qsop->r, .nvars = nvars, .norm_h = 0U, .constant = 0U, .nedges = nedges};
   sub->unary = calloc(nvars == 0 ? 1U : nvars, sizeof(*sub->unary));
   sub->edge_u = calloc(nedges == 0 ? 1U : nedges, sizeof(*sub->edge_u));
   sub->edge_v = calloc(nedges == 0 ? 1U : nedges, sizeof(*sub->edge_v));
@@ -319,9 +315,8 @@ static bool build_induced_instance(const qsop_instance_t *qsop, const uint64_t *
 
 static bool rw_qpf_rebuild(const qsop_instance_t *qsop,
                            const qsop_rankwidth_decomposition_t *decomposition, uint32_t node,
-                           uint32_t target_mode, uint64_t budget,
-                           const qsop_qpf_scalar_t *unit, rw_qpf_list_t *out,
-                           qsop_error_t *error) {
+                           uint32_t target_mode, uint64_t budget, const qsop_qpf_scalar_t *unit,
+                           rw_qpf_list_t *out, qsop_error_t *error) {
   qsop_instance_t sub = {0};
   uint32_t *globals = NULL;
   qsop_qpf_term_list_t decomposition_terms = {0};
@@ -347,8 +342,8 @@ static bool rw_qpf_rebuild(const qsop_instance_t *qsop,
   for (uint64_t i = 0; i < out->len && ok; i++) {
     out->terms[i].qpf = decomposition_terms.terms[i];
     decomposition_terms.terms[i] = (qsop_qpf_t){0};
-    out->terms[i].variables = malloc((size_t)(sub.nvars == 0 ? 1U : sub.nvars) *
-                                     sizeof(*out->terms[i].variables));
+    out->terms[i].variables =
+        malloc((size_t)(sub.nvars == 0 ? 1U : sub.nvars) * sizeof(*out->terms[i].variables));
     out->terms[i].fixed_assignment = calloc(decomposition->words == 0 ? 1U : decomposition->words,
                                             sizeof(*out->terms[i].fixed_assignment));
     if (out->terms[i].variables == NULL || out->terms[i].fixed_assignment == NULL) {
@@ -380,10 +375,10 @@ static bool rw_qpf_term_product(const qsop_instance_t *qsop, const uint64_t *adj
   if (right_m > UINT32_MAX - left_m || !qsop_qpf_init(&out->qpf, left_m + right_m, &eps, error)) {
     return false;
   }
-  out->variables = malloc((size_t)(left_m + right_m == 0 ? 1U : left_m + right_m) *
-                          sizeof(*out->variables));
-  out->fixed_assignment = calloc(global_words == 0 ? 1U : global_words,
-                                 sizeof(*out->fixed_assignment));
+  out->variables =
+      malloc((size_t)(left_m + right_m == 0 ? 1U : left_m + right_m) * sizeof(*out->variables));
+  out->fixed_assignment =
+      calloc(global_words == 0 ? 1U : global_words, sizeof(*out->fixed_assignment));
   if (out->variables == NULL || out->fixed_assignment == NULL) {
     qsop_delegate_refuse(error, "out of memory while joining rankwidth QPF terms");
     return false;
@@ -409,8 +404,7 @@ static bool rw_qpf_term_product(const qsop_instance_t *qsop, const uint64_t *adj
       }
     }
   }
-  uint64_t *constraint = calloc(out->qpf.words == 0 ? 1U : out->qpf.words,
-                                sizeof(*constraint));
+  uint64_t *constraint = calloc(out->qpf.words == 0 ? 1U : out->qpf.words, sizeof(*constraint));
   if (constraint == NULL) {
     qsop_delegate_refuse(error, "out of memory while joining rankwidth QPF constraints");
     return false;
@@ -460,8 +454,7 @@ static bool rw_qpf_term_product(const qsop_instance_t *qsop, const uint64_t *adj
       if ((qsop_bitset_popcount_intersection(qsop_bitset_const_row(adj, global_words, v),
                                              left->fixed_assignment, global_words) &
            1U) != 0U) {
-        qsop_qpf_set_linear(&out->qpf, left_m + j,
-                            (uint8_t)(out->qpf.ell[left_m + j] + 2U));
+        qsop_qpf_set_linear(&out->qpf, left_m + j, (uint8_t)(out->qpf.ell[left_m + j] + 2U));
       }
     }
     for (uint32_t i = 0; i < left_m; i++) {
@@ -519,8 +512,8 @@ static void rw_qpf_signature(const qsop_instance_t *qsop, const uint64_t *adj,
 }
 
 static bool rw_qpf_collapse(const qsop_instance_t *qsop,
-                            const qsop_rankwidth_decomposition_t *decomposition,
-                            uint32_t node, const uint64_t *adj, const rw_qpf_list_t *source,
+                            const qsop_rankwidth_decomposition_t *decomposition, uint32_t node,
+                            const uint64_t *adj, const rw_qpf_list_t *source,
                             const rw_linear_section_t *section, rw_qpf_list_t *out,
                             qsop_error_t *error) {
   if (section->dim >= 64U) {
@@ -554,12 +547,12 @@ static bool rw_qpf_collapse(const qsop_instance_t *qsop,
         break;
       }
       const uint64_t fixed_coordinate = coordinate[0];
-      uint64_t *variable_coordinates = calloc(term->qpf.m == 0 ? 1U : term->qpf.m,
-                                              sizeof(*variable_coordinates));
-      uint64_t *unit_assignment = calloc(out->words == 0 ? 1U : out->words,
-                                         sizeof(*unit_assignment));
-      uint64_t *constraint = calloc(term->qpf.words == 0 ? 1U : term->qpf.words,
-                                    sizeof(*constraint));
+      uint64_t *variable_coordinates =
+          calloc(term->qpf.m == 0 ? 1U : term->qpf.m, sizeof(*variable_coordinates));
+      uint64_t *unit_assignment =
+          calloc(out->words == 0 ? 1U : out->words, sizeof(*unit_assignment));
+      uint64_t *constraint =
+          calloc(term->qpf.words == 0 ? 1U : term->qpf.words, sizeof(*constraint));
       if (variable_coordinates == NULL || unit_assignment == NULL || constraint == NULL) {
         free(variable_coordinates);
         free(unit_assignment);
@@ -608,8 +601,8 @@ static bool rw_qpf_collapse(const qsop_instance_t *qsop,
       break;
     }
     out->terms[alpha].variables = calloc(1U, sizeof(*out->terms[alpha].variables));
-    out->terms[alpha].fixed_assignment = calloc(out->words == 0 ? 1U : out->words,
-                                                sizeof(*out->terms[alpha].fixed_assignment));
+    out->terms[alpha].fixed_assignment =
+        calloc(out->words == 0 ? 1U : out->words, sizeof(*out->terms[alpha].fixed_assignment));
     coordinate[0] = alpha;
     if (out->terms[alpha].variables == NULL || out->terms[alpha].fixed_assignment == NULL) {
       qsop_delegate_refuse(error, "out of memory while storing a collapsed rankwidth QPF point");
@@ -653,8 +646,7 @@ static uint64_t rw_qpf_node_rebuild_bound(const qsop_instance_t *qsop,
 static bool rw_qpf_forecast(const qsop_instance_t *qsop,
                             const qsop_rankwidth_decomposition_t *decomposition,
                             const uint64_t *adj, uint32_t target_mode, uint64_t budget,
-                            uint64_t *bounds, rw_linear_section_t *sections,
-                            qsop_error_t *error) {
+                            uint64_t *bounds, rw_linear_section_t *sections, qsop_error_t *error) {
   for (uint32_t i = 0; i < decomposition->postorder_len; i++) {
     const uint32_t node = decomposition->postorder[i];
     if (!rw_linear_section_build(qsop, decomposition, node, adj, &sections[node], error)) {
@@ -674,9 +666,8 @@ static bool rw_qpf_forecast(const qsop_instance_t *qsop,
     if (source == UINT64_MAX || source > budget) {
       return true;
     }
-    const uint64_t point = sections[node].dim >= 64U
-                               ? UINT64_MAX
-                               : UINT64_C(1) << sections[node].dim;
+    const uint64_t point =
+        sections[node].dim >= 64U ? UINT64_MAX : UINT64_C(1) << sections[node].dim;
     bounds[node] = point < source ? point : source;
   }
   return true;
@@ -685,8 +676,8 @@ static bool rw_qpf_forecast(const qsop_instance_t *qsop,
 bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
                                const qsop_rankwidth_decomposition_t *decomposition,
                                const uint64_t *adj, uint32_t target_mode, uint64_t max_terms,
-                               bool *out_handled, qsop_amplitude_t *out,
-                               qsop_solve_stats_t *stats, qsop_error_t *error) {
+                               bool *out_handled, qsop_amplitude_t *out, qsop_solve_stats_t *stats,
+                               qsop_error_t *error) {
   if (out_handled == NULL || out == NULL) {
     qsop_set_error(error, "invalid rankwidth QPF hybrid output");
     return false;
@@ -699,8 +690,8 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
   }
   qsop_qpf_scalar_t unit = {0};
   qsop_qpf_scalar_complex(&unit, order, 0U);
-  uint64_t *bounds = calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes,
-                            sizeof(*bounds));
+  uint64_t *bounds =
+      calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes, sizeof(*bounds));
   rw_linear_section_t *sections =
       calloc(decomposition->nnodes == 0 ? 1U : decomposition->nnodes, sizeof(*sections));
   rw_qpf_list_t *lists =
@@ -751,9 +742,8 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
       rw_qpf_list_free(&source);
       break;
     }
-    const uint64_t point_bound = sections[node].dim >= 64U
-                                     ? UINT64_MAX
-                                     : UINT64_C(1) << sections[node].dim;
+    const uint64_t point_bound =
+        sections[node].dim >= 64U ? UINT64_MAX : UINT64_C(1) << sections[node].dim;
     /* Point form wins ties: this preserves the established table representation whenever it is
      * no larger, and guarantees the zero-dimensional root is actually summed out. */
     if (point_bound <= source.len) {
@@ -791,8 +781,7 @@ bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
     } else {
       qsop_qpf_scalar_t scalar = root->terms[0].qpf.eps;
       const uint64_t constant_phase =
-          (uint64_t)(((qsop_qpf_u128_t)(target_mode % qsop->r) *
-                      (qsop->constant % qsop->r)) %
+          (uint64_t)(((qsop_qpf_u128_t)(target_mode % qsop->r) * (qsop->constant % qsop->r)) %
                      qsop->r);
       ok = qsop_qpf_scalar_mul_root(&scalar, constant_phase * (order / qsop->r), error);
       if (ok) {

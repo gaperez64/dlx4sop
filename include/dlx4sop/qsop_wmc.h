@@ -31,12 +31,12 @@
  */
 
 typedef enum {
-  QSOP_WMC_ENCODING_RESIDUE,          /* mod-r adder + plain #SAT (residue-accumulator) */
-  QSOP_WMC_ENCODING_AMPLITUDE,        /* Tseitin AND aux, complex weights (amp-and) */
-  QSOP_WMC_ENCODING_AMP_SOFT,         /* implication aux, (omega^b - 1) weights (amp-soft) */
-  QSOP_WMC_ENCODING_RESIDUE_FOURIER,  /* r WPCNF blocks (one per Fourier exponent t) + outer iDFT */
-  QSOP_WMC_ENCODING_AMP_BLOCK,        /* block counter + residue-pair selectors, amp-soft fallback */
-  QSOP_WMC_ENCODING_AMP_AND = QSOP_WMC_ENCODING_AMPLITUDE,  /* alias */
+  QSOP_WMC_ENCODING_RESIDUE,         /* mod-r adder + plain #SAT (residue-accumulator) */
+  QSOP_WMC_ENCODING_AMPLITUDE,       /* Tseitin AND aux, complex weights (amp-and) */
+  QSOP_WMC_ENCODING_AMP_SOFT,        /* implication aux, (omega^b - 1) weights (amp-soft) */
+  QSOP_WMC_ENCODING_RESIDUE_FOURIER, /* r WPCNF blocks (one per Fourier exponent t) + outer iDFT */
+  QSOP_WMC_ENCODING_AMP_BLOCK,       /* block counter + residue-pair selectors, amp-soft fallback */
+  QSOP_WMC_ENCODING_AMP_AND = QSOP_WMC_ENCODING_AMPLITUDE, /* alias */
 } qsop_wmc_encoding_t;
 
 /* Structural statistics collected during WMC export. */
@@ -84,20 +84,20 @@ typedef enum {
 } qsop_wmc_preprocess_t;
 
 typedef struct qsop_wmc_options {
-  qsop_wmc_encoding_t encoding; /* which encoding to emit */
-  bool all_residues;    /* RESIDUE: emit one CNF block per residue 0..r-1 */
-  uint32_t residue;     /* RESIDUE: residue to emit when !all_residues */
-  bool emit_metadata;   /* prefix each block with `c` comment metadata */
+  qsop_wmc_encoding_t encoding;     /* which encoding to emit */
+  bool all_residues;                /* RESIDUE: emit one CNF block per residue 0..r-1 */
+  uint32_t residue;                 /* RESIDUE: residue to emit when !all_residues */
+  bool emit_metadata;               /* prefix each block with `c` comment metadata */
   qsop_wmc_preprocess_t preprocess; /* factor-graph preprocessing before WPCNF write */
-  uint32_t peel2_fill_budget;  /* PEEL2_SAFE: max fill edges to create (default 0 = unlimited) */
+  uint32_t peel2_fill_budget; /* PEEL2_SAFE: max fill edges to create (default 0 = unlimited) */
   /* RESIDUE_FOURIER: inner amplitude encoding for each Fourier exponent block.
    * Accepts AMPLITUDE (amp-and) or AMP_SOFT. Defaults to AMP_SOFT. */
   qsop_wmc_encoding_t fourier_inner;
-  bool fourier_all_modes;   /* RESIDUE_FOURIER: emit every t when true */
-  uint32_t fourier_mode;    /* RESIDUE_FOURIER: single t when !fourier_all_modes */
+  bool fourier_all_modes;      /* RESIDUE_FOURIER: emit every t when true */
+  uint32_t fourier_mode;       /* RESIDUE_FOURIER: single t when !fourier_all_modes */
   qsop_wmc_stats_t *stats_out; /* if non-NULL, filled with structural stats */
-  uint32_t block_min_side;    /* AMP_BLOCK: min |A|, |B| for a block to qualify (default 4) */
-  int64_t  block_min_savings; /* AMP_BLOCK: min (|A|*|B| - est_block_cost) to trigger (default 0) */
+  uint32_t block_min_side;     /* AMP_BLOCK: min |A|, |B| for a block to qualify (default 4) */
+  int64_t block_min_savings; /* AMP_BLOCK: min (|A|*|B| - est_block_cost) to trigger (default 0) */
 } qsop_wmc_options_t;
 
 /* Sensible defaults: residue encoding, all residues, metadata on, no preprocess, no stats. */
@@ -111,7 +111,7 @@ qsop_wmc_options_t qsop_wmc_options_default(void);
  * written regardless of `all_residues`. Returns false and fills `error` on
  * bad arguments, an out-of-range residue, or a write failure.
  */
-bool qsop_wmc_write(FILE *file, const qsop_instance_t *qsop,
-                    const qsop_wmc_options_t *options, qsop_error_t *error);
+bool qsop_wmc_write(FILE *file, const qsop_instance_t *qsop, const qsop_wmc_options_t *options,
+                    qsop_error_t *error);
 
 #endif

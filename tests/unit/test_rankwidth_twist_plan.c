@@ -523,8 +523,8 @@ static int test_cost_policy(void) {
                          &(rw_tripartite_profile_t){.p_ab = 8, .p_ac = 8, .p_bc = 8}, f64, 128,
                          cubic.selected_workspace_bytes);
   const uint64_t trial_ns = rw_tripartite_product_ns(256, 256, UINT64_C(1) << 24, 64, f64);
-  if (!strassen.feasible || strassen.strassen_leaf != 64 || !cubic.feasible ||
-      !tight.feasible || tight.strassen_leaf || tight.selected_ns != cubic.selected_ns ||
+  if (!strassen.feasible || strassen.strassen_leaf != 64 || !cubic.feasible || !tight.feasible ||
+      tight.strassen_leaf || tight.selected_ns != cubic.selected_ns ||
       strassen.selected_ns != cubic.selected_ns + trial_ns) {
     fputs("cost policy: Strassen forecast or workspace fallback is wrong\n", stderr);
     return 1;

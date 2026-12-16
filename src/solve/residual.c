@@ -1,8 +1,8 @@
 #include "dlx4sop/residual.h"
+#include "../core/qsop_internal.h"
 #include "dlx4sop/bitset.h"
 #include "dlx4sop/min_fill.h"
 #include "dlx4sop/simd.h"
-#include "../core/qsop_internal.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>

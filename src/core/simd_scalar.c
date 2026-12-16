@@ -65,8 +65,9 @@ static void simd_scalar_complex_mul_assign_f64(double *restrict out_re, double *
 }
 
 static void simd_scalar_complex_scale_f64(double *restrict out_re, double *restrict out_im,
-                                          const double *restrict in_re, const double *restrict in_im,
-                                          double scale_re, double scale_im, size_t n) {
+                                          const double *restrict in_re,
+                                          const double *restrict in_im, double scale_re,
+                                          double scale_im, size_t n) {
   for (size_t i = 0; i < n; i++) {
     const double re = in_re[i];
     const double im = in_im[i];

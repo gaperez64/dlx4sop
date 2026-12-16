@@ -533,8 +533,8 @@ static inline size_t rw_single_value_size(qsop_rankwidth_single_precision_t prec
 }
 
 static inline bool rw_strassen_crossover_valid(uint32_t crossover) {
-  return crossover == 0 || (crossover >= 2 && crossover <= 4096 &&
-                           (crossover & (crossover - 1)) == 0);
+  return crossover == 0 ||
+         (crossover >= 2 && crossover <= 4096 && (crossover & (crossover - 1)) == 0);
 }
 uint32_t rw_strassen_default_crossover(qsop_rankwidth_single_precision_t precision);
 uint64_t rw_tripartite_product_ns(size_t side, size_t inner, uint64_t products, size_t leaf,
@@ -571,23 +571,21 @@ bool rw_structural_tripartite_profile_bounded(const uint64_t *adj, uint32_t nvar
                                               qsop_work_budget_t *budget, qsop_error_t *error);
 
 bool rw_linear_section_build(const qsop_instance_t *qsop,
-                             const qsop_rankwidth_decomposition_t *decomposition,
-                             uint32_t node, const uint64_t *adj, rw_linear_section_t *out,
-                             qsop_error_t *error);
+                             const qsop_rankwidth_decomposition_t *decomposition, uint32_t node,
+                             const uint64_t *adj, rw_linear_section_t *out, qsop_error_t *error);
 void rw_linear_section_free(rw_linear_section_t *section);
 bool rw_linear_section_coord(const rw_linear_section_t *section, const uint64_t *signature,
                              uint64_t *coord, qsop_error_t *error);
 void rw_linear_section_apply(const rw_linear_section_t *section, const uint64_t *coord,
                              uint64_t *assignment);
-bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop,
-                            const rw_linear_section_t *left,
+bool rw_qpf_crossing_matrix(const qsop_instance_t *qsop, const rw_linear_section_t *left,
                             const rw_linear_section_t *right, const uint64_t *adj,
                             uint64_t **out_rows, size_t *out_words, qsop_error_t *error);
 bool rw_qpf_hybrid_single_mode(const qsop_instance_t *qsop,
                                const qsop_rankwidth_decomposition_t *decomposition,
                                const uint64_t *adj, uint32_t target_mode, uint64_t max_terms,
-                               bool *out_handled, qsop_amplitude_t *out,
-                               qsop_solve_stats_t *stats, qsop_error_t *error);
+                               bool *out_handled, qsop_amplitude_t *out, qsop_solve_stats_t *stats,
+                               qsop_error_t *error);
 
 uint32_t rw_decomposition_width(const qsop_rankwidth_decomposition_t *decomposition,
                                 const uint64_t *adj, qsop_solve_stats_t *stats,
@@ -628,8 +626,8 @@ void rw_pair_linear_order(const uint64_t *adj, const uint32_t *order, uint32_t n
 
 bool rw_decomposition_generate_single_default(const qsop_instance_t *qsop,
                                               const qsop_rankwidth_decomposition_options_t *options,
-                                              qsop_rankwidth_decomposition_t **out,
-                                              bool *used_best, qsop_error_t *error);
+                                              qsop_rankwidth_decomposition_t **out, bool *used_best,
+                                              qsop_error_t *error);
 
 void rw_fill_all_vars(uint64_t *bits, uint32_t nvars, size_t words);
 
@@ -704,7 +702,6 @@ bool rw_reserve_join_map(rw_join_map_t *map, size_t needed, qsop_error_t *error)
 
 bool rw_reserve_reps(rw_table_t *table, size_t needed, size_t words, qsop_error_t *error);
 
-
 void rw_signature_pool_free(rw_signature_pool_t *pool);
 
 bool rw_signature_pool_init(rw_signature_pool_t *pool, size_t words, qsop_error_t *error);
@@ -747,16 +744,13 @@ bool rw_solve_no_edges_count_table_mod_once(const qsop_instance_t *qsop, uint64_
                                             uint64_t *counts, qsop_solve_stats_t *stats,
                                             qsop_solve_trace_t *trace, qsop_error_t *error);
 
-bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
-                               const qsop_rankwidth_decomposition_t *decomposition,
-                               const uint64_t *adj, uint32_t target_mode, int *out_scale_exp2,
-                               long double *out_re, long double *out_im,
-                               long double *out_numeric_error_bound,
-                               qsop_rankwidth_single_kernel_t kernel,
-                               uint64_t materialize_join_max_pairs, uint64_t memory_budget_bytes,
-                               size_t strassen_crossover, bool *used_strassen,
-                               qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                               qsop_error_t *error);
+bool rw_solve_single_mode_once(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    const uint64_t *adj, uint32_t target_mode, int *out_scale_exp2, long double *out_re,
+    long double *out_im, long double *out_numeric_error_bound,
+    qsop_rankwidth_single_kernel_t kernel, uint64_t materialize_join_max_pairs,
+    uint64_t memory_budget_bytes, size_t strassen_crossover, bool *used_strassen,
+    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace, qsop_error_t *error);
 
 bool rw_solve_single_mode_once_f64(
     const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
@@ -764,9 +758,8 @@ bool rw_solve_single_mode_once_f64(
     long double *out_im, long double *out_numeric_error_bound,
     qsop_rankwidth_single_kernel_t kernel, uint64_t materialize_join_max_pairs,
     uint64_t memory_budget_bytes, size_t strassen_crossover, bool *used_strassen,
-    const qsop_simd_vtable_t *simd,
-    qsop_solve_stats_t *stats,
-    qsop_solve_trace_t *trace, qsop_error_t *error);
+    const qsop_simd_vtable_t *simd, qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+    qsop_error_t *error);
 
 bool rw_table_add_entry(rw_table_t *table, uint32_t signature, uint32_t residue, uint64_t count,
                         qsop_error_t *error);

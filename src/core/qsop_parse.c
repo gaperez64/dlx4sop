@@ -153,8 +153,7 @@ static bool no_more_tokens(parser_t *parser, const char *line, char **cursor) {
   return false;
 }
 
-static bool parse_u32_token(parser_t *parser, const char *line, const char *token,
-                            uint32_t *out) {
+static bool parse_u32_token(parser_t *parser, const char *line, const char *token, uint32_t *out) {
   if (token == NULL) {
     set_error(parser, 1, "missing unsigned integer");
     return false;
@@ -176,8 +175,7 @@ static bool parse_u32_token(parser_t *parser, const char *line, const char *toke
   return true;
 }
 
-static bool parse_u64_token(parser_t *parser, const char *line, const char *token,
-                            uint64_t *out) {
+static bool parse_u64_token(parser_t *parser, const char *line, const char *token, uint64_t *out) {
   if (token == NULL) {
     set_error(parser, 1, "missing unsigned integer");
     return false;
@@ -224,8 +222,8 @@ static bool parse_vertex_token(parser_t *parser, const char *line, const char *t
     return false;
   }
   if (value >= parser->nvars) {
-    set_error(parser, column_of(line, token), "vertex %" PRIu32 " is outside 0..%" PRIu32,
-              value, parser->nvars == 0 ? 0 : parser->nvars - 1U);
+    set_error(parser, column_of(line, token), "vertex %" PRIu32 " is outside 0..%" PRIu32, value,
+              parser->nvars == 0 ? 0 : parser->nvars - 1U);
     return false;
   }
 
@@ -257,8 +255,7 @@ static bool parse_header(parser_t *parser, const char *line, char **cursor) {
   }
 
   if (strcmp(kind, "qsop-sign") != 0) {
-    set_error(parser, column_of(line, kind),
-              "QSOP header must use p qsop-sign");
+    set_error(parser, column_of(line, kind), "QSOP header must use p qsop-sign");
     return false;
   }
 
@@ -331,8 +328,7 @@ static bool parse_unary(parser_t *parser, const char *line, char **cursor) {
 
   uint32_t v = 0;
   uint64_t b = 0;
-  if (!parse_vertex_token(parser, line, v_tok, &v) ||
-      !parse_coeff_token(parser, line, b_tok, &b)) {
+  if (!parse_vertex_token(parser, line, v_tok, &v) || !parse_coeff_token(parser, line, b_tok, &b)) {
     return false;
   }
 
@@ -548,7 +544,8 @@ static bool normalize(parser_t *parser, qsop_instance_t **out) {
     if (qsop->input_var_ids == NULL) {
       free(renumber);
       qsop_free(qsop);
-      set_global_error(parser->error, parser->path, "out of memory while saving input variable IDs");
+      set_global_error(parser->error, parser->path,
+                       "out of memory while saving input variable IDs");
       return false;
     }
     for (uint32_t v = 0; v < parser->nvars; v++) {

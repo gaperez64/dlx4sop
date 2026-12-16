@@ -21,16 +21,17 @@ int main(int argc, char **argv) {
   const size_t crossover = strtoul(argv[3], NULL, 10);
   const unsigned iterations = (unsigned)strtoul(argv[4], NULL, 10);
   const unsigned inner_dim = argc == 6 ? (unsigned)strtoul(argv[5], NULL, 10) : dim;
-  if (dim < 5 || dim > 12 || !iterations ||
-      inner_dim < dim || inner_dim > 12 ||
+  if (dim < 5 || dim > 12 || !iterations || inner_dim < dim || inner_dim > 12 ||
       (crossover && (crossover < 2 || (crossover & (crossover - 1))))) {
     return EXIT_FAILURE;
   }
   const size_t side = (size_t)1 << dim, inner = (size_t)1 << inner_dim;
   const size_t leaf = crossover && side >= crossover ? crossover / 2 : 0;
-  rw_tripartite_t plan = {
-      .dim = {dim + inner_dim, dim + inner_dim, 2 * dim},
-      .p_ab = inner_dim, .p_ac = dim, .p_bc = dim, .gamma_re = 1};
+  rw_tripartite_t plan = {.dim = {dim + inner_dim, dim + inner_dim, 2 * dim},
+                          .p_ab = inner_dim,
+                          .p_ac = dim,
+                          .p_bc = dim,
+                          .gamma_re = 1};
   const bool f64 = !strcmp(argv[1], "double");
   const size_t elem_size = f64 ? sizeof(double) : sizeof(long double);
   const qsop_simd_vtable_t *simd = qsop_simd_resolve(QSOP_SIMD_KERNEL_AUTO);
@@ -58,7 +59,7 @@ int main(int argc, char **argv) {
     plan.strassen_leaf = leaf;
     if (f64) {
       ops = rw_tripartite_contract_f64(&plan, p[0], p[1], p[2], p[3], p[4], p[5], NULL, &ns, simd,
-                                 &vectorized_ops);
+                                       &vectorized_ops);
     } else {
       ops = rw_tripartite_contract_l(&plan, p[0], p[1], p[2], p[3], p[4], p[5], NULL, &ns);
     }

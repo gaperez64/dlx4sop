@@ -1020,8 +1020,8 @@ static bool solve_tripartite_join(rw_tripartite_join_t *join, const rw_single_sh
     /* These radii include both child errors and the output basis and scale.
      * Try fewer splits if the extra rounding would increase the radius by over 1/16. */
     while (form->strassen_leaf < side) {
-      form->strassen_radius = complex_join_error(
-          a_bound, b_bound, a, b, RW_SINGLE_JOIN_TRIPARTITE, NULL, form, eps);
+      form->strassen_radius =
+          complex_join_error(a_bound, b_bound, a, b, RW_SINGLE_JOIN_TRIPARTITE, NULL, form, eps);
       if (isfinite(form->strassen_radius) && form->strassen_radius <= cubic_radius * 1.0625L &&
           rw_tripartite_product_ns(side, inner, products, form->strassen_leaf, precision) <
               cubic_ns) {
@@ -1044,7 +1044,7 @@ static bool solve_tripartite_join(rw_tripartite_join_t *join, const rw_single_sh
     if (ops && stats) {
       qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_vectorized_ops, vectorized_ops);
       qsop_add_saturating_u64(&stats->rankwidth_tripartite_simd_scalar_fallback_ops,
-                             ops - vectorized_ops);
+                              ops - vectorized_ops);
     }
   } else {
     ops =
@@ -1076,7 +1076,8 @@ static bool solve_tripartite_join(rw_tripartite_join_t *join, const rw_single_sh
     qsop_trace_emit(trace, "rankwidth.single_join.strassen_leaf", node_id, form->strassen_leaf, 0);
   }
   if (form->strassen_leaf != planned_leaf) {
-    qsop_trace_emit(trace, "rankwidth.single_join.strassen_bound_limited", node_id, planned_leaf, 0);
+    qsop_trace_emit(trace, "rankwidth.single_join.strassen_bound_limited", node_id, planned_leaf,
+                    0);
   }
   return true;
 }
@@ -2008,16 +2009,13 @@ static void single_mode_no_edges(const qsop_instance_t *qsop, uint32_t mode, boo
     exponent += shift;
   }
 }
-bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
-                               const qsop_rankwidth_decomposition_t *decomposition,
-                               const uint64_t *adj, uint32_t target_mode, int *out_scale_exp2,
-                               long double *out_re, long double *out_im,
-                               long double *out_numeric_error_bound,
-                               qsop_rankwidth_single_kernel_t kernel,
-                               uint64_t materialize_join_max_pairs, uint64_t memory_budget_bytes,
-                               size_t strassen_crossover, bool *used_strassen,
-                               qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
-                               qsop_error_t *error) {
+bool rw_solve_single_mode_once(
+    const qsop_instance_t *qsop, const qsop_rankwidth_decomposition_t *decomposition,
+    const uint64_t *adj, uint32_t target_mode, int *out_scale_exp2, long double *out_re,
+    long double *out_im, long double *out_numeric_error_bound,
+    qsop_rankwidth_single_kernel_t kernel, uint64_t materialize_join_max_pairs,
+    uint64_t memory_budget_bytes, size_t strassen_crossover, bool *used_strassen,
+    qsop_solve_stats_t *stats, qsop_solve_trace_t *trace, qsop_error_t *error) {
   rw_complex_context_t ctx = {
       .target_mode = target_mode,
       .sign_re = (target_mode % 2U == 0U) ? 1.0L : -1.0L,
@@ -2191,9 +2189,9 @@ bool rw_solve_single_mode_once(const qsop_instance_t *qsop,
         }
         if (ok) {
           if (forecast.selected != RW_SINGLE_JOIN_TRIPARTITE) {
-            tables[node_id].bound.error = complex_join_error(
-                tables[node->left].bound, tables[node->right].bound, left_len, right_len,
-                forecast.selected, &twist_plan, NULL, LDBL_EPSILON);
+            tables[node_id].bound.error =
+                complex_join_error(tables[node->left].bound, tables[node->right].bound, left_len,
+                                   right_len, forecast.selected, &twist_plan, NULL, LDBL_EPSILON);
           }
           qsop_trace_emit(trace, "rankwidth.single_join.parent_entries_realized", node_id,
                           tables[node_id].len, 0);
@@ -2296,9 +2294,8 @@ bool rw_solve_single_mode_once_f64(
     long double *out_im, long double *out_numeric_error_bound,
     qsop_rankwidth_single_kernel_t kernel, uint64_t materialize_join_max_pairs,
     uint64_t memory_budget_bytes, size_t strassen_crossover, bool *used_strassen,
-    const qsop_simd_vtable_t *simd,
-    qsop_solve_stats_t *stats,
-    qsop_solve_trace_t *trace, qsop_error_t *error) {
+    const qsop_simd_vtable_t *simd, qsop_solve_stats_t *stats, qsop_solve_trace_t *trace,
+    qsop_error_t *error) {
   rw_complex64_context_t ctx = {
       .target_mode = target_mode,
       .sign_re = (target_mode % 2U == 0U) ? 1.0 : -1.0,
@@ -2476,9 +2473,9 @@ bool rw_solve_single_mode_once_f64(
         }
         if (ok) {
           if (forecast.selected != RW_SINGLE_JOIN_TRIPARTITE) {
-            tables[node_id].bound.error = complex_join_error(
-                tables[node->left].bound, tables[node->right].bound, left_len, right_len,
-                forecast.selected, &twist_plan, NULL, DBL_EPSILON);
+            tables[node_id].bound.error =
+                complex_join_error(tables[node->left].bound, tables[node->right].bound, left_len,
+                                   right_len, forecast.selected, &twist_plan, NULL, DBL_EPSILON);
           }
           qsop_trace_emit(trace, "rankwidth.single_join.parent_entries_realized", node_id,
                           tables[node_id].len, 0);

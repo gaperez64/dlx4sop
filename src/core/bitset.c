@@ -158,16 +158,15 @@ uint32_t qsop_bitset_popcount_intersection(const uint64_t *left, const uint64_t 
 }
 
 uint32_t qsop_bitset_popcount_intersection_simd(const uint64_t *left, const uint64_t *right,
-                                                size_t words,
-                                                const qsop_simd_vtable_t *simd) {
+                                                size_t words, const qsop_simd_vtable_t *simd) {
   if (qsop_bitset_simd_worthwhile(simd, words) && simd->popcount_and_u64 != NULL) {
     return simd->popcount_and_u64(left, right, words);
   }
   return qsop_bitset_popcount_intersection(left, right, words);
 }
 
-uint32_t qsop_bitset_popcount_andnot_simd(const uint64_t *left, const uint64_t *right,
-                                          size_t words, const qsop_simd_vtable_t *simd) {
+uint32_t qsop_bitset_popcount_andnot_simd(const uint64_t *left, const uint64_t *right, size_t words,
+                                          const qsop_simd_vtable_t *simd) {
   if (qsop_bitset_simd_worthwhile(simd, words) && simd->popcount_andnot_u64 != NULL) {
     return simd->popcount_andnot_u64(left, right, words);
   }

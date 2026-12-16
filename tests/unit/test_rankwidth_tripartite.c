@@ -121,8 +121,8 @@ static int check_join(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p, con
     }
   }
   if (leaf) {
-    const qsop_simd_kernel_t kernels[] = {
-        QSOP_SIMD_KERNEL_AVX2, QSOP_SIMD_KERNEL_AVX512, QSOP_SIMD_KERNEL_NEON};
+    const qsop_simd_kernel_t kernels[] = {QSOP_SIMD_KERNEL_AVX2, QSOP_SIMD_KERNEL_AVX512,
+                                          QSOP_SIMD_KERNEL_NEON};
     double vr[max_entries], vi[max_entries];
     for (size_t k = 0; k < sizeof(kernels) / sizeof(*kernels); k++) {
       simd = qsop_simd_resolve(kernels[k]);
@@ -136,7 +136,8 @@ static int check_join(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p, con
       vectorized_ops = 0;
       uint64_t leaf_ops = UINT64_C(1) << (plan.p_ab + plan.p_ac + plan.p_bc + plan.g);
       for (size_t n = rw_strassen_side((size_t)1 << plan.p_ac, (size_t)1 << plan.p_ab,
-                                        (size_t)1 << plan.p_bc); n > leaf; n /= 2) {
+                                       (size_t)1 << plan.p_bc);
+           n > leaf; n /= 2) {
         leaf_ops = leaf_ops / 8 * 7;
       }
       if (!rw_tripartite_contract_f64(&plan, ar, ai, br, bi, vr, vi, NULL, NULL, simd,
@@ -160,8 +161,8 @@ static int check_join(uint32_t a, uint32_t b, uint32_t c, const uint64_t *p, con
       return 1;
     }
     for (size_t w = 0; w < nc; w++) {
-      if (!(fabsl(planes[4][w] - creal(expected[w])) +
-            fabsl(planes[5][w] - cimag(expected[w])) < 1e-10L)) {
+      if (!(fabsl(planes[4][w] - creal(expected[w])) + fabsl(planes[5][w] - cimag(expected[w])) <
+            1e-10L)) {
         fputs("long-double Strassen leaves disagree with the exact join\n", stderr);
         rw_tripartite_free(&plan);
         return 1;

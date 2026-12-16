@@ -45,9 +45,7 @@ static bool parse_size_arg(const char *flag, const char *text, size_t *out) {
 }
 
 static void usage(FILE *file, const char *argv0) {
-  fprintf(file,
-          "usage: %s [--words N] [--items N] [--iterations N] [--quick]\n",
-          argv0);
+  fprintf(file, "usage: %s [--words N] [--items N] [--iterations N] [--quick]\n", argv0);
 }
 
 static void fill_u64(uint64_t *values, size_t n, uint64_t seed) {
@@ -64,25 +62,23 @@ static void fill_f64(double *values, size_t n, uint64_t seed) {
   }
 }
 
-static void emit_u64_record(const char *kernel, const char *simd, size_t n,
-                            size_t iterations, uint64_t ns, uint64_t checksum) {
+static void emit_u64_record(const char *kernel, const char *simd, size_t n, size_t iterations,
+                            uint64_t ns, uint64_t checksum) {
   printf("{\"schema\":\"dlx4sop_kernel_bench_v1\",\"kernel\":\"%s\","
-         "\"simd\":\"%s\",\"n\":%zu,\"iterations\":%zu,\"ns\":%" PRIu64
-         ",\"checksum\":%" PRIu64 "}\n",
+         "\"simd\":\"%s\",\"n\":%zu,\"iterations\":%zu,\"ns\":%" PRIu64 ",\"checksum\":%" PRIu64
+         "}\n",
          kernel, simd, n, iterations, ns, checksum);
 }
 
-static void emit_f64_record(const char *kernel, const char *simd, size_t n,
-                            size_t iterations, uint64_t ns, double checksum) {
+static void emit_f64_record(const char *kernel, const char *simd, size_t n, size_t iterations,
+                            uint64_t ns, double checksum) {
   printf("{\"schema\":\"dlx4sop_kernel_bench_v1\",\"kernel\":\"%s\","
-         "\"simd\":\"%s\",\"n\":%zu,\"iterations\":%zu,\"ns\":%" PRIu64
-         ",\"checksum\":%.17g}\n",
+         "\"simd\":\"%s\",\"n\":%zu,\"iterations\":%zu,\"ns\":%" PRIu64 ",\"checksum\":%.17g}\n",
          kernel, simd, n, iterations, ns, checksum);
 }
 
-static void bench_popcount_and(const qsop_simd_vtable_t *vt, const char *simd,
-                               const uint64_t *a, const uint64_t *b,
-                               size_t words, size_t iterations) {
+static void bench_popcount_and(const qsop_simd_vtable_t *vt, const char *simd, const uint64_t *a,
+                               const uint64_t *b, size_t words, size_t iterations) {
   uint64_t checksum = 0;
   const uint64_t start = now_ns();
   for (size_t i = 0; i < iterations; i++) {
@@ -93,9 +89,8 @@ static void bench_popcount_and(const qsop_simd_vtable_t *vt, const char *simd,
   emit_u64_record("bitset.popcount_and", simd, words, iterations, elapsed, checksum);
 }
 
-static void bench_popcount_andnot(const qsop_simd_vtable_t *vt, const char *simd,
-                                  const uint64_t *a, const uint64_t *b,
-                                  size_t words, size_t iterations) {
+static void bench_popcount_andnot(const qsop_simd_vtable_t *vt, const char *simd, const uint64_t *a,
+                                  const uint64_t *b, size_t words, size_t iterations) {
   uint64_t checksum = 0;
   const uint64_t start = now_ns();
   for (size_t i = 0; i < iterations; i++) {
@@ -106,9 +101,8 @@ static void bench_popcount_andnot(const qsop_simd_vtable_t *vt, const char *simd
   emit_u64_record("bitset.popcount_andnot", simd, words, iterations, elapsed, checksum);
 }
 
-static void bench_row_xor(const qsop_simd_vtable_t *vt, const char *simd,
-                          uint64_t *dst, const uint64_t *src, size_t words,
-                          size_t iterations) {
+static void bench_row_xor(const qsop_simd_vtable_t *vt, const char *simd, uint64_t *dst,
+                          const uint64_t *src, size_t words, size_t iterations) {
   uint64_t checksum = 0;
   const uint64_t start = now_ns();
   for (size_t i = 0; i < iterations; i++) {
@@ -121,9 +115,8 @@ static void bench_row_xor(const qsop_simd_vtable_t *vt, const char *simd,
 }
 
 static void bench_row_binary(const char *kernel, const char *simd,
-                             void (*operation)(uint64_t *, const uint64_t *, size_t),
-                             uint64_t *dst, const uint64_t *src, size_t words,
-                             size_t iterations) {
+                             void (*operation)(uint64_t *, const uint64_t *, size_t), uint64_t *dst,
+                             const uint64_t *src, size_t words, size_t iterations) {
   uint64_t checksum = 0;
   const uint64_t start = now_ns();
   for (size_t i = 0; i < iterations; i++) {
@@ -135,11 +128,10 @@ static void bench_row_binary(const char *kernel, const char *simd,
   emit_u64_record(kernel, simd, words, iterations, elapsed, checksum);
 }
 
-static void bench_complex_mul(const qsop_simd_vtable_t *vt, const char *simd,
-                              double *out_re, double *out_im,
-                              const double *left_re, const double *left_im,
-                              const double *right_re, const double *right_im,
-                              size_t n, size_t iterations) {
+static void bench_complex_mul(const qsop_simd_vtable_t *vt, const char *simd, double *out_re,
+                              double *out_im, const double *left_re, const double *left_im,
+                              const double *right_re, const double *right_im, size_t n,
+                              size_t iterations) {
   double checksum = 0.0;
   const uint64_t start = now_ns();
   for (size_t i = 0; i < iterations; i++) {
@@ -151,9 +143,8 @@ static void bench_complex_mul(const qsop_simd_vtable_t *vt, const char *simd,
   emit_f64_record("complex.mul_assign_f64", simd, n, iterations, elapsed, checksum);
 }
 
-static void bench_complex_sum_out(const qsop_simd_vtable_t *vt, const char *simd,
-                                  double *out_re, double *out_im,
-                                  const double *in_re, const double *in_im,
+static void bench_complex_sum_out(const qsop_simd_vtable_t *vt, const char *simd, double *out_re,
+                                  double *out_im, const double *in_re, const double *in_im,
                                   size_t pairs, size_t iterations) {
   double checksum = 0.0;
   const uint64_t start = now_ns();
@@ -166,10 +157,9 @@ static void bench_complex_sum_out(const qsop_simd_vtable_t *vt, const char *simd
   emit_f64_record("complex.sum_out_pairs_f64", simd, pairs, iterations, elapsed, checksum);
 }
 
-static void bench_complex_scale(const qsop_simd_vtable_t *vt, const char *simd,
-                                double *out_re, double *out_im,
-                                const double *in_re, const double *in_im,
-                                size_t n, size_t iterations) {
+static void bench_complex_scale(const qsop_simd_vtable_t *vt, const char *simd, double *out_re,
+                                double *out_im, const double *in_re, const double *in_im, size_t n,
+                                size_t iterations) {
   double checksum = 0.0;
   const uint64_t start = now_ns();
   for (size_t i = 0; i < iterations; i++) {
@@ -284,11 +274,10 @@ int main(int argc, char **argv) {
   bench_row_binary("bitset.and_row", simd, vt->and_u64, dst, b, words, iterations);
   memcpy(dst, a, words * sizeof(*dst));
   bench_row_binary("bitset.andnot_row", simd, vt->andnot_u64, dst, b, words, iterations);
-  bench_complex_mul(vt, simd, out_re, out_im, left_re, left_im, right_re, right_im,
-                    items, iterations);
+  bench_complex_mul(vt, simd, out_re, out_im, left_re, left_im, right_re, right_im, items,
+                    iterations);
   bench_complex_scale(vt, simd, out_re, out_im, left_re, left_im, items, iterations);
-  bench_complex_sum_out(vt, simd, out_re, out_im, sum_in_re, sum_in_im, items,
-                        iterations);
+  bench_complex_sum_out(vt, simd, out_re, out_im, sum_in_re, sum_in_im, items, iterations);
 
   free(a);
   free(b);

@@ -258,8 +258,7 @@ static int check_bitset_ops(const qsop_simd_vtable_t *vt, const char *name, uint
       return 1;
     }
   }
-  if (vt->min_lanes > 0 &&
-      qsop_bitset_simd_worthwhile(vt, vt->min_lanes - 1U)) {
+  if (vt->min_lanes > 0 && qsop_bitset_simd_worthwhile(vt, vt->min_lanes - 1U)) {
     fprintf(stderr, "%s: bitset SIMD guard accepted a short row\n", name);
     return 1;
   }

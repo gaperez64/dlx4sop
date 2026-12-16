@@ -233,8 +233,7 @@ static bool ref_simplify_round(qsop_instance_t *inst, uint64_t sign_coeff, bool 
   if (v_is_omega) {
     const bool conj = inst->unary[v] == inst->r - quarter;
     const uint64_t eighth = inst->r / 8U;
-    inst->constant =
-        ref_add_mod_u64(inst->constant, conj ? inst->r - eighth : eighth, inst->r);
+    inst->constant = ref_add_mod_u64(inst->constant, conj ? inst->r - eighth : eighth, inst->r);
     const uint64_t neigh_turn = conj ? quarter : inst->r - quarter;
     for (uint32_t i = 0; i < vdeg; i++) {
       inst->unary[nbr[i]] = ref_add_mod_u64(inst->unary[nbr[i]], neigh_turn, inst->r);

@@ -55,7 +55,8 @@ bool branch_shadow_build_from_edges(uint32_t nvars, const uint32_t *edge_u, cons
  * qsop_residual_var_active(residual, v), and only active edges between active endpoints are
  * added. Uses only the public residual accessors (there is no cheaper "active edges only"
  * iterator available outside residual.c, so this is one dense O(nvars + nedges) scan). */
-bool branch_shadow_build(const qsop_residual_t *residual, branch_shadow_t *out, qsop_error_t *error);
+bool branch_shadow_build(const qsop_residual_t *residual, branch_shadow_t *out,
+                         qsop_error_t *error);
 
 bool branch_shadow_clone(const branch_shadow_t *src, branch_shadow_t *out, qsop_error_t *error);
 
